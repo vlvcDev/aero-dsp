@@ -6050,6 +6050,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
   bool _running = false;
   bool _finished = false;
   bool _awaitingNextLesson = false;
+  final Set<int> _doneLessons = {};
   int _lessonIndex = 0;
   int _round = 1;
   int _passCountInMilliseconds = 0;
@@ -6108,6 +6109,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
     if (_running) {
       _stopPractice();
     } else if (_awaitingNextLesson) {
+      // _nextLesson starts its count-in too: one click.
       _nextLesson();
     } else if (_finished) {
       _again();
@@ -6182,6 +6184,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
     setState(() {
       _finished = false;
       _awaitingNextLesson = false;
+      _doneLessons.clear();
       _lessonIndex = 0;
       _round = 1;
       _sessionHitCount = 0;
@@ -6219,6 +6222,9 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
       _running = true;
       _awaitingNextLesson = false;
     });
+    // Another start may have run while this one awaited the metronome;
+    // only one clock may tick.
+    _clock?.cancel();
     _clock =
         Timer.periodic(const Duration(milliseconds: 33), (_) => _advance());
   }
@@ -6267,16 +6273,62 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
       return;
     }
     if (anotherLesson) {
-      setState(() => _awaitingNextLesson = true);
+      setState(() {
+        _doneLessons.add(_lessonIndex);
+        _awaitingNextLesson = true;
+      });
       unawaited(widget.onMetronomeChanged?.call(false, _lesson.bpm));
       return;
     }
     if (!anotherRound && !anotherLesson) {
-      setState(() => _finished = true);
+      setState(() {
+        _doneLessons.add(_lessonIndex);
+        _finished = true;
+      });
       unawaited(_saveSession());
       unawaited(widget.onMetronomeChanged?.call(false, _lesson.bpm));
       return;
     }
+  }
+
+  void _jumpToLesson(int index) {
+    if (index < 0 || index >= widget.lessons.length) return;
+    if (index == _lessonIndex && !_finished) return;
+    if (_running) _stopPractice();
+    setState(() {
+      _lessonIndex = index;
+      _finished = false;
+      _awaitingNextLesson = false;
+      _round = 1;
+      _passCountInMilliseconds = 0;
+      _elapsedMilliseconds = 0;
+      _eventStates =
+          List.filled(_lesson.events.length, _LessonEventState.pending);
+      _timingOffsets.clear();
+    });
+  }
+
+  Widget _exerciseChips() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(children: [
+        for (var i = 0; i < widget.lessons.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: ChoiceChip(
+              key: ValueKey('drill-exercise-$i'),
+              visualDensity: VisualDensity.compact,
+              selected: i == _lessonIndex,
+              avatar: _doneLessons.contains(i)
+                  ? const Icon(Icons.check, size: 14)
+                  : null,
+              label: Text(widget.lessons[i].title,
+                  style: const TextStyle(fontSize: 11)),
+              onSelected: (_) => _jumpToLesson(i),
+            ),
+          ),
+      ]),
+    );
   }
 
   void _nextLesson() {
@@ -6443,6 +6495,10 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
         const SizedBox(height: 3),
         Text(_lesson.title,
             style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w900)),
+        if (widget.lessons.length > 1) ...[
+          const SizedBox(height: 6),
+          _exerciseChips(),
+        ],
         const SizedBox(height: 4),
         Text(_lesson.coaching,
             style: const TextStyle(color: Color(0xffa2d5f5))),
@@ -6614,6 +6670,17 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
                     icon: Icon(icon),
                     label: Text(label)),
           ),
+          if (total > 1 && !_finished) ...[
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              key: const ValueKey('drill-skip'),
+              onPressed: _lessonIndex < total - 1
+                  ? () => _jumpToLesson(_lessonIndex + 1)
+                  : null,
+              icon: const Icon(Icons.skip_next),
+              label: const Text('SKIP'),
+            ),
+          ],
           if (_finished) ...[
             const SizedBox(width: 8),
             Expanded(
