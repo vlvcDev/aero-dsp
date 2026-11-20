@@ -70,6 +70,8 @@ struct ControlContext {
     preview_lock: Arc<Mutex<()>>,
     riff_vault: Arc<Mutex<RiffVault>>,
     riff_directory: PathBuf,
+    /// The open Tone Lab session: one take plus its stored capture outputs.
+    tone_lab: Arc<Mutex<Option<pedal_engine::tone_lab::ToneLab>>>,
 }
 
 impl DspParameters {
@@ -235,6 +237,7 @@ fn main() -> std::io::Result<()> {
         preview_lock: Arc::new(Mutex::new(())),
         riff_vault,
         riff_directory,
+        tone_lab: Arc::new(Mutex::new(None)),
     };
     eprintln!("pedal-engine listening on {}", socket_path.display());
 
@@ -294,6 +297,10 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
                 },
                 Err(error) => control_error(request.id.clone(), "timeline_failed", &error),
             }
+        } else if let Some(request) = special_request.as_ref()
+            && request.message_type.starts_with("tonelab_")
+        {
+            tone_lab_response(&context, request)
         } else if let Some(request) = special_request
             && request.message_type == "get_meters"
         {
@@ -371,6 +378,38 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
         } else if let Some(request) = serde_json::from_str::<Request>(&line)
             .ok()
             .filter(|request| request.api == API_VERSION)
+            && matches!(
+                request.message_type.as_str(),
+                "rename_riff" | "remove_riff" | "restore_riff"
+            )
+        {
+            let id = request
+                .payload
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let directory = &context.riff_directory;
+            let done = match request.message_type.as_str() {
+                "rename_riff" => pedal_engine::riff_vault::rename(
+                    directory,
+                    id,
+                    request
+                        .payload
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                )
+                .map(|_| ()),
+                "remove_riff" => pedal_engine::riff_vault::remove(directory, id),
+                _ => pedal_engine::riff_vault::restore(directory, id),
+            };
+            match done.and_then(|()| pedal_engine::riff_vault::list(directory)) {
+                Ok(riffs) => riffs_response(request.id, &riffs),
+                Err(error) => control_error(request.id, "riff_update_failed", &error),
+            }
+        } else if let Some(request) = serde_json::from_str::<Request>(&line)
+            .ok()
+            .filter(|request| request.api == API_VERSION)
             && request.message_type == "list_riffs"
         {
             match pedal_engine::riff_vault::list(&context.riff_directory) {
@@ -440,13 +479,19 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
                 .expect("control state lock poisoned")
                 .preset
                 .clone();
-            match pedal_engine::riff_vault::save_latest(
+            let auto_trim = request
+                .payload
+                .get("auto_trim")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            match pedal_engine::riff_vault::save_latest_with(
                 &context.riff_vault,
                 &context.riff_directory,
                 name,
                 &preset,
                 trim_start_seconds,
                 trim_end_seconds,
+                auto_trim,
             ) {
                 Ok(riff) => riff_response(request.id, &riff),
                 Err(error) => control_error(request.id, "riff_save_failed", &error),
@@ -760,6 +805,199 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
         writer.flush()?;
     }
     Ok(())
+}
+
+/// Tone Lab: what-if, explain and fix queries over one saved take
+/// (docs/control-protocol.md, "Tone Lab").
+fn tone_lab_response(context: &ControlContext, request: &Request) -> Response {
+    match tone_lab_request(context, request) {
+        Ok(payload) => Response {
+            api: API_VERSION,
+            id: request.id.clone(),
+            message_type: "tone_lab",
+            payload,
+        },
+        Err(error) => control_error(request.id.clone(), "tone_lab_failed", &error),
+    }
+}
+
+fn tone_lab_request(
+    context: &ControlContext,
+    request: &Request,
+) -> Result<serde_json::Value, String> {
+    use pedal_engine::audio_file::{AudioFile, resample, write_float_wav};
+    use pedal_engine::tone_lab::{RATE, ToneLab, apply};
+    use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+    static CLIP: AtomicUsize = AtomicUsize::new(0);
+    // A rotating set of files, so a clip that is still playing is never
+    // overwritten by the next answer.
+    let write_clip = |tag: &str, output: &[[f32; 2]]| -> Result<PathBuf, String> {
+        let n = CLIP.fetch_add(1, Ordering::Relaxed) % 6;
+        let path = context
+            .preview_path
+            .with_file_name(format!("tonelab-{tag}-{n}.wav"));
+        write_float_wav(&path, 2, RATE, output.iter().flatten().copied())?;
+        Ok(path)
+    };
+    let mut session = context.tone_lab.lock().expect("tone lab lock poisoned");
+    if request.message_type == "tonelab_open" {
+        // The take: a saved riff, the built-in example DI, or the last few
+        // seconds of what the player just played (the riff buffer's clean DI).
+        let source = request
+            .payload
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("take");
+        // The last take opened, kept so "same" can re-analyse it after the rig
+        // changes (a recording cannot be fetched from the riff buffer twice).
+        static LAST_TAKE: Mutex<Option<(Vec<f32>, String)>> = Mutex::new(None);
+        let (mono, label) = match source {
+            "same" => LAST_TAKE
+                .lock()
+                .expect("tone lab take lock poisoned")
+                .clone()
+                .ok_or("open a take in Tone Lab first")?,
+            "example" => {
+                let audio = AudioFile::load(&context.test_audio_path)
+                    .map_err(|e| format!("the example DI could not be loaded: {e}"))?;
+                (
+                    resample(&audio.mono(), 1, audio.sample_rate, RATE)?,
+                    "Example DI".to_owned(),
+                )
+            }
+            "recent" => {
+                let seconds = request
+                    .payload
+                    .get("seconds")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(15.0)
+                    .clamp(1.0, 60.0) as f32;
+                let (clean, rate) = context
+                    .riff_vault
+                    .lock()
+                    .map_err(|_| "riff buffer lock poisoned".to_owned())?
+                    .latest_clean(seconds);
+                if clean.len() < rate as usize {
+                    return Err("nothing was recorded: is audio running?".into());
+                }
+                (
+                    resample(&clean, 1, rate, RATE)?,
+                    "Your recording".to_owned(),
+                )
+            }
+            "take" => {
+                let path = request
+                    .payload
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("tonelab_open needs the 'path' of a saved clean take")?;
+                let take = Path::new(path)
+                    .canonicalize()
+                    .map_err(|_| "that take no longer exists".to_owned())?;
+                let root = context
+                    .riff_directory
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?;
+                if !take.starts_with(&root) {
+                    return Err("choose a take from the Riff Vault".into());
+                }
+                let audio = AudioFile::load(&take)?;
+                (
+                    resample(&audio.mono(), 1, audio.sample_rate, RATE)?,
+                    take.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            }
+            _ => {
+                return Err("source must be \"take\", \"example\", \"recent\" or \"same\"".into());
+            }
+        };
+        *LAST_TAKE.lock().expect("tone lab take lock poisoned") =
+            Some((mono.clone(), label.clone()));
+        let state = context
+            .state
+            .lock()
+            .expect("control state lock poisoned")
+            .clone();
+        let lab = ToneLab::open(&state, &mono)?;
+        let clip = write_clip("base", lab.base_output())?;
+        let payload = json!({
+            "source": source,
+            "label": label,
+            "seconds": lab.seconds(),
+            "start_seconds": lab.start_seconds,
+            "attributes": lab.base_attributes,
+            "milliseconds": lab.base_milliseconds,
+            "gains": [state.amp_bass_db, state.amp_mid_db, state.amp_treble_db],
+            "cabinet_folder": state.cabinet_folder,
+            "clip": clip,
+        });
+        *session = Some(lab);
+        return Ok(payload);
+    }
+    if request.message_type == "tonelab_close" {
+        *session = None;
+        return Ok(json!({}));
+    }
+    let lab = session.as_ref().ok_or("open a take in Tone Lab first")?;
+    match request.message_type.as_str() {
+        "tonelab_estimate" => {
+            let gains = request
+                .payload
+                .get("gains")
+                .and_then(serde_json::Value::as_array)
+                .filter(|g| g.len() == 3)
+                .ok_or("tonelab_estimate needs 'gains': [bass, mid, treble]")?;
+            let mut g = [0.0f32; 3];
+            for (slot, value) in g.iter_mut().zip(gains) {
+                *slot = value
+                    .as_f64()
+                    .ok_or("gains must be numbers")?
+                    .clamp(-12.0, 12.0) as f32;
+            }
+            Ok(json!({ "attributes": lab.estimate_tone_stack(g), "estimate": true }))
+        }
+        "tonelab_evaluate" => {
+            let changes = request
+                .payload
+                .get("changes")
+                .and_then(serde_json::Value::as_object)
+                .ok_or("tonelab_evaluate needs a 'changes' object")?;
+            let next = apply(lab.base(), changes)?;
+            let evaluation = lab.evaluate(&next)?;
+            // Level-matched to the original clip, so an A/B compares tone,
+            // not loudness.
+            let matched =
+                pedal_engine::tone_lab::match_loudness(&evaluation.output, lab.base_output());
+            let clip = write_clip("whatif", &matched)?;
+            Ok(json!({
+                "plan": evaluation.plan,
+                "attributes": evaluation.attributes,
+                "milliseconds": evaluation.milliseconds,
+                "clip": clip,
+            }))
+        }
+        "tonelab_explain" => serde_json::to_value(lab.explain()?).map_err(|e| e.to_string()),
+        "tonelab_shape" => {
+            #[derive(serde::Deserialize)]
+            struct Shape {
+                goals: Vec<pedal_engine::tone_lab::Goal>,
+                #[serde(default)]
+                strength: pedal_engine::tone_lab::Strength,
+            }
+            let shape: Shape = serde_json::from_value(request.payload.clone()).map_err(|e| {
+                format!(
+                    "tonelab_shape needs 'goals': [{{\"attribute\": \"mud\", \"direction\": -1}}] ({e})"
+                )
+            })?;
+            serde_json::to_value(lab.shape(&shape.goals, shape.strength)?)
+                .map_err(|e| e.to_string())
+        }
+        "tonelab_cabs" => Ok(json!({ "cabs": lab.audition_cabs()? })),
+        _ => Err("unknown Tone Lab command".into()),
+    }
 }
 
 fn audio_is_enabled() -> bool {
@@ -1261,8 +1499,38 @@ fn handle_control_line(
             render_nam_oversampling: state.render_nam_oversampling,
             squelch_enabled: state.squelch_enabled,
             squelch_threshold_db: state.squelch_threshold_db,
+            // A new preset starts empty: nothing on the board.
+            gate_visible: false,
+            gate_enabled: false,
+            compressor_visible: false,
+            compressor_enabled: false,
             ..EngineState::default()
         };
+        return state_response(request.id, state);
+    }
+
+    if request.message_type == "update_preset" {
+        // Save over the loaded preset (the usual "Save"); "save_preset" makes
+        // a new one ("Save as new").
+        let Some(id) = request
+            .payload
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| state.preset_id.clone())
+        else {
+            return control_error(
+                request.id,
+                "preset_not_found",
+                "no preset is loaded: save it as a new preset",
+            );
+        };
+        let Some(preset) = presets.update(&id, state) else {
+            return control_error(request.id, "preset_not_found", "preset was not found");
+        };
+        state.preset.clone_from(&preset.name);
+        state.preset_id = Some(id);
+        state.preset_dirty = false;
         return state_response(request.id, state);
     }
 
@@ -1319,26 +1587,58 @@ fn handle_control_line(
         let Some(preset) = presets.find(id).cloned() else {
             return control_error(request.id, "preset_not_found", "preset was not found");
         };
-        let pre = match prepare_preset_model(preset.rig.pre_model.as_deref(), state, true) {
-            Ok(model) => model,
-            Err(error) => return control_error(request.id, "preset_model_failed", &error),
-        };
-        let amp = match prepare_preset_model(preset.rig.model.as_deref(), state, false) {
-            Ok(model) => model,
-            Err(error) => return control_error(request.id, "preset_model_failed", &error),
-        };
-        let cabinet = match prepare_preset_cabinet(preset.rig.cabinet_ir.as_deref(), state) {
-            Ok(cabinet) => cabinet,
-            Err(error) => return control_error(request.id, "preset_cabinet_failed", &error),
-        };
-        state.pedal_alignment = pedal_engine::dsp::MonoProcessor::dry_wet_alignment(&pre);
-        model_mailboxes.pre.stage(pre);
-        model_mailboxes.amp.stage(amp);
-        model_mailboxes.cabinet.stage(cabinet);
-        preset.rig.apply_to(state);
+        if let Err(response) = apply_rig(&request.id, &preset.rig, state, model_mailboxes) {
+            return response;
+        }
         state.preset = preset.name;
         state.preset_id = Some(preset.id);
         state.preset_dirty = false;
+        return state_response(request.id, state);
+    }
+
+    if request.message_type == "rig_snapshot" {
+        // For undo: everything a preset stores, plus which preset it was and
+        // whether it had unsaved changes.
+        return Response {
+            api: API_VERSION,
+            id: request.id,
+            message_type: "rig_snapshot",
+            payload: serde_json::json!({
+                "rig": pedal_engine::presets::PresetRig::from_state(state),
+                "preset": state.preset,
+                "preset_id": state.preset_id,
+                "preset_dirty": state.preset_dirty,
+            }),
+        };
+    }
+
+    if request.message_type == "restore_rig" {
+        let Some(rig) =
+            request.payload.get("rig").cloned().and_then(|rig| {
+                serde_json::from_value::<pedal_engine::presets::PresetRig>(rig).ok()
+            })
+        else {
+            return control_error(
+                request.id,
+                "invalid_payload",
+                "restore_rig needs a 'rig' from rig_snapshot",
+            );
+        };
+        if let Err(response) = apply_rig(&request.id, &rig, state, model_mailboxes) {
+            return response;
+        }
+        let payload = &request.payload;
+        if let Some(name) = payload.get("preset").and_then(serde_json::Value::as_str) {
+            state.preset = name.to_owned();
+        }
+        state.preset_id = payload
+            .get("preset_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        state.preset_dirty = payload
+            .get("preset_dirty")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
         return state_response(request.id, state);
     }
 
@@ -1403,19 +1703,25 @@ fn handle_control_line(
             );
         };
         let enabled = !bypassed;
+        // Switching a pedal on also puts it on the board: a pedal that runs
+        // must always be visible.
+        let set = |on: &mut bool, shown: &mut bool| {
+            *on = enabled;
+            *shown |= enabled;
+        };
         match effect {
-            "gate" => state.gate_enabled = enabled,
-            "dehiss" => state.dehiss_enabled = enabled,
-            "demud" => state.demud_enabled = enabled,
-            "compressor" => state.compressor_enabled = enabled,
-            "eq" => state.eq_enabled = enabled,
-            "chorus" => state.chorus_enabled = enabled,
-            "flanger" => state.flanger_enabled = enabled,
-            "tremolo" => state.tremolo_enabled = enabled,
-            "octaver" => state.octaver_enabled = enabled,
-            "delay" => state.delay_enabled = enabled,
-            "reverb" => state.reverb_enabled = enabled,
-            "harmonizer" => state.harmonizer_enabled = enabled,
+            "gate" => set(&mut state.gate_enabled, &mut state.gate_visible),
+            "dehiss" => set(&mut state.dehiss_enabled, &mut state.dehiss_visible),
+            "demud" => set(&mut state.demud_enabled, &mut state.demud_visible),
+            "compressor" => set(&mut state.compressor_enabled, &mut state.compressor_visible),
+            "eq" => set(&mut state.eq_enabled, &mut state.eq_visible),
+            "chorus" => set(&mut state.chorus_enabled, &mut state.chorus_visible),
+            "flanger" => set(&mut state.flanger_enabled, &mut state.flanger_visible),
+            "tremolo" => set(&mut state.tremolo_enabled, &mut state.tremolo_visible),
+            "octaver" => set(&mut state.octaver_enabled, &mut state.octaver_visible),
+            "delay" => set(&mut state.delay_enabled, &mut state.delay_visible),
+            "reverb" => set(&mut state.reverb_enabled, &mut state.reverb_visible),
+            "harmonizer" => set(&mut state.harmonizer_enabled, &mut state.harmonizer_visible),
             _ => return control_error(request.id, "invalid_effect", "unknown effect"),
         }
         mark_preset_dirty(state);
@@ -1441,17 +1747,25 @@ fn handle_control_line(
                 "set_pedal_visible requires a boolean 'visible' field",
             );
         };
+        // Adding a pedal switches it on (that is why it was added) and removing
+        // it switches it off: a hidden pedal must never keep processing.
+        let show = |shown: &mut bool, enabled: &mut bool| {
+            *shown = visible;
+            *enabled = visible;
+        };
         match pedal {
-            "eq" => state.eq_visible = visible,
-            "chorus" => state.chorus_visible = visible,
-            "flanger" => state.flanger_visible = visible,
-            "tremolo" => state.tremolo_visible = visible,
-            "octaver" => state.octaver_visible = visible,
-            "dehiss" => state.dehiss_visible = visible,
-            "demud" => state.demud_visible = visible,
-            "delay" => state.delay_visible = visible,
-            "reverb" => state.reverb_visible = visible,
-            "harmonizer" => state.harmonizer_visible = visible,
+            "eq" => show(&mut state.eq_visible, &mut state.eq_enabled),
+            "chorus" => show(&mut state.chorus_visible, &mut state.chorus_enabled),
+            "flanger" => show(&mut state.flanger_visible, &mut state.flanger_enabled),
+            "tremolo" => show(&mut state.tremolo_visible, &mut state.tremolo_enabled),
+            "octaver" => show(&mut state.octaver_visible, &mut state.octaver_enabled),
+            "dehiss" => show(&mut state.dehiss_visible, &mut state.dehiss_enabled),
+            "gate" => show(&mut state.gate_visible, &mut state.gate_enabled),
+            "compressor" => show(&mut state.compressor_visible, &mut state.compressor_enabled),
+            "demud" => show(&mut state.demud_visible, &mut state.demud_enabled),
+            "delay" => show(&mut state.delay_visible, &mut state.delay_enabled),
+            "reverb" => show(&mut state.reverb_visible, &mut state.reverb_enabled),
+            "harmonizer" => show(&mut state.harmonizer_visible, &mut state.harmonizer_enabled),
             "looper" => state.looper_visible = visible,
             _ => {
                 return control_error(
@@ -2093,6 +2407,28 @@ fn valid_slot(request: &Request) -> Option<&str> {
     (slot == "pre" || slot == "amp").then_some(slot)
 }
 
+/// Loads a preset rig's captures and IR, then its settings (load_preset and
+/// restore_rig).
+fn apply_rig(
+    id: &str,
+    rig: &pedal_engine::presets::PresetRig,
+    state: &mut EngineState,
+    model_mailboxes: &ModelMailboxes,
+) -> Result<(), Response> {
+    let pre = prepare_preset_model(rig.pre_model.as_deref(), state, true)
+        .map_err(|error| control_error(id.to_owned(), "preset_model_failed", &error))?;
+    let amp = prepare_preset_model(rig.model.as_deref(), state, false)
+        .map_err(|error| control_error(id.to_owned(), "preset_model_failed", &error))?;
+    let cabinet = prepare_preset_cabinet(rig.cabinet_ir.as_deref(), state)
+        .map_err(|error| control_error(id.to_owned(), "preset_cabinet_failed", &error))?;
+    state.pedal_alignment = pedal_engine::dsp::MonoProcessor::dry_wet_alignment(&pre);
+    model_mailboxes.pre.stage(pre);
+    model_mailboxes.amp.stage(amp);
+    model_mailboxes.cabinet.stage(cabinet);
+    rig.apply_to(state);
+    Ok(())
+}
+
 fn state_response(id: String, state: &EngineState) -> Response {
     Response {
         api: API_VERSION,
@@ -2688,6 +3024,15 @@ mod tests {
         let response = handle(&mut state, add, &mailboxes);
         assert_eq!(response.message_type, "state");
         assert!(state.chorus_visible);
+        assert!(state.chorus_enabled, "an added pedal is switched on");
+        let remove = r#"{"api":1,"id":"chorus","type":"set_pedal_visible","payload":{"pedal":"chorus","visible":false}}"#;
+        handle(&mut state, remove, &mailboxes);
+        assert!(!state.chorus_visible);
+        assert!(
+            !state.chorus_enabled,
+            "a removed pedal must stop processing"
+        );
+        handle(&mut state, add, &mailboxes);
 
         let new_preset = r#"{"api":1,"id":"new","type":"new_preset","payload":{}}"#;
         let response = handle(&mut state, new_preset, &mailboxes);
@@ -2697,6 +3042,17 @@ mod tests {
         assert!(state.model.is_none());
         assert!(!state.eq_visible);
         assert!(!state.chorus_visible);
+        assert!(
+            !state.gate_visible && !state.gate_enabled,
+            "a new preset starts empty"
+        );
+        assert!(!state.compressor_visible && !state.compressor_enabled);
+        let gate_on = r#"{"api":1,"id":"g","type":"set_effect_bypass","payload":{"effect":"gate","bypassed":false}}"#;
+        handle(&mut state, gate_on, &mailboxes);
+        assert!(
+            state.gate_enabled && state.gate_visible,
+            "an enabled pedal is shown"
+        );
         assert!(!state.delay_visible);
         assert!(!state.looper_visible);
         assert_eq!(state.sample_rate, 44_100);
@@ -2820,6 +3176,21 @@ mod tests {
         assert_eq!(response.message_type, "presets");
         assert_eq!(response.payload["presets"][0]["name"], "Crunch");
 
+        // Saving over the loaded preset keeps one entry, its id and its name.
+        state.amp_bass_db = 4.5;
+        state.preset_dirty = true;
+        let update = r#"{"api":1,"id":"update","type":"update_preset","payload":{}}"#;
+        let response = handle_control_line(&mut state, update, &mailboxes, &mut presets);
+        assert_eq!(response.message_type, "state");
+        assert!(!state.preset_dirty);
+        assert_eq!(presets.presets.len(), 1);
+        assert_eq!(presets.presets[0].rig.amp_bass_db, 4.5);
+        assert_eq!(state.preset_id.as_deref(), Some("preset-1"));
+        let missing =
+            r#"{"api":1,"id":"update","type":"update_preset","payload":{"id":"preset-9"}}"#;
+        let response = handle_control_line(&mut state, missing, &mailboxes, &mut presets);
+        assert_eq!(response.message_type, "error");
+
         let rename = r#"{"api":1,"id":"rename","type":"rename_preset","payload":{"id":"preset-1","name":"Lead"}}"#;
         handle_control_line(&mut state, rename, &mailboxes, &mut presets);
         assert_eq!(state.preset, "Lead");
@@ -2859,6 +3230,46 @@ mod tests {
         assert!(!state.preset_dirty);
         assert_eq!(state.pedal_drive_db, 11.0);
         assert_eq!(state.amp_treble_db, 4.0);
+    }
+
+    #[test]
+    fn a_rig_snapshot_restores_the_rig_and_its_preset_status() {
+        let mailboxes = mailboxes();
+        let mut presets = PresetStore::default();
+        let mut state = EngineState {
+            preset: "Crunch".to_owned(),
+            preset_id: Some("preset-1".to_owned()),
+            preset_dirty: true,
+            model: Some(example_model().to_string_lossy().into_owned()),
+            amp_treble_db: 2.5,
+            reverb_visible: true,
+            reverb_enabled: true,
+            ..EngineState::default()
+        };
+        let snap = r#"{"api":1,"id":"snap","type":"rig_snapshot","payload":{}}"#;
+        let snapshot = handle_control_line(&mut state, snap, &mailboxes, &mut presets);
+        assert_eq!(snapshot.message_type, "rig_snapshot");
+        let before = state.clone();
+
+        // A big change: a different preset and settings.
+        state.amp_treble_db = -6.0;
+        state.reverb_visible = false;
+        state.reverb_enabled = false;
+        state.preset = "Other".to_owned();
+        state.preset_id = None;
+        state.preset_dirty = false;
+
+        let restore = serde_json::json!({
+            "api": 1, "id": "undo", "type": "restore_rig", "payload": snapshot.payload,
+        })
+        .to_string();
+        let response = handle_control_line(&mut state, &restore, &mailboxes, &mut presets);
+        assert_eq!(response.message_type, "state");
+        assert_eq!(state, before);
+
+        let bad = r#"{"api":1,"id":"undo","type":"restore_rig","payload":{}}"#;
+        let response = handle_control_line(&mut state, bad, &mailboxes, &mut presets);
+        assert_eq!(response.message_type, "error");
     }
 
     #[test]

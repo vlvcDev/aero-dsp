@@ -143,6 +143,21 @@ impl RiffVault {
         )
     }
 
+    /// The last `seconds` of clean DI (or less, if less has been played),
+    /// oldest first, and its sample rate.
+    pub fn latest_clean(&mut self, seconds: f32) -> (Vec<f32>, u32) {
+        self.drain_capture();
+        let frames = ((seconds.max(0.0) * self.sample_rate as f32) as usize).min(self.filled);
+        let capacity = self.clean.len();
+        let start = (self.write_index + capacity - frames) % capacity;
+        (
+            (0..frames)
+                .map(|offset| self.clean[(start + offset) % capacity])
+                .collect(),
+            self.sample_rate,
+        )
+    }
+
     pub fn available_seconds(&self) -> f32 {
         self.filled as f32 / self.sample_rate as f32
     }
@@ -550,6 +565,45 @@ fn phase_agreement(onsets: &[f32], lag: usize) -> f32 {
     (best / onset_mean.max(0.000_1)).clamp(0.0, 1.0)
 }
 
+/// The stretch of `clean` that holds the most recent playing: from the end
+/// of the last pause of at least `GAP_SECONDS` before the final note, to just
+/// after the final note, with a little room either side. None if nothing in
+/// it is louder than background noise.
+pub fn active_region(clean: &[f32], sample_rate: u32) -> Option<(f32, f32)> {
+    const WINDOW_SECONDS: f32 = 0.05;
+    /// About −48 dBFS RMS: quieter than any played note on a DI.
+    const PLAYING_RMS: f32 = 0.004;
+    const GAP_SECONDS: f32 = 4.0;
+    const PRE_ROLL_SECONDS: f32 = 0.5;
+    const TAIL_SECONDS: f32 = 1.0;
+    let window = ((sample_rate as f32 * WINDOW_SECONDS) as usize).max(1);
+    let loud: Vec<bool> = clean
+        .chunks(window)
+        .map(|chunk| {
+            (chunk.iter().map(|x| x * x).sum::<f32>() / chunk.len() as f32).sqrt() > PLAYING_RMS
+        })
+        .collect();
+    let last = loud.iter().rposition(|&on| on)?;
+    let gap = (GAP_SECONDS / WINDOW_SECONDS) as usize;
+    let mut first = last;
+    let mut quiet = 0;
+    for index in (0..last).rev() {
+        if loud[index] {
+            first = index;
+            quiet = 0;
+        } else {
+            quiet += 1;
+            if quiet >= gap {
+                break;
+            }
+        }
+    }
+    let total = clean.len() as f32 / sample_rate as f32;
+    let start = (first as f32 * WINDOW_SECONDS - PRE_ROLL_SECONDS).max(0.0);
+    let end = ((last + 1) as f32 * WINDOW_SECONDS + TAIL_SECONDS).min(total);
+    Some((start, end))
+}
+
 pub fn save_latest(
     vault: &Arc<Mutex<RiffVault>>,
     directory: &Path,
@@ -557,6 +611,28 @@ pub fn save_latest(
     preset: &str,
     trim_start_seconds: Option<f32>,
     trim_end_seconds: Option<f32>,
+) -> Result<SavedRiff, String> {
+    save_latest_with(
+        vault,
+        directory,
+        requested_name,
+        preset,
+        trim_start_seconds,
+        trim_end_seconds,
+        false,
+    )
+}
+
+/// [`save_latest`]; with `auto_trim` and no explicit trim, keeps only the
+/// most recent playing ([`active_region`]) instead of the whole buffer.
+pub fn save_latest_with(
+    vault: &Arc<Mutex<RiffVault>>,
+    directory: &Path,
+    requested_name: Option<&str>,
+    preset: &str,
+    trim_start_seconds: Option<f32>,
+    trim_end_seconds: Option<f32>,
+    auto_trim: bool,
 ) -> Result<SavedRiff, String> {
     let (clean, processed, sample_rate) = vault
         .lock()
@@ -566,6 +642,14 @@ pub fn save_latest(
         return Err("play for a moment before saving a riff".to_owned());
     }
     let duration_seconds = clean.len() as f32 / sample_rate as f32;
+    let (trim_start_seconds, trim_end_seconds) =
+        if auto_trim && trim_start_seconds.is_none() && trim_end_seconds.is_none() {
+            let (start, end) = active_region(&clean, sample_rate)
+                .ok_or_else(|| "nothing was played: play a riff, then save it".to_owned())?;
+            (Some(start), Some(end))
+        } else {
+            (trim_start_seconds, trim_end_seconds)
+        };
     let start_seconds = trim_start_seconds
         .unwrap_or(0.0)
         .clamp(0.0, duration_seconds);
@@ -714,6 +798,60 @@ pub fn source_duration(clean_path: &Path) -> Option<f32> {
         .filter(|s| s.is_finite() && *s >= 0.0)
 }
 
+/// A riff id as the vault writes them: letters, digits, `-` and `_` only, so
+/// it can never name a path outside the vault.
+fn valid_id(id: &str) -> Result<&str, String> {
+    if !id.is_empty()
+        && id.len() <= 80
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Ok(id)
+    } else {
+        Err("invalid riff id".to_owned())
+    }
+}
+
+/// Renames a saved riff (its audio files keep their names).
+pub fn rename(directory: &Path, id: &str, name: &str) -> Result<SavedRiff, String> {
+    let id = valid_id(id)?;
+    let name: String = name.trim().chars().take(64).collect();
+    if name.is_empty() {
+        return Err("a riff needs a name".to_owned());
+    }
+    let bytes = fs::read(directory.join(format!("{id}.json")))
+        .map_err(|_| "that riff no longer exists".to_owned())?;
+    let mut riff: SavedRiff = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    riff.name = name;
+    write_metadata(directory, &riff)?;
+    Ok(riff)
+}
+
+/// Takes a riff out of the vault list. Only its index entry moves (to
+/// `.trash/`): Studio clips that use its audio keep working, and
+/// [`restore`] brings it back.
+pub fn remove(directory: &Path, id: &str) -> Result<(), String> {
+    let id = valid_id(id)?;
+    let trash = directory.join(".trash");
+    fs::create_dir_all(&trash).map_err(|error| error.to_string())?;
+    fs::rename(
+        directory.join(format!("{id}.json")),
+        trash.join(format!("{id}.json")),
+    )
+    .map_err(|_| "that riff no longer exists".to_owned())
+}
+
+/// Undoes [`remove`].
+pub fn restore(directory: &Path, id: &str) -> Result<(), String> {
+    let id = valid_id(id)?;
+    fs::rename(
+        directory.join(".trash").join(format!("{id}.json")),
+        directory.join(format!("{id}.json")),
+    )
+    .map_err(|_| "that riff can no longer be restored".to_owned())
+}
+
 pub(crate) fn write_metadata(directory: &Path, saved: &SavedRiff) -> Result<(), String> {
     let destination = directory.join(format!("{}.json", saved.id));
     let temporary = destination.with_extension("json.new");
@@ -823,6 +961,77 @@ mod tests {
         let (clean, processed, _) = vault.lock().expect("vault").snapshot();
         assert_eq!(clean, vec![2.0, 3.0, 4.0, 5.0]);
         assert_eq!(processed, clean);
+    }
+
+    #[test]
+    fn riffs_can_be_renamed_removed_and_restored() {
+        let directory = std::env::temp_dir().join(format!(
+            "riff-vault-manage-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let riff = SavedRiff {
+            source_duration_seconds: None,
+            id: "riff-1".into(),
+            name: "Untitled Riff".into(),
+            created_at_ms: 1,
+            duration_seconds: 4.0,
+            clean_path: directory.join("riff-1-clean.wav").to_string_lossy().into(),
+            processed_path: directory.join("riff-1-rig.wav").to_string_lossy().into(),
+            preset: "Rig".into(),
+        };
+        write_metadata(&directory, &riff).unwrap();
+        assert_eq!(
+            rename(&directory, "riff-1", "  Verse idea ").unwrap().name,
+            "Verse idea"
+        );
+        assert_eq!(list(&directory).unwrap()[0].name, "Verse idea");
+        remove(&directory, "riff-1").unwrap();
+        assert!(list(&directory).unwrap().is_empty());
+        restore(&directory, "riff-1").unwrap();
+        assert_eq!(list(&directory).unwrap().len(), 1);
+        assert!(rename(&directory, "../etc/passwd", "x").is_err());
+        assert!(remove(&directory, "riff-9").is_err());
+        assert!(rename(&directory, "riff-1", "   ").is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn active_region_finds_the_last_riff_after_a_pause() {
+        let rate = 1_000;
+        let mut clean = vec![0.0f32; rate as usize * 60];
+        let mut play = |from: f32, to: f32| {
+            for s in &mut clean[(from * rate as f32) as usize..(to * rate as f32) as usize] {
+                *s = 0.2;
+            }
+        };
+        play(5.0, 10.0); // earlier noodling
+        play(20.0, 30.0); // the riff, with a 2 s breath in the middle
+        play(32.0, 40.0);
+        let (start, end) = active_region(&clean, rate).unwrap();
+        assert!((start - 19.5).abs() < 0.06, "{start}");
+        assert!((end - 41.0).abs() < 0.06, "{end}");
+        assert_eq!(active_region(&vec![0.0005; 5_000], rate), None);
+    }
+
+    #[test]
+    fn latest_clean_returns_the_most_recent_playing() {
+        let vault = Arc::new(Mutex::new(RiffVault::new(4, 2)));
+        let mut processor = RiffVaultProcessor::new(Passthrough, Arc::clone(&vault));
+        let mut first = [1.0, 2.0, 3.0, 4.0, 5.0];
+        processor.process(&mut first);
+        let mut second = [6.0, 7.0, 8.0, 9.0];
+        processor.process(&mut second);
+        let mut vault = vault.lock().expect("vault");
+        assert_eq!(vault.latest_clean(0.75), (vec![7.0, 8.0, 9.0], 4));
+        // Asking for more than was kept returns everything, oldest first.
+        assert_eq!(
+            vault.latest_clean(10.0).0,
+            vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        );
     }
 
     #[test]

@@ -285,3 +285,19 @@ for ~2 s between the steps. `finish` returns the updated state (squelch is a
 device setting; the gate threshold marks the preset dirty), or
 `noise_floor_learn_failed` if no input was measured.
 
+
+## Tone Lab
+
+What-if, explain and shape queries over one saved take (design and validation: `docs/tone-lab.md`). Each request may take seconds; clients should send these on their own connection so meters stay responsive. Responses have type `tone_lab`; failures are errors with code `tone_lab_failed` and a readable `message`.
+
+| Request | Payload | Answer |
+| --- | --- | --- |
+| `tonelab_open` | `{"source": "take", "path": "<clean take in the riff directory>"}`, `{"source": "example"}` (the built-in example DI), `{"source": "recent", "seconds": 1–60}` (the last seconds of clean DI the player just played, from the riff buffer) or `{"source": "same"}` (the last take again, e.g. after the rig changed). `source` defaults to `take`. | Renders the loudest 8 s of the take through the current rig once and stores both captures' outputs. Returns `source`, `label`, `attributes`, `seconds`, `start_seconds`, `gains` (bass, mid, treble), `cabinet_folder`, `clip` (WAV of the take as recorded). A take with no playing in it (under about −60 dBFS) is refused. |
+| `tonelab_estimate` | `{"gains": [bass, mid, treble]}` | Instant estimate (under 2 ms) of `attributes` for a tone-stack change, from the stored output spectrum. |
+| `tonelab_evaluate` | `{"changes": {"<setting>": value, ...}}` | Exact render of the change with the cheapest valid `plan` (`amp_view`, `pedal_view` or `full`), its `attributes`, `milliseconds` and `clip` (level-matched to the original). Unknown settings are rejected. |
+| `tonelab_explain` | `{}` | Shapley `contributions` of each switched-on part to every attribute, plus `all_off`, `current`, `exact`, `what_ifs`, `milliseconds`. |
+| `tonelab_shape` | `{"goals": [{"attribute": "boom", "direction": -1}, ...], "strength": "subtle" \| "strong"}` | Up to five `candidates` for all goals at once, best first, each with `label`, readable `steps`, `changes` (ready to send as controls; amp EQ bands use their flat names such as `amp_eq_band_2_gain_db`), exact `attributes`, `progress` per goal (1 = the requested amount reached), `score` and `tags` (`best match`, `fewest changes`). Also `estimated` and `rendered` counts and `milliseconds`. |
+| `tonelab_cabs` | `{}` | `cabs`: every WAV in the loaded cab folder with its `attributes`. |
+| `tonelab_close` | `{}` | Frees the stored take. |
+
+Attributes (also the `attribute` names in goals, without the unit): `boom_db` (40–150 Hz against 500 Hz–2 kHz), `body_db` (80–500 Hz against 500 Hz–5 kHz), `mud_db` (200–500 Hz against 500 Hz–2 kHz), `honk_db` (600 Hz–1.6 kHz against 250–600 Hz and 1.6–4 kHz), `bite_db` (2–5 kHz against 500 Hz–2 kHz), `fizz_db` (5–10 kHz against 1–5 kHz), `brightness_hz` (spectral centre of 60 Hz–10 kHz); the goal name for brightness is `brightness`. Explain's `contributions` carry each part's Shapley value for every attribute in `change`. Tone Lab never changes the live rig; clients apply a suggestion with the ordinary control requests.

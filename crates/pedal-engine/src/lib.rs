@@ -15,10 +15,10 @@ pub mod dehiss;
 pub mod demud;
 mod dry_alignment;
 pub mod dsp;
+pub mod duck;
 pub mod edge_amp;
 pub mod effects;
 pub mod fuzz;
-pub mod duck;
 pub mod gate;
 pub mod harmonizer;
 pub mod live_parameters;
@@ -46,6 +46,7 @@ pub mod state;
 pub mod svf;
 pub mod timeline;
 pub mod tone_eq;
+pub mod tone_lab;
 pub mod transpose;
 pub mod tuner;
 
@@ -177,6 +178,10 @@ pub struct EngineState {
     pub octaver_enabled: bool,
     pub octaver_visible: bool,
     pub dehiss_visible: bool,
+    /// Shown on the board. Older states and presets have no field and keep
+    /// them shown; a new preset starts with neither.
+    pub gate_visible: bool,
+    pub compressor_visible: bool,
     pub octaver_mix: f32,
     pub octaver_clean: bool,
     pub delay_enabled: bool,
@@ -302,6 +307,8 @@ impl Default for EngineState {
             octaver_enabled: false,
             octaver_visible: false,
             dehiss_visible: false,
+            gate_visible: true,
+            compressor_visible: true,
             octaver_mix: 0.45,
             octaver_clean: false,
             delay_enabled: false,
@@ -465,6 +472,8 @@ impl EngineState {
         snapshot["demud_range_db"] = json!(self.demud_range_db);
         snapshot["dehiss_enabled"] = json!(self.dehiss_enabled);
         snapshot["dehiss_visible"] = json!(self.dehiss_visible);
+        snapshot["gate_visible"] = json!(self.gate_visible);
+        snapshot["compressor_visible"] = json!(self.compressor_visible);
         snapshot["dehiss_threshold_db"] = json!(self.dehiss_threshold_db);
         snapshot["dehiss_frequency_hz"] = json!(self.dehiss_frequency_hz);
         snapshot["dehiss_range_db"] = json!(self.dehiss_range_db);

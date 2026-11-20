@@ -40,6 +40,73 @@ impl Biquad {
     }
 }
 
+/// Normalized biquad coefficients `[b0, b1, b2, a1, a2]` for band `i`
+/// (0 bass shelf, 1 mid bell, 2 treble shelf) at `gain_db`.
+fn coefficients(i: usize, gain_db: f32, rate: f64) -> [f64; 5] {
+    let db = gain_db.clamp(-24.0, 24.0) as f64;
+    if db.abs() < 1e-9 {
+        return UNITY;
+    }
+    let a = 10.0_f64.powf(db / 40.0);
+    let frequency = FREQUENCIES[i].min(rate * 0.4);
+    let w = std::f64::consts::TAU * frequency / rate;
+    let c = w.cos();
+    let alpha = w.sin() / 2.0_f64.sqrt();
+    let beta = 2.0 * a.sqrt() * alpha;
+    let (b, a0) = match i {
+        0 => (
+            [
+                a * ((a + 1.0) - (a - 1.0) * c + beta),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * c),
+                a * ((a + 1.0) - (a - 1.0) * c - beta),
+                -2.0 * ((a - 1.0) + (a + 1.0) * c),
+                (a + 1.0) + (a - 1.0) * c - beta,
+            ],
+            (a + 1.0) + (a - 1.0) * c + beta,
+        ),
+        1 => {
+            let q = if db > 0.0 { MID_Q_BOOST } else { MID_Q_CUT };
+            let alpha = w.sin() / (2.0 * q);
+            (
+                [
+                    1.0 + alpha * a,
+                    -2.0 * c,
+                    1.0 - alpha * a,
+                    -2.0 * c,
+                    1.0 - alpha / a,
+                ],
+                1.0 + alpha / a,
+            )
+        }
+        _ => (
+            [
+                a * ((a + 1.0) + (a - 1.0) * c + beta),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
+                a * ((a + 1.0) + (a - 1.0) * c - beta),
+                2.0 * ((a - 1.0) - (a + 1.0) * c),
+                (a + 1.0) - (a - 1.0) * c - beta,
+            ],
+            (a + 1.0) - (a - 1.0) * c + beta,
+        ),
+    };
+    b.map(|v| v / a0)
+}
+
+/// Power response |H(f)|^2 of the whole tone stack at `gains` (dB), exactly
+/// as `ToneEq` applies it once its smoothing has settled.
+pub fn magnitude_squared(gains: [f32; 3], frequency: f64, rate: f64) -> f64 {
+    let w = std::f64::consts::TAU * frequency / rate;
+    let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+    (0..3)
+        .map(|i| {
+            let [b0, b1, b2, a1, a2] = coefficients(i, gains[i], rate);
+            let num = (b0 + b1 * c1 + b2 * c2).powi(2) + (b1 * s1 + b2 * s2).powi(2);
+            let den = (1.0 + a1 * c1 + a2 * c2).powi(2) + (a1 * s1 + a2 * s2).powi(2);
+            num / den
+        })
+        .product()
+}
+
 pub struct ToneEq {
     filters: [Biquad; 3],
     gains: [f32; 3],
@@ -64,54 +131,7 @@ impl ToneEq {
         }
         self.gains = gains;
         for (i, filter) in self.filters.iter_mut().enumerate() {
-            let db = gains[i].clamp(-24.0, 24.0) as f64;
-            if db.abs() < 1e-9 {
-                filter.target = UNITY;
-                continue;
-            }
-            let a = 10.0_f64.powf(db / 40.0);
-            let frequency = FREQUENCIES[i].min(self.rate * 0.4);
-            let w = std::f64::consts::TAU * frequency / self.rate;
-            let c = w.cos();
-            let alpha = w.sin() / 2.0_f64.sqrt();
-            let beta = 2.0 * a.sqrt() * alpha;
-            let (b, a0) = match i {
-                0 => (
-                    [
-                        a * ((a + 1.0) - (a - 1.0) * c + beta),
-                        2.0 * a * ((a - 1.0) - (a + 1.0) * c),
-                        a * ((a + 1.0) - (a - 1.0) * c - beta),
-                        -2.0 * ((a - 1.0) + (a + 1.0) * c),
-                        (a + 1.0) + (a - 1.0) * c - beta,
-                    ],
-                    (a + 1.0) + (a - 1.0) * c + beta,
-                ),
-                1 => {
-                    let q = if db > 0.0 { MID_Q_BOOST } else { MID_Q_CUT };
-                    let alpha = w.sin() / (2.0 * q);
-                    (
-                        [
-                            1.0 + alpha * a,
-                            -2.0 * c,
-                            1.0 - alpha * a,
-                            -2.0 * c,
-                            1.0 - alpha / a,
-                        ],
-                        1.0 + alpha / a,
-                    )
-                }
-                _ => (
-                    [
-                        a * ((a + 1.0) + (a - 1.0) * c + beta),
-                        -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
-                        a * ((a + 1.0) + (a - 1.0) * c - beta),
-                        2.0 * ((a - 1.0) - (a + 1.0) * c),
-                        (a + 1.0) - (a - 1.0) * c - beta,
-                    ],
-                    (a + 1.0) - (a - 1.0) * c + beta,
-                ),
-            };
-            filter.target = b.map(|v| v / a0);
+            filter.target = coefficients(i, gains[i], self.rate);
         }
     }
     pub fn tick(&mut self, mut sample: f32) -> f32 {

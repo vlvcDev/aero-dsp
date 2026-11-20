@@ -153,6 +153,24 @@ fn coefficients(b: Band, index: usize, rate: u32) -> [f64; 5] {
     v.map(|x| x / a0)
 }
 
+/// Power response |H(f)|^2 of the whole bank, as `NamEqProcessor` applies it
+/// once its ramps have settled (1 when the EQ is off).
+pub fn magnitude_squared(s: &NamEqSettings, frequency: f64, rate: u32) -> f64 {
+    if !s.enabled {
+        return 1.0;
+    }
+    let w = std::f64::consts::TAU * frequency / f64::from(rate);
+    let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+    (0..6)
+        .map(|i| {
+            let [b0, b1, b2, a1, a2] = coefficients(s.bands[i], i, rate);
+            let num = (b0 + b1 * c1 + b2 * c2).powi(2) + (b1 * s1 + b2 * s2).powi(2);
+            let den = (1.0 + a1 * c1 + a2 * c2).powi(2) + (a1 * s1 + a2 * s2).powi(2);
+            num / den
+        })
+        .product()
+}
+
 /// Single control-thread writer. Audio reads once per block, never spins or locks.
 /// A revision check rejects torn updates; it retains the previous valid bank.
 pub struct NamEqParameters {
@@ -440,6 +458,26 @@ mod tests {
             }
         }
         10.0_f32 * (output / input).log10()
+    }
+    #[test]
+    fn magnitude_response_matches_the_processed_signal() {
+        let mut settings = NamEqSettings::default();
+        for (band, gain) in settings
+            .bands
+            .iter_mut()
+            .zip([4.0, -3.0, 6.0, -5.0, 3.0, -6.0])
+        {
+            band.gain_db = gain;
+        }
+        for hz in [90.0f32, 260.0, 700.0, 1_500.0, 3_600.0, 9_000.0] {
+            let measured = response(settings, hz, 48_000);
+            let predicted =
+                10.0 * magnitude_squared(&settings, f64::from(hz), 48_000).log10() as f32;
+            assert!(
+                (measured - predicted).abs() < 0.1,
+                "{hz} Hz: {measured} vs {predicted}"
+            );
+        }
     }
     #[test]
     fn measured_shelves_bells_and_cuts_match_their_settings() {

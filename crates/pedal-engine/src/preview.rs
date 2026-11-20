@@ -263,7 +263,7 @@ fn append_tails(processor: &mut impl MonoProcessor, s: &EngineState, samples: &m
     }
 }
 
-fn load_model(
+pub(crate) fn load_model(
     path: Option<&str>,
     bypassed: bool,
     quality: nam_bridge::NamQuality,

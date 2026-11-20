@@ -79,6 +79,8 @@ pub struct PresetRig {
     pub octaver_enabled: bool,
     pub octaver_visible: bool,
     pub dehiss_visible: bool,
+    pub gate_visible: bool,
+    pub compressor_visible: bool,
     pub octaver_mix: f32,
     pub octaver_clean: bool,
     pub delay_enabled: bool,
@@ -180,6 +182,8 @@ impl PresetRig {
             octaver_enabled: state.octaver_enabled,
             octaver_visible: state.octaver_visible,
             dehiss_visible: state.dehiss_visible,
+            gate_visible: state.gate_visible,
+            compressor_visible: state.compressor_visible,
             octaver_mix: state.octaver_mix,
             octaver_clean: state.octaver_clean,
             delay_enabled: state.delay_enabled,
@@ -274,6 +278,8 @@ impl PresetRig {
         state.octaver_enabled = self.octaver_enabled;
         state.octaver_visible = self.octaver_visible;
         state.dehiss_visible = self.dehiss_visible;
+        state.gate_visible = self.gate_visible;
+        state.compressor_visible = self.compressor_visible;
         state.octaver_mix = self.octaver_mix;
         state.octaver_clean = self.octaver_clean;
         state.delay_enabled = self.delay_enabled;
@@ -332,6 +338,13 @@ impl PresetStore {
             rig: PresetRig::from_state(state),
         });
         self.presets.last().expect("just inserted preset")
+    }
+
+    /// Replaces a saved preset's rig with the current one, keeping its name.
+    pub fn update(&mut self, id: &str, state: &EngineState) -> Option<&Preset> {
+        let preset = self.presets.iter_mut().find(|preset| preset.id == id)?;
+        preset.rig = PresetRig::from_state(state);
+        Some(preset)
     }
 
     pub fn find(&self, id: &str) -> Option<&Preset> {
