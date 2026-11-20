@@ -1300,6 +1300,26 @@ class _PatchEditorState extends State<PatchEditor> {
                       child: const Padding(
                           padding: EdgeInsets.all(12),
                           child: Text('+ ADD NODE'))),
+                  // The two things you reach for most come first, so a
+                  // narrow Patch Lab doesn't hide them past the edge.
+                  if (widget.client != null)
+                    TextButton.icon(
+                        onPressed: openWorkbench,
+                        icon: const Icon(Icons.compare_arrows),
+                        label: const Text('Compare rigs')),
+                  if (widget.client != null)
+                    TextButton.icon(
+                      icon: const Icon(Icons.play_circle_outline),
+                      label: const Text('Guitar / Preview'),
+                      onPressed: () => showAeroControlBay<void>(context,
+                          title: 'PATCH AUDIO',
+                          icon: Icons.graphic_eq,
+                          child: SingleChildScrollView(
+                              child: PatchAudioControls(
+                                  document: doc,
+                                  client: widget.client!,
+                                  live: _live!))),
+                    ),
                   IconButton(
                       tooltip: 'Undo',
                       onPressed:
@@ -1323,24 +1343,6 @@ class _PatchEditorState extends State<PatchEditor> {
                     ListenableBuilder(
                         listenable: _live,
                         builder: (context, _) => Text(_live.label)),
-                  if (widget.client != null)
-                    TextButton.icon(
-                        onPressed: openWorkbench,
-                        icon: const Icon(Icons.compare_arrows),
-                        label: const Text('Compare rigs')),
-                  if (widget.client != null)
-                    TextButton.icon(
-                      icon: const Icon(Icons.play_circle_outline),
-                      label: const Text('Guitar / Preview'),
-                      onPressed: () => showAeroControlBay<void>(context,
-                          title: 'PATCH AUDIO',
-                          icon: Icons.graphic_eq,
-                          child: SingleChildScrollView(
-                              child: PatchAudioControls(
-                                  document: doc,
-                                  client: widget.client!,
-                                  live: _live!))),
-                    ),
                   TextButton(
                       onPressed: error == null ? saveCustom : null,
                       child: const Text('Save as Custom Node')),
