@@ -1,5 +1,6 @@
 #include "my_application.h"
 
+#include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -78,6 +79,34 @@ static void window_chrome_method_call_cb(FlMethodChannel* channel,
   }
 }
 
+// Intel GPU measurements favor GPU-accelerated Skia for this interface.
+// Resolve the optional API at runtime so older Flutter SDKs still build/run.
+static void configure_renderer(FlDartProject* project) {
+  const gchar* requested = g_getenv("AERO_UI_RENDERER");
+  if (g_strcmp0(requested, "auto") == 0) {
+    g_message("AERO renderer: Flutter default");
+    return;
+  }
+
+  gboolean enable_impeller = g_strcmp0(requested, "impeller") == 0;
+  if (requested != nullptr && *requested != '\0' && !enable_impeller &&
+      g_strcmp0(requested, "skia") != 0) {
+    g_warning("Unknown AERO_UI_RENDERER; using GPU Skia "
+              "(expected skia, impeller, or auto)");
+  }
+
+  using SetEnableImpeller = void (*)(FlDartProject*, gboolean);
+  auto set_enable_impeller = reinterpret_cast<SetEnableImpeller>(
+      dlsym(RTLD_DEFAULT, "fl_dart_project_set_enable_impeller"));
+  if (set_enable_impeller == nullptr) {
+    g_message("AERO renderer: Flutter default (selection API unavailable)");
+    return;
+  }
+
+  set_enable_impeller(project, enable_impeller);
+  g_message("AERO renderer: %s", enable_impeller ? "Impeller" : "GPU Skia");
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -109,6 +138,7 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_default_size(window, 1280, 720);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  configure_renderer(project);
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
