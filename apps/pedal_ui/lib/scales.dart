@@ -329,6 +329,21 @@ DailyLesson shredLesson(PentatonicNeck neck, ShredPattern pattern, int shape,
 }
 
 /// CHORDS | SCALES switch for the theory tab.
+/// The sections of the PRACTICE workspace, in tab order.
+enum PracticeSection {
+  drill('DRILL', Icons.school_outlined),
+  tabs('TABS', Icons.library_music_outlined),
+  scales('SCALES', Icons.linear_scale),
+  chords('CHORDS', Icons.grid_on),
+  tuner('TUNER', Icons.speed);
+
+  const PracticeSection(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+/// PRACTICE: Daily Drill, practice tabs, scales, chords and the tuner in
+/// one place.
 class TheoryWorkspace extends StatefulWidget {
   const TheoryWorkspace(
       {required this.chords,
@@ -336,70 +351,137 @@ class TheoryWorkspace extends StatefulWidget {
       required this.onMetronomeChanged,
       required this.active,
       this.onHarmonyKey,
+      this.drill,
       super.key});
   final Widget Function(bool active) chords;
+
+  /// Today's Daily Drill; null leaves the section empty (tests).
+  final Widget Function()? drill;
   final Future<void> Function(int root)? onHarmonyKey;
   final Stream<MeterSnapshot> meters;
   final Future<void> Function(bool enabled, int bpm)? onMetronomeChanged;
   final bool active;
 
   @override
-  State<TheoryWorkspace> createState() => _TheoryWorkspaceState();
+  State<TheoryWorkspace> createState() => TheoryWorkspaceState();
 }
 
-class _TheoryWorkspaceState extends State<TheoryWorkspace> {
-  bool _scales = false;
+class TheoryWorkspaceState extends State<TheoryWorkspace> {
+  PracticeSection _section = PracticeSection.chords;
 
   @override
   void initState() {
     super.initState();
-    // Open on whichever of CHORDS / SCALES was used last.
+    // Open on whichever section was used last.
     PracticeMemory.instance.load().then((_) {
-      final scales = PracticeMemory.instance.get<bool>('theory:scales');
-      if (mounted && scales != null) setState(() => _scales = scales);
+      final memory = PracticeMemory.instance;
+      final name = memory.get<String>('practice:section');
+      final section =
+          PracticeSection.values.where((s) => s.name == name).firstOrNull ??
+              (memory.get<bool>('theory:scales') == true
+                  ? PracticeSection.scales
+                  : null);
+      if (mounted && section != null) setState(() => _section = section);
     });
   }
 
+  /// Switches to [section] (the header's Daily Drill button uses this).
+  void show(PracticeSection section) {
+    setState(() => _section = section);
+    PracticeMemory.instance.set('practice:section', section.name);
+  }
+
   @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-            child: SegmentedButton<bool>(
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    // The drill, tabs and tuner listen to the pitch analyzer, so they only
+    // exist while on screen; chords and scales keep their place.
+    Widget onlyWhileShown(PracticeSection section, Widget Function() build) =>
+        active && _section == section ? build() : const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<PracticeSection>(
+              key: const ValueKey('practice-sections'),
               style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              segments: const [
-                ButtonSegment(
-                    value: false,
-                    icon: Icon(Icons.grid_on, size: 14),
-                    label: Text('CHORDS')),
-                ButtonSegment(
-                    value: true,
-                    icon: Icon(Icons.linear_scale, size: 14),
-                    label: Text('SCALES')),
+              showSelectedIcon: false,
+              segments: [
+                for (final section in PracticeSection.values)
+                  ButtonSegment(
+                      value: section,
+                      icon: Icon(section.icon, size: 14),
+                      label: Text(section.label)),
               ],
-              selected: {_scales},
-              onSelectionChanged: (v) {
-                setState(() => _scales = v.single);
-                PracticeMemory.instance.set('theory:scales', v.single);
-              },
+              selected: {_section},
+              onSelectionChanged: (v) => show(v.single),
             ),
           ),
-          Expanded(
-            child: IndexedStack(
-              index: _scales ? 1 : 0,
-              children: [
-                widget.chords(widget.active && !_scales),
-                ScaleWorkspace(
-                    meters: widget.meters,
-                    onMetronomeChanged: widget.onMetronomeChanged,
-                    onHarmonyKey: widget.onHarmonyKey),
-              ],
-            ),
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: _section.index,
+            children: [
+              onlyWhileShown(
+                  PracticeSection.drill,
+                  () => Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: widget.drill?.call() ?? const SizedBox.shrink(),
+                      )),
+              onlyWhileShown(
+                  PracticeSection.tabs,
+                  () => Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: PracticeTabLibrary(
+                            meters: widget.meters,
+                            onMetronomeChanged: widget.onMetronomeChanged),
+                      )),
+              ScaleWorkspace(
+                  meters: widget.meters,
+                  onMetronomeChanged: widget.onMetronomeChanged,
+                  onHarmonyKey: widget.onHarmonyKey),
+              widget.chords(active && _section == PracticeSection.chords),
+              onlyWhileShown(PracticeSection.tuner,
+                  () => _HeldTuner(meters: widget.meters)),
+            ],
           ),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+/// The tuner as a PRACTICE section: holds the pitch analyzer while shown.
+class _HeldTuner extends StatefulWidget {
+  const _HeldTuner({required this.meters});
+  final Stream<MeterSnapshot> meters;
+
+  @override
+  State<_HeldTuner> createState() => _HeldTunerState();
+}
+
+class _HeldTunerState extends State<_HeldTuner> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(PitchAnalyzer.instance.hold().catchError((_) {}));
+  }
+
+  @override
+  void dispose() {
+    unawaited(PitchAnalyzer.instance.release().catchError((_) {}));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(12),
+        child: TunerSheet(meters: widget.meters),
       );
 }
 

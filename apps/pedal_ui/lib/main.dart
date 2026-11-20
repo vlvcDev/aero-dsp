@@ -673,8 +673,8 @@ class _WorkspaceTabs extends StatelessWidget {
           _WorkspaceTabButton(
               selected: chordsSelected,
               compact: compact,
-              icon: Icons.grid_on,
-              label: 'CHORDS',
+              icon: Icons.music_note_outlined,
+              label: 'PRACTICE',
               onTap: onChords),
         ]),
       );
@@ -724,14 +724,22 @@ class _WorkspaceTabButton extends StatelessWidget {
                     Icon(icon,
                         size: 14,
                         color: selected ? LostChrome.navy : LostChrome.ice),
-                    const SizedBox(width: 4),
-                    Text(label,
-                        style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: .45,
-                            color:
-                                selected ? LostChrome.navy : LostChrome.ice)),
+                    const SizedBox(width: 3),
+                    // PRACTICE is the longest label; it shrinks a touch
+                    // rather than widening every tab.
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(label,
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: .45,
+                                color: selected
+                                    ? LostChrome.navy
+                                    : LostChrome.ice)),
+                      ),
+                    ),
                   ]),
           ),
         ),
@@ -1071,6 +1079,7 @@ class RigScreen extends StatefulWidget {
 class _RigScreenState extends State<RigScreen> {
   final ControlClient _client = ControlClient();
   final _studio = GlobalKey<_TrackManagerSheetState>();
+  final _practice = GlobalKey<TheoryWorkspaceState>();
   final CatalogClient _catalog = CatalogClient();
   EngineSnapshot _engine = const EngineSnapshot.disconnected();
 
@@ -1372,9 +1381,8 @@ class _RigScreenState extends State<RigScreen> {
                                 ),
                                 IconButton(
                                   tooltip: 'Daily Drill',
-                                  onPressed: _engine.connected
-                                      ? _showDailyLesson
-                                      : null,
+                                  onPressed: () =>
+                                      _openPractice(PracticeSection.drill),
                                   icon: const Icon(Icons.school_outlined),
                                 ),
                                 IconButton(
@@ -1532,7 +1540,16 @@ class _RigScreenState extends State<RigScreen> {
                                   enabled: _chordsWorkspace,
                                   child: RepaintBoundary(
                                     child: TheoryWorkspace(
+                                      key: _practice,
                                       active: _chordsWorkspace,
+                                      drill: () => DailyLessonSheet(
+                                        meters: _client.meters,
+                                        lessons: DailyLesson.dailySession(
+                                            DateTime.now()),
+                                        onMetronomeChanged:
+                                            _client.setMetronome,
+                                        inPractice: true,
+                                      ),
                                       meters: _client.meters,
                                       onMetronomeChanged: _client.setMetronome,
                                       onHarmonyKey: (root) async {
@@ -2304,28 +2321,14 @@ class _RigScreenState extends State<RigScreen> {
     }
   }
 
-  Future<void> _showDailyLesson() async {
-    try {
-      // Daily Drill uses the same clean-input analyzer as the tuner (held by
-      // the lesson sheet itself). Keeping it before the rig means gain,
-      // distortion, and ambience cannot alter a practice score.
-      await showAeroControlBay<void>(
-        context,
-        title: 'Daily Lesson',
-        icon: Icons.school,
-        heightFactor: .9,
-        child: DailyLessonSheet(
-          meters: _client.meters,
-          lessons: DailyLesson.dailySession(DateTime.now()),
-          onMetronomeChanged: _client.setMetronome,
-        ),
-      );
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
-      }
-    }
+  /// The PRACTICE workspace at [section].
+  void _openPractice(PracticeSection section) {
+    setState(() {
+      _chordsWorkspace = true;
+      _tracksWorkspace = false;
+      _patchWorkspace = false;
+    });
+    _practice.currentState?.show(section);
   }
 
   /// Tone Lab on the take used last (a recording, a Riff Vault take, or the
@@ -6006,6 +6009,7 @@ class DailyLessonSheet extends StatefulWidget {
     this.onMetronomeChanged,
     this.repeatCount = 2,
     this.customPractice = false,
+    this.inPractice = false,
     this.now = DateTime.now,
     this.onTempoChanged,
     this.onRepeatsChanged,
@@ -6019,6 +6023,9 @@ class DailyLessonSheet extends StatefulWidget {
   final PracticeHistoryStore historyStore;
   final int repeatCount;
   final bool customPractice;
+
+  /// Shown in the PRACTICE workspace, where TABS is its own section.
+  final bool inPractice;
   final DateTime Function() now;
   final Future<void> Function(bool enabled, int bpm)? onMetronomeChanged;
 
@@ -6414,7 +6421,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
             Text(widget.customPractice ? 'CUSTOM PRACTICE' : 'DAILY DRILL',
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
             const Spacer(),
-            if (!widget.customPractice)
+            if (!widget.customPractice && !widget.inPractice)
               IconButton(
                 tooltip: 'My practice tabs',
                 onPressed: _running ? null : _showCustomTabs,
@@ -7705,6 +7712,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 ((status['count_in_frames'] as num? ?? 0).toDouble() / rate)
                     .ceil();
           }
+
           if (widget.active && _visualActive) {
             setState(updateStatus);
           } else {
@@ -9338,55 +9346,58 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (_, index) {
                 Widget card(double liveLevel) => _TrackLaneCard(
-                  key: ValueKey(project.tracks[index].id),
-                  track: project.tracks[index],
-                  busy: _busyTrackId == project.tracks[index].id,
-                  armed: _armedTrackId == project.tracks[index].id,
-                  countingIn: _countingInTrackId == project.tracks[index].id,
-                  liveLevel: liveLevel,
-                  playheadSeconds: _transportPositionSeconds,
-                  loadWaveform: widget.client.riffWaveform,
-                  onInputChanged: (input) =>
-                      _changeInput(project.tracks[index], input),
-                  onRecord: () => _record(project.tracks[index]),
-                  onPlay: () => _playTracks([project.tracks[index]]),
-                  playing: _transportPlaying && _recordingTrackId == null,
-                  onStop: () => unawaited(_stopTransport()),
-                  onSettings: () => _openTrackControls(project.tracks[index]),
-                  onReamp: () => _reampTrack(project.tracks[index]),
-                  onTabs: () async {
-                    if (_recordingTrackId != null) {
-                      setState(() => _error =
-                          'Stop and save the recording before opening tabs.');
-                      return;
-                    }
-                    await _stopTransport();
-                    if (!mounted || !context.mounted) return;
-                    await showAeroControlBay<void>(
-                      context,
-                      title: 'Guitar Tabs',
-                      icon: Icons.queue_music_rounded,
-                      child: GuitarTranscriptionSheet(
-                        catalog: widget.catalog,
-                        clips: project.tracks[index].timelineClips,
-                        bpm: project.bpm,
-                        client: widget.client,
-                      ),
+                      key: ValueKey(project.tracks[index].id),
+                      track: project.tracks[index],
+                      busy: _busyTrackId == project.tracks[index].id,
+                      armed: _armedTrackId == project.tracks[index].id,
+                      countingIn:
+                          _countingInTrackId == project.tracks[index].id,
+                      liveLevel: liveLevel,
+                      playheadSeconds: _transportPositionSeconds,
+                      loadWaveform: widget.client.riffWaveform,
+                      onInputChanged: (input) =>
+                          _changeInput(project.tracks[index], input),
+                      onRecord: () => _record(project.tracks[index]),
+                      onPlay: () => _playTracks([project.tracks[index]]),
+                      playing: _transportPlaying && _recordingTrackId == null,
+                      onStop: () => unawaited(_stopTransport()),
+                      onSettings: () =>
+                          _openTrackControls(project.tracks[index]),
+                      onReamp: () => _reampTrack(project.tracks[index]),
+                      onTabs: () async {
+                        if (_recordingTrackId != null) {
+                          setState(() => _error =
+                              'Stop and save the recording before opening tabs.');
+                          return;
+                        }
+                        await _stopTransport();
+                        if (!mounted || !context.mounted) return;
+                        await showAeroControlBay<void>(
+                          context,
+                          title: 'Guitar Tabs',
+                          icon: Icons.queue_music_rounded,
+                          child: GuitarTranscriptionSheet(
+                            catalog: widget.catalog,
+                            clips: project.tracks[index].timelineClips,
+                            bpm: project.bpm,
+                            client: widget.client,
+                          ),
+                        );
+                      },
+                      onTrim: () => _trimExistingTrack(project.tracks[index]),
+                      onBacking: () =>
+                          _attachBackingTrack(project.tracks[index]),
+                      onDuplicate: () => _duplicateTrack(project.tracks[index]),
+                      onMute: () => _updateTrack(
+                          project.tracks[index],
+                          project.tracks[index]
+                              .copyWith(muted: !project.tracks[index].muted)),
+                      onSolo: () => _updateTrack(
+                          project.tracks[index],
+                          project.tracks[index]
+                              .copyWith(solo: !project.tracks[index].solo)),
+                      onRemove: () => _removeTrack(project.tracks[index]),
                     );
-                  },
-                  onTrim: () => _trimExistingTrack(project.tracks[index]),
-                  onBacking: () => _attachBackingTrack(project.tracks[index]),
-                  onDuplicate: () => _duplicateTrack(project.tracks[index]),
-                  onMute: () => _updateTrack(
-                      project.tracks[index],
-                      project.tracks[index]
-                          .copyWith(muted: !project.tracks[index].muted)),
-                  onSolo: () => _updateTrack(
-                      project.tracks[index],
-                      project.tracks[index]
-                          .copyWith(solo: !project.tracks[index].solo)),
-                  onRemove: () => _removeTrack(project.tracks[index]),
-                );
                 return project.tracks[index].input == TrackInput.guitar
                     ? ValueListenableBuilder<double>(
                         key: ValueKey(project.tracks[index].id),
@@ -13445,8 +13456,7 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _appResumed =
-        WidgetsBinding.instance.lifecycleState == null ||
+    _appResumed = WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _fish = _spawnFish();
   }
@@ -13784,7 +13794,8 @@ class _AeroLagoonPainter extends CustomPainter {
 
   static void paintBackground(Canvas canvas, Size size) {
     const _AeroLagoonPainter(
-      progress: AlwaysStoppedAnimation(0), fish: [],
+      progress: AlwaysStoppedAnimation(0),
+      fish: [],
     )._paintBackground(canvas, size);
   }
 

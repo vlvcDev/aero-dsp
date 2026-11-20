@@ -5,7 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
 import 'widget_test.dart'
-    show MemoryTrackStore, TimelineTestClient, PedalAppTestShell, FakeCatalogClient;
+    show
+        MemoryTrackStore,
+        TimelineTestClient,
+        PedalAppTestShell,
+        FakeCatalogClient;
 
 class CompletingClient extends TimelineTestClient {
   bool completeOnStatus = false;
@@ -48,7 +52,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     final addButton = find.ancestor(
-      of: find.text('ADD TRACK'), matching: find.byType(OutlinedButton));
+        of: find.text('ADD TRACK'), matching: find.byType(OutlinedButton));
     final lane = find.byKey(const ValueKey('g')).last;
     final oldButton = tester.widget(addButton);
     final oldLane = tester.widget(lane);
