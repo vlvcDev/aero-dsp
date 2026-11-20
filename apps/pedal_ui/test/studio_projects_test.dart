@@ -99,7 +99,9 @@ void main() {
       ])
     ];
     await pumpStudio(tester, store);
-    await tester.tap(find.byTooltip('Duplicate this track'));
+    await tester.tap(find.byTooltip('Track menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duplicate this track'));
     await tester.pumpAndSettle();
     final tracks = store.projects.single.tracks;
     expect(tracks, hasLength(2));

@@ -67,7 +67,9 @@ void main() {
             toneSnapshot: 'Rig',
             store: store)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Trim this take again'));
+    await tester.tap(find.byTooltip('Track menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trim this take again'));
     await tester.pumpAndSettle();
     var slider = tester.widget<RangeSlider>(find.byType(RangeSlider));
     expect(slider.max, 10);
@@ -81,7 +83,9 @@ void main() {
     var clip = store.projects.single.tracks.single.timelineClips.last;
     expect(clip.sourceStartMilliseconds, 3000);
     expect(clip.timelineStartMilliseconds, 6000);
-    await tester.tap(find.byTooltip('Trim this take again'));
+    await tester.tap(find.byTooltip('Track menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trim this take again'));
     await tester.pumpAndSettle();
     slider = tester.widget<RangeSlider>(find.byType(RangeSlider));
     expect(slider.values, const RangeValues(3, 7));
@@ -94,7 +98,9 @@ void main() {
     expect(clip.sourceStartMilliseconds, 1000);
     expect(clip.sourceEndMilliseconds, 9000);
     expect(clip.timelineStartMilliseconds, 4000);
-    await tester.tap(find.byTooltip('Reamp clean DI with current rig'));
+    await tester.tap(find.byTooltip('Track menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reamp clean DI with current rig'));
     await tester.pumpAndSettle();
     clip = store.projects.single.tracks.single.timelineClips.last;
     expect(clip.takePath, '/reamped.wav');

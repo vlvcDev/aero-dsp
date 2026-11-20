@@ -9307,63 +9307,41 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 child: Text(_error!,
                     style:
                         TextStyle(color: Theme.of(context).colorScheme.error))),
-          _ArrangementTimeline(
-            controller: _timelineScroll,
-            project: project,
-            playheadMilliseconds: (_transportPositionSeconds * 1000).round(),
-            selectedTrackId: _selectedTimelineTrackId,
-            selectedClipId: _selectedTimelineClipId,
-            snap: _timelineSnap,
-            loadWaveform: widget.client.riffWaveform,
-            onPlayheadChanged: (milliseconds) {
-              if (_transportPlaying) {
-                unawaited(_playTracks(project.tracks,
-                    startAtMilliseconds: milliseconds));
-              } else {
-                setState(() => _transportPositionSeconds = milliseconds / 1000);
-              }
-            },
-            onClipSelected: _selectTimelineClip,
-            onClipChanged: _replaceTimelineClip,
-          ),
-          const SizedBox(height: 7),
-          _TimelineEditBar(
-            hasSelection: _selectedTimelineClip() != null,
-            hasClipboard: _clipClipboard != null,
-            snap: _timelineSnap,
-            onCopy: _copySelectedClip,
-            onCut: _cutSelectedClip,
-            onPaste: _pasteClip,
-            onSplit: _splitSelectedClip,
-            onEdit: _editSelectedClipTiming,
-            onDelete: _deleteSelectedClip,
-            onSnapChanged: (snap) => setState(() => _timelineSnap = snap),
-          ),
-          const SizedBox(height: 7),
           Expanded(
-            child: ListView.separated(
-              itemCount: project.tracks.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, index) {
-                Widget card(double liveLevel) => _TrackLaneCard(
-                      key: ValueKey(project.tracks[index].id),
-                      track: project.tracks[index],
-                      busy: _busyTrackId == project.tracks[index].id,
-                      armed: _armedTrackId == project.tracks[index].id,
-                      countingIn:
-                          _countingInTrackId == project.tracks[index].id,
+            child: _ArrangementTimeline(
+              controller: _timelineScroll,
+              project: project,
+              playheadMilliseconds: (_transportPositionSeconds * 1000).round(),
+              selectedTrackId: _selectedTimelineTrackId,
+              selectedClipId: _selectedTimelineClipId,
+              snap: _timelineSnap,
+              loadWaveform: widget.client.riffWaveform,
+              onPlayheadChanged: (milliseconds) {
+                if (_transportPlaying) {
+                  unawaited(_playTracks(project.tracks,
+                      startAtMilliseconds: milliseconds));
+                } else {
+                  setState(
+                      () => _transportPositionSeconds = milliseconds / 1000);
+                }
+              },
+              onClipSelected: _selectTimelineClip,
+              onClipChanged: _replaceTimelineClip,
+              trackHeader: (track) {
+                Widget header(double liveLevel) => _TrackHeader(
+                      key: ValueKey(track.id),
+                      track: track,
+                      busy: _busyTrackId == track.id,
+                      armed: _armedTrackId == track.id,
+                      countingIn: _countingInTrackId == track.id,
                       liveLevel: liveLevel,
-                      playheadSeconds: _transportPositionSeconds,
-                      loadWaveform: widget.client.riffWaveform,
-                      onInputChanged: (input) =>
-                          _changeInput(project.tracks[index], input),
-                      onRecord: () => _record(project.tracks[index]),
-                      onPlay: () => _playTracks([project.tracks[index]]),
+                      onInputChanged: (input) => _changeInput(track, input),
+                      onRecord: () => _record(track),
+                      onPlay: () => _playTracks([track]),
                       playing: _transportPlaying && _recordingTrackId == null,
                       onStop: () => unawaited(_stopTransport()),
-                      onSettings: () =>
-                          _openTrackControls(project.tracks[index]),
-                      onReamp: () => _reampTrack(project.tracks[index]),
+                      onSettings: () => _openTrackControls(track),
+                      onReamp: () => _reampTrack(track),
                       onTabs: () async {
                         if (_recordingTrackId != null) {
                           setState(() => _error =
@@ -9378,57 +9356,61 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                           icon: Icons.queue_music_rounded,
                           child: GuitarTranscriptionSheet(
                             catalog: widget.catalog,
-                            clips: project.tracks[index].timelineClips,
+                            clips: track.timelineClips,
                             bpm: project.bpm,
                             client: widget.client,
                           ),
                         );
                       },
-                      onTrim: () => _trimExistingTrack(project.tracks[index]),
-                      onBacking: () =>
-                          _attachBackingTrack(project.tracks[index]),
-                      onDuplicate: () => _duplicateTrack(project.tracks[index]),
+                      onTrim: () => _trimExistingTrack(track),
+                      onBacking: () => _attachBackingTrack(track),
+                      onDuplicate: () => _duplicateTrack(track),
                       onMute: () => _updateTrack(
-                          project.tracks[index],
-                          project.tracks[index]
-                              .copyWith(muted: !project.tracks[index].muted)),
+                          track, track.copyWith(muted: !track.muted)),
                       onSolo: () => _updateTrack(
-                          project.tracks[index],
-                          project.tracks[index]
-                              .copyWith(solo: !project.tracks[index].solo)),
-                      onRemove: () => _removeTrack(project.tracks[index]),
+                          track, track.copyWith(solo: !track.solo)),
+                      onRemove: () => _removeTrack(track),
                     );
-                return project.tracks[index].input == TrackInput.guitar
+                // The level light follows the input; only guitar
+                // headers listen to it.
+                return track.input == TrackInput.guitar
                     ? ValueListenableBuilder<double>(
-                        key: ValueKey(project.tracks[index].id),
+                        key: ValueKey(track.id),
                         valueListenable: _liveInputLevel,
-                        builder: (_, level, __) => card(level),
+                        builder: (_, level, __) => header(level),
                       )
-                    : card(0);
+                    : header(0);
               },
             ),
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 7),
           Row(children: [
             Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _addTrack,
-                icon: const Icon(Icons.add),
-                label: const Text('ADD TRACK'),
-                style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48)),
+              child: _TimelineEditBar(
+                hasSelection: _selectedTimelineClip() != null,
+                hasClipboard: _clipClipboard != null,
+                snap: _timelineSnap,
+                onCopy: _copySelectedClip,
+                onCut: _cutSelectedClip,
+                onPaste: _pasteClip,
+                onSplit: _splitSelectedClip,
+                onEdit: _editSelectedClipTiming,
+                onDelete: _deleteSelectedClip,
+                onSnapChanged: (snap) => setState(() => _timelineSnap = snap),
               ),
             ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _openBackingFromProject,
-                icon: const Icon(Icons.auto_awesome),
-                label: const Text('ADD BACKING'),
-                style: FilledButton.styleFrom(
-                    backgroundColor: LostChrome.lime,
-                    minimumSize: const Size.fromHeight(48)),
-              ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              onPressed: _addTrack,
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('ADD TRACK'),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.icon(
+              onPressed: _openBackingFromProject,
+              icon: const Icon(Icons.auto_awesome, size: 16),
+              label: const Text('ADD BACKING'),
+              style: FilledButton.styleFrom(backgroundColor: LostChrome.lime),
             ),
           ]),
         ],
@@ -10089,8 +10071,11 @@ class _ArrangementTimeline extends StatelessWidget {
     required this.onPlayheadChanged,
     required this.onClipSelected,
     required this.onClipChanged,
+    required this.trackHeader,
   });
 
+  /// Each track's controls, drawn in its row's label column.
+  final Widget Function(TrackLane track) trackHeader;
   final TrackProject project;
   final int playheadMilliseconds;
   final String? selectedTrackId;
@@ -10101,7 +10086,7 @@ class _ArrangementTimeline extends StatelessWidget {
   final void Function(String trackId, String clipId) onClipSelected;
   final void Function(TrackLane track, TimelineClip clip) onClipChanged;
 
-  static const _labelWidth = 118.0;
+  static const _labelWidth = 176.0;
   final ScrollController controller;
   static const _pixelsPerBeat = 54.0;
 
@@ -10121,9 +10106,8 @@ class _ArrangementTimeline extends StatelessWidget {
     final timelineWidth =
         math.max(680.0, durationMilliseconds / 1000 * pixelsPerSecond);
     final rowHeight = 66.0;
-    final contentHeight = 30 + project.tracks.length * rowHeight;
+    // Fills the Studio's height; tracks scroll inside it.
     return Container(
-      height: math.min(284, math.max(132, contentHeight + 2)),
       decoration: BoxDecoration(
         color: const Color(0xff061b40),
         borderRadius: BorderRadius.circular(15),
@@ -10189,6 +10173,7 @@ class _ArrangementTimeline extends StatelessWidget {
                       snap: snap,
                       onClipSelected: onClipSelected,
                       onClipChanged: onClipChanged,
+                      header: trackHeader(track),
                     )),
               ]),
             ),
@@ -10215,8 +10200,10 @@ class _TimelineTrackRow extends StatelessWidget {
     required this.snap,
     required this.onClipSelected,
     required this.onClipChanged,
+    required this.header,
   });
 
+  final Widget header;
   final TrackLane track;
   final double width;
   final double height;
@@ -10245,27 +10232,16 @@ class _TimelineTrackRow extends StatelessWidget {
         child: Row(children: [
           Container(
             width: _ArrangementTimeline._labelWidth,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               color: selectedTrackId == track.id
                   ? track.input.color.withValues(alpha: .22)
                   : const Color(0xff0a2a57),
               border: Border(
+                  left: BorderSide(color: track.input.color, width: 3),
                   bottom:
                       BorderSide(color: LostChrome.ice.withValues(alpha: .14))),
             ),
-            child: Row(children: [
-              Icon(track.input.icon, color: track.input.color, size: 16),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(track.name.toUpperCase(),
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: LostChrome.pearl,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900)),
-              ),
-            ]),
+            child: header,
           ),
           Expanded(
             child: Stack(children: [
@@ -10662,16 +10638,16 @@ class _TimelineGridPainter extends CustomPainter {
       oldDelegate.beatsPerBar != beatsPerBar;
 }
 
-class _TrackLaneCard extends StatelessWidget {
-  const _TrackLaneCard({
+/// A track's controls in its timeline row: name and level, mute, solo,
+/// record and play, with everything else in the ⋯ menu (or a right-click).
+class _TrackHeader extends StatelessWidget {
+  const _TrackHeader({
     super.key,
     required this.track,
     required this.busy,
     required this.armed,
     required this.countingIn,
     required this.liveLevel,
-    required this.playheadSeconds,
-    required this.loadWaveform,
     required this.onInputChanged,
     required this.onRecord,
     required this.onPlay,
@@ -10692,8 +10668,6 @@ class _TrackLaneCard extends StatelessWidget {
   final bool armed;
   final bool countingIn;
   final double liveLevel;
-  final double playheadSeconds;
-  final Future<List<double>> Function(String path) loadWaveform;
   final ValueChanged<TrackInput> onInputChanged;
   final VoidCallback onRecord;
   final VoidCallback onPlay;
@@ -10711,207 +10685,195 @@ class _TrackLaneCard extends StatelessWidget {
   final VoidCallback onSolo;
   final VoidCallback onRemove;
 
+  bool get _guitar => track.input == TrackInput.guitar;
+
+  /// (label, icon, action) for the ⋯ menu; null actions are hidden.
+  List<(String, IconData, VoidCallback?)> get _menu => [
+        ('Track controls', Icons.tune_rounded, onSettings),
+        if (track.cleanTakePath != null)
+          (
+            'Reamp clean DI with current rig',
+            Icons.bolt_rounded,
+            busy ? null : onReamp
+          ),
+        if (_guitar &&
+            track.timelineClips.any(
+                (clip) => clip.cleanTakePath != null && clip.riffId != null))
+          (
+            'Generate guitar tabs',
+            Icons.queue_music_rounded,
+            busy ? null : onTabs
+          ),
+        if (track.hasTake)
+          (
+            'Trim this take again',
+            Icons.content_cut_rounded,
+            busy ? null : onTrim
+          ),
+        if (track.riffId != null)
+          (
+            'Add a finished backing track for this take',
+            Icons.auto_awesome_rounded,
+            busy ? null : onBacking
+          ),
+        ('Duplicate this track', Icons.copy_rounded, onDuplicate),
+        ('Remove track', Icons.close_rounded, onRemove),
+      ];
+
+  List<PopupMenuEntry<Object>> _items() => [
+        for (final (label, icon, action) in _menu)
+          PopupMenuItem<Object>(
+            value: label,
+            enabled: action != null,
+            height: 36,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 17),
+              const SizedBox(width: 10),
+              Flexible(child: Text(label, overflow: TextOverflow.ellipsis)),
+            ]),
+          ),
+        const PopupMenuDivider(),
+        for (final input in TrackInput.values)
+          CheckedPopupMenuItem<Object>(
+            value: input,
+            checked: input == track.input,
+            height: 34,
+            child: Text('Input: ${input.label}'),
+          ),
+      ];
+
+  void _chosen(Object? value) {
+    if (value is TrackInput) {
+      if (value != track.input) onInputChanged(value);
+      return;
+    }
+    for (final (label, _, action) in _menu) {
+      if (label == value) action?.call();
+    }
+  }
+
+  Future<void> _contextMenu(BuildContext context, Offset at) async {
+    final chosen = await showMenu<Object>(
+      context: context,
+      position: RelativeRect.fromLTRB(at.dx, at.dy, at.dx, at.dy),
+      items: _items(),
+    );
+    _chosen(chosen);
+  }
+
   @override
-  Widget build(BuildContext context) => Container(
-        height: 104,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(15),
-          color: const Color(0xff082554),
-          border: Border.all(color: track.input.color.withValues(alpha: .8)),
-          boxShadow: [
-            BoxShadow(
-                color: track.input.color.withValues(alpha: .12), blurRadius: 10)
-          ],
-        ),
-        child: Row(children: [
-          SizedBox(
-            width: 122,
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Icon(track.input.icon,
-                          color: track.input.color, size: 22),
-                      const SizedBox(width: 5),
-                      _TrackLevelMeter(
-                          level: liveLevel, color: track.input.color),
-                    ]),
-                    Row(children: [
-                      _TrackToggle(
-                          label: 'M', active: track.muted, onTap: onMute),
-                      const SizedBox(width: 4),
-                      _TrackToggle(
-                          label: 'S', active: track.solo, onTap: onSolo),
-                    ]),
-                    const Spacer(),
-                    Text(track.name.toUpperCase(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 11,
-                            color: LostChrome.pearl,
-                            fontWeight: FontWeight.w900)),
-                    DropdownButtonHideUnderline(
-                      child: DropdownButton<TrackInput>(
-                        value: track.input,
-                        isDense: true,
-                        isExpanded: true,
-                        dropdownColor: const Color(0xff103d76),
-                        style: TextStyle(
-                            color: track.input.color,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 9),
-                        items: TrackInput.values
-                            .map((input) => DropdownMenuItem(
-                                value: input, child: Text(input.label)))
-                            .toList(),
-                        onChanged: (input) {
-                          if (input != null) onInputChanged(input);
-                        },
+  Widget build(BuildContext context) {
+    const small = Size.square(26);
+    final buttonStyle = IconButton.styleFrom(
+      minimumSize: small,
+      maximumSize: small,
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => _contextMenu(context, d.globalPosition),
+      child: Tooltip(
+        message: track.toneSnapshot == null
+            ? track.name
+            : '${track.name} • rig: ${track.toneSnapshot}',
+        waitDuration: const Duration(milliseconds: 900),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(7, 5, 2, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(children: [
+                Icon(track.input.icon, color: track.input.color, size: 15),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(track.name.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: LostChrome.pearl,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900)),
+                ),
+                Text(
+                    track.hasTake
+                        ? '${track.timelineClips.length} CLIP${track.timelineClips.length == 1 ? '' : 'S'}'
+                        : 'EMPTY',
+                    style: TextStyle(
+                        color: LostChrome.ice.withValues(alpha: .7),
+                        fontSize: 8,
+                        fontWeight: FontWeight.w900)),
+                const SizedBox(width: 4),
+              ]),
+              IconButtonTheme(
+                data: IconButtonThemeData(style: buttonStyle),
+                child: Row(children: [
+                  _TrackToggle(label: 'M', active: track.muted, onTap: onMute),
+                  const SizedBox(width: 3),
+                  _TrackToggle(label: 'S', active: track.solo, onTap: onSolo),
+                  const SizedBox(width: 2),
+                  IconButton(
+                    tooltip: _guitar
+                        ? armed
+                            ? countingIn
+                                ? 'Count-in running'
+                                : 'Save armed guitar take'
+                            : 'Save latest guitar take'
+                        : 'Recording coming soon',
+                    onPressed: busy ? null : onRecord,
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : Icon(
+                            armed
+                                ? Icons.radio_button_checked
+                                : Icons.fiber_manual_record,
+                            size: 17,
+                            color: _guitar
+                                ? armed
+                                    ? LostChrome.lime
+                                    : const Color(0xffff5b7b)
+                                : LostChrome.ice.withValues(alpha: .45)),
+                  ),
+                  IconButton(
+                    tooltip: playing ? 'Stop' : 'Play this track',
+                    onPressed:
+                        playing ? onStop : (track.hasTake ? onPlay : null),
+                    icon: Icon(
+                        playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                        size: 18,
+                        color: playing ? const Color(0xffff7892) : null),
+                  ),
+                  if (_guitar) ...[
+                    const SizedBox(width: 3),
+                    SizedBox(
+                      height: 18,
+                      child: FittedBox(
+                        child: _TrackLevelMeter(
+                            level: liveLevel, color: track.input.color),
                       ),
                     ),
-                  ]),
-            ),
+                  ],
+                  const Spacer(),
+                  PopupMenuButton<Object>(
+                    tooltip: 'Track menu',
+                    padding: EdgeInsets.zero,
+                    iconSize: 18,
+                    style: buttonStyle,
+                    icon: const Icon(Icons.more_horiz_rounded),
+                    itemBuilder: (_) => _items(),
+                    onSelected: _chosen,
+                  ),
+                ]),
+              ),
+            ],
           ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Stack(children: [
-                Positioned.fill(
-                    child: _TrackWaveform(
-                        track: track,
-                        playheadSeconds: playheadSeconds,
-                        loadWaveform: loadWaveform)),
-                Positioned(
-                  left: 8,
-                  top: 5,
-                  child: Text(
-                      track.hasTake
-                          // What is on the timeline, not the length of the
-                          // recording it was cut from.
-                          ? '${track.timelineClips.length} CLIP${track.timelineClips.length == 1 ? '' : 'S'} • ${shortDuration(track.timelineClips.fold<int>(0, (sum, c) => sum + c.sourceEndMilliseconds - c.sourceStartMilliseconds) / 1000).toUpperCase()}'
-                          : 'EMPTY TIMELINE',
-                      style: TextStyle(
-                          color: track.hasTake
-                              ? LostChrome.pearl
-                              : LostChrome.ice.withValues(alpha: .55),
-                          fontWeight: FontWeight.w900,
-                          fontSize: 9,
-                          letterSpacing: .8)),
-                ),
-                if (track.toneSnapshot != null)
-                  Positioned(
-                    left: 8,
-                    bottom: 4,
-                    child: Text('RIG: ${track.toneSnapshot}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: Color(0xffa2d5f5), fontSize: 8)),
-                  ),
-              ]),
-            ),
-          ),
-          SizedBox(
-            width: 104,
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 1,
-              runSpacing: 0,
-              children: [
-                IconButton(
-                  tooltip: track.input == TrackInput.guitar
-                      ? armed
-                          ? countingIn
-                              ? 'Count-in running'
-                              : 'Save armed guitar take'
-                          : 'Save latest guitar take'
-                      : 'Recording coming soon',
-                  onPressed: busy ? null : onRecord,
-                  icon: busy
-                      ? const SizedBox.square(
-                          dimension: 17,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(
-                          armed
-                              ? Icons.radio_button_checked
-                              : Icons.fiber_manual_record,
-                          color: track.input == TrackInput.guitar
-                              ? armed
-                                  ? LostChrome.lime
-                                  : const Color(0xffff5b7b)
-                              : LostChrome.ice.withValues(alpha: .45)),
-                ),
-                IconButton(
-                  tooltip: playing ? 'Stop' : 'Play this track',
-                  onPressed: playing ? onStop : (track.hasTake ? onPlay : null),
-                  icon: Icon(
-                      playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                      size: 19,
-                      color: playing ? const Color(0xffff7892) : null),
-                ),
-                IconButton(
-                  tooltip: 'Track controls',
-                  onPressed: onSettings,
-                  icon: const Icon(Icons.tune_rounded, size: 18),
-                ),
-                if (track.cleanTakePath != null)
-                  IconButton(
-                    tooltip: 'Reamp clean DI with current rig',
-                    onPressed: busy ? null : onReamp,
-                    icon: const Icon(Icons.bolt_rounded,
-                        size: 18, color: LostChrome.lime),
-                  ),
-                if (track.input == TrackInput.guitar &&
-                    track.timelineClips.any((clip) =>
-                        clip.cleanTakePath != null && clip.riffId != null))
-                  IconButton(
-                    tooltip: 'Generate guitar tabs',
-                    onPressed: busy ? null : onTabs,
-                    icon: const Icon(Icons.queue_music_rounded,
-                        size: 20, color: LostChrome.ice),
-                  ),
-                if (track.hasTake)
-                  IconButton(
-                    tooltip: 'Trim this take again',
-                    onPressed: busy ? null : onTrim,
-                    icon: const Icon(Icons.content_cut_rounded, size: 18),
-                  ),
-                if (track.riffId != null)
-                  IconButton(
-                    tooltip: 'Add a finished backing track for this take',
-                    onPressed: busy ? null : onBacking,
-                    icon: const Icon(Icons.auto_awesome_rounded,
-                        size: 18, color: LostChrome.lime),
-                  ),
-                IconButton(
-                  tooltip: 'Duplicate this track',
-                  onPressed: onDuplicate,
-                  icon: const Icon(Icons.copy_rounded, size: 17),
-                ),
-                IconButton(
-                    tooltip: 'Remove track',
-                    onPressed: onRemove,
-                    icon: const Icon(Icons.close_rounded, size: 18)),
-              ]
-                  .map((button) => IconButtonTheme(
-                        data: IconButtonThemeData(
-                          style: IconButton.styleFrom(
-                            minimumSize: const Size.square(30),
-                            padding: EdgeInsets.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                        ),
-                        child: button,
-                      ))
-                  .toList(),
-            ),
-          ),
-          const SizedBox(width: 2),
-        ]),
-      );
+        ),
+      ),
+    );
+  }
 }
 
 class _TrackToggle extends StatelessWidget {
