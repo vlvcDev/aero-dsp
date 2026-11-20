@@ -341,6 +341,7 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
   void dispose() {
     _name.dispose();
     _scroll.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -358,6 +359,146 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
               ])) ??
       false;
 
+  // Cursor: selected cell. String 1 is the top row (high e).
+  int _curTick = 0, _curString = 1;
+  final _focus = FocusNode();
+  DateTime? _lastDigitAt;
+  DateTime? _lastTapAt;
+  (int, int)? _lastTapCell;
+  List<int> _ticks = const [0];
+
+  List<int> _visibleTicks() => {
+        for (int t = 0; t < _bars * 16; t += _grid) t,
+        ..._notes.map((n) => n.tick)
+      }.toList()
+        ..sort();
+
+  PracticeTabNote? _noteAt(int tick, int string) =>
+      _notes.where((n) => n.tick == tick && n.string == string).firstOrNull;
+
+  void _setFret(int tick, int string, int fret) {
+    _notes.removeWhere((n) => n.tick == tick);
+    _notes.add(PracticeTabNote(tick, string, fret));
+    _dirty = true;
+  }
+
+  void _removeAt(int tick, int string) {
+    if (_noteAt(tick, string) == null) return;
+    _notes.removeWhere((n) => n.tick == tick && n.string == string);
+    _dirty = true;
+  }
+
+  void _moveCursor({int dTick = 0, int dString = 0}) {
+    final ticks = _ticks;
+    var i = ticks.indexOf(_curTick);
+    if (i < 0) {
+      i = ticks.lastIndexWhere((t) => t <= _curTick).clamp(0, ticks.length - 1);
+    }
+    final ni = (i + dTick).clamp(0, ticks.length - 1);
+    setState(() {
+      _curTick = ticks[ni];
+      _curString = (_curString + dString).clamp(1, 6);
+      _lastDigitAt = null;
+    });
+    _scrollToTick(ni);
+  }
+
+  void _scrollToTick(int index) {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final left = index * 52.0, right = left + 52;
+    if (left < pos.pixels) {
+      _scroll.jumpTo(left.clamp(0.0, pos.maxScrollExtent));
+    } else if (right > pos.pixels + pos.viewportDimension) {
+      _scroll.jumpTo(
+          (right - pos.viewportDimension).clamp(0.0, pos.maxScrollExtent));
+    }
+  }
+
+  static const _digitKeys = [
+    LogicalKeyboardKey.digit0,
+    LogicalKeyboardKey.digit1,
+    LogicalKeyboardKey.digit2,
+    LogicalKeyboardKey.digit3,
+    LogicalKeyboardKey.digit4,
+    LogicalKeyboardKey.digit5,
+    LogicalKeyboardKey.digit6,
+    LogicalKeyboardKey.digit7,
+    LogicalKeyboardKey.digit8,
+    LogicalKeyboardKey.digit9
+  ];
+  static const _padKeys = [
+    LogicalKeyboardKey.numpad0,
+    LogicalKeyboardKey.numpad1,
+    LogicalKeyboardKey.numpad2,
+    LogicalKeyboardKey.numpad3,
+    LogicalKeyboardKey.numpad4,
+    LogicalKeyboardKey.numpad5,
+    LogicalKeyboardKey.numpad6,
+    LogicalKeyboardKey.numpad7,
+    LogicalKeyboardKey.numpad8,
+    LogicalKeyboardKey.numpad9
+  ];
+
+  KeyEventResult _onKey(KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final k = e.logicalKey;
+    var d = _digitKeys.indexOf(k);
+    if (d < 0) d = _padKeys.indexOf(k);
+    if (d >= 0) {
+      final now = DateTime.now();
+      final prev = _noteAt(_curTick, _curString);
+      var fret = d;
+      final last = _lastDigitAt;
+      if (e is KeyDownEvent &&
+          prev != null &&
+          last != null &&
+          now.difference(last) < const Duration(milliseconds: 900) &&
+          prev.fret * 10 + d <= 24) {
+        fret = prev.fret * 10 + d;
+      }
+      setState(() => _setFret(_curTick, _curString, fret));
+      _lastDigitAt = now;
+    } else if (k == LogicalKeyboardKey.backspace ||
+        k == LogicalKeyboardKey.delete) {
+      setState(() {
+        _removeAt(_curTick, _curString);
+        _lastDigitAt = null;
+      });
+    } else if (k == LogicalKeyboardKey.arrowLeft) {
+      _moveCursor(dTick: -1);
+    } else if (k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.tab) {
+      _moveCursor(dTick: 1);
+    } else if (k == LogicalKeyboardKey.arrowUp) {
+      _moveCursor(dString: -1);
+    } else if (k == LogicalKeyboardKey.arrowDown) {
+      _moveCursor(dString: 1);
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _tapCell(int tick, int string) {
+    final now = DateTime.now();
+    final isDouble = _lastTapCell == (tick, string) &&
+        _lastTapAt != null &&
+        now.difference(_lastTapAt!) < const Duration(milliseconds: 350);
+    _lastTapCell = (tick, string);
+    _lastTapAt = isDouble ? null : now;
+    setState(() {
+      _curTick = tick;
+      _curString = string;
+      _lastDigitAt = null;
+    });
+    _focus.requestFocus();
+    if (isDouble) _note(tick, string);
+  }
+
+  /// Fallback: type a fret in a dialog (double-click a cell).
   Future<void> _note(int tick, int string) async {
     final atTick = _notes.where((n) => n.tick == tick).firstOrNull;
     final result = await showDialog<int>(
@@ -369,6 +510,49 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
       if (result >= 0) _notes.add(PracticeTabNote(tick, string, result));
       _dirty = true;
     });
+    _focus.requestFocus();
+  }
+
+  Widget _cell(int tick, int string) {
+    final note = _noteAt(tick, string);
+    final selected = tick == _curTick && string == _curString;
+    final tint = LostChrome.lime.withValues(alpha: .18);
+    return SizedBox(
+        height: 48,
+        child: Semantics(
+            label: 'Bar ${tick ~/ 16 + 1}, tick ${tick % 16}, string $string',
+            button: true,
+            selected: selected,
+            child: InkWell(
+                canRequestFocus: false,
+                onTap: () => _tapCell(tick, string),
+                onSecondaryTap: () {
+                  if (note == null) return;
+                  setState(() => _removeAt(tick, string));
+                },
+                child: Container(
+                    margin: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                        color: selected ? tint : null,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color:
+                                selected ? LostChrome.lime : Colors.transparent,
+                            width: 2)),
+                    child: Stack(alignment: Alignment.center, children: [
+                      Divider(color: LostChrome.ice.withValues(alpha: .4)),
+                      if (note != null)
+                        Container(
+                            color: selected
+                                ? Color.alphaBlend(tint, LostChrome.midnight)
+                                : LostChrome.midnight,
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            child: Text('${note.fret}',
+                                style: const TextStyle(
+                                    fontSize: 20,
+                                    color: LostChrome.pearl,
+                                    fontWeight: FontWeight.w800))),
+                    ])))));
   }
 
   @override
@@ -376,11 +560,7 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
     final strings =
         _tunings.firstWhere((t) => t.name == _tuning).notes.reversed.toList();
     // Include off-grid notes so switching to a coarser grid never hides data.
-    final ticks = {
-      for (int t = 0; t < _bars * 16; t += _grid) t,
-      ..._notes.map((n) => n.tick)
-    }.toList()
-      ..sort();
+    final ticks = _ticks = _visibleTicks();
     return PopScope(
         canPop: !_saving && (!_dirty || _allowClose),
         onPopInvokedWithResult: (didPop, _) async {
@@ -477,98 +657,63 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                   ]),
                   const SizedBox(height: 8),
                   const Text(
-                      'Tap a string at a time position, then enter a fret (0–24). One note per position; adding another replaces it. Empty positions are rests.'),
+                      'Click a spot, then type the fret (0–24). Arrows move, Backspace deletes, right-click removes. One note per position; empty positions are rests.'),
                   const SizedBox(height: 12),
-                  Container(
-                      decoration: BoxDecoration(
-                          color: LostChrome.midnight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: LostChrome.ice)),
-                      clipBehavior: Clip.antiAlias,
-                      child: Row(children: [
-                        Column(children: [
-                          const SizedBox(height: 40),
-                          for (final label in strings)
-                            SizedBox(
-                                width: 38,
-                                height: 48,
-                                child: Center(
-                                    child: Text(label,
-                                        style: const TextStyle(
-                                            color: LostChrome.ice))))
-                        ]),
-                        Expanded(
-                            child: Scrollbar(
-                                controller: _scroll,
-                                thumbVisibility: true,
-                                child: SingleChildScrollView(
+                  Focus(
+                      focusNode: _focus,
+                      onKeyEvent: (_, e) => _onKey(e),
+                      child: Container(
+                          decoration: BoxDecoration(
+                              color: LostChrome.midnight,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: LostChrome.ice)),
+                          clipBehavior: Clip.antiAlias,
+                          child: Row(children: [
+                            Column(children: [
+                              const SizedBox(height: 40),
+                              for (final label in strings)
+                                SizedBox(
+                                    width: 38,
+                                    height: 48,
+                                    child: Center(
+                                        child: Text(label,
+                                            style: const TextStyle(
+                                                color: LostChrome.ice))))
+                            ]),
+                            Expanded(
+                                child: Scrollbar(
                                     controller: _scroll,
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(children: [
-                                      for (final tick in ticks)
-                                        SizedBox(
-                                            width: 52,
-                                            child: Column(children: [
-                                              SizedBox(
-                                                  height: 40,
-                                                  child: Center(
-                                                      child: Text(
-                                                          '${tick ~/ 16 + 1}:${(tick % 16 / 4 + 1).toStringAsFixed(tick % 4 == 0 ? 0 : 2)}',
-                                                          style: TextStyle(
-                                                              color: tick %
-                                                                          16 ==
-                                                                      0
-                                                                  ? LostChrome
-                                                                      .lime
-                                                                  : LostChrome
-                                                                      .ice,
-                                                              fontSize: 11)))),
-                                              for (int string = 1;
-                                                  string <= 6;
-                                                  string++)
-                                                SizedBox(
-                                                    height: 48,
-                                                    child: Semantics(
-                                                        label:
-                                                            'Bar ${tick ~/ 16 + 1}, tick ${tick % 16}, string $string',
-                                                        button: true,
-                                                        child: InkWell(
-                                                            onTap: () => _note(
-                                                                tick, string),
-                                                            child: Container(
-                                                                alignment: Alignment
-                                                                    .center,
-                                                                decoration: BoxDecoration(
-                                                                    border: Border(
-                                                                        left: BorderSide(
-                                                                            color: tick % 16 == 0
-                                                                                ? LostChrome
-                                                                                    .ice
-                                                                                : Colors
-                                                                                    .transparent))),
-                                                                child: Stack(
-                                                                    alignment:
-                                                                        Alignment
-                                                                            .center,
-                                                                    children: [
-                                                                      Divider(
-                                                                          color: LostChrome
-                                                                              .ice
-                                                                              .withValues(alpha: .4)),
-                                                                      if (_notes.any((n) =>
-                                                                          n.tick ==
-                                                                              tick &&
-                                                                          n.string ==
-                                                                              string))
-                                                                        Container(
-                                                                            color:
-                                                                                LostChrome.midnight,
-                                                                            padding: const EdgeInsets.symmetric(horizontal: 5),
-                                                                            child: Text('${_notes.firstWhere((n) => n.tick == tick && n.string == string).fret}', style: const TextStyle(fontSize: 20, color: LostChrome.pearl, fontWeight: FontWeight.w800))),
-                                                                    ]))))),
-                                            ]))
-                                    ])))),
-                      ])),
+                                    thumbVisibility: true,
+                                    child: SingleChildScrollView(
+                                        controller: _scroll,
+                                        scrollDirection: Axis.horizontal,
+                                        child: Row(children: [
+                                          for (final tick in ticks)
+                                            SizedBox(
+                                                width: 52,
+                                                child: Column(children: [
+                                                  SizedBox(
+                                                      height: 40,
+                                                      child: Center(
+                                                          child: Text(
+                                                              '${tick ~/ 16 + 1}:${(tick % 16 / 4 + 1).toStringAsFixed(tick % 4 == 0 ? 0 : 2)}',
+                                                              style: TextStyle(
+                                                                  color: tick %
+                                                                              16 ==
+                                                                          0
+                                                                      ? LostChrome
+                                                                          .lime
+                                                                      : LostChrome
+                                                                          .ice,
+                                                                  fontSize:
+                                                                      11)))),
+                                                  for (int string = 1;
+                                                      string <= 6;
+                                                      string++)
+                                                    _cell(tick, string),
+                                                ]))
+                                        ])))),
+                          ]))),
                   const SizedBox(height: 16),
                   if (_error != null)
                     Text(_error!,

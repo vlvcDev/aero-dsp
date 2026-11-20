@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 import 'widget_test.dart' show PedalAppTestShell;
@@ -61,10 +62,10 @@ void main() {
     expect(find.text('Give your tab a name.'), findsOneWidget);
     await tester.tap(find.text('Sixteenth'));
     await tester.pump();
+    // Click the spot, then type the fret: no dialog.
     await tester.tap(find.bySemanticsLabel('Bar 1, tick 1, string 6'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.widgetWithText(TextFormField, '0'), '7');
-    await tester.tap(find.text('Set note'));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit7);
     await tester.pumpAndSettle();
     expect(find.text('7'), findsOneWidget);
     await tester.tap(find.text('Whole'));
