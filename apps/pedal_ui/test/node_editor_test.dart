@@ -177,6 +177,10 @@ void main() {
     await tester.tap(find.text('GAIN'));
     await tester.pumpAndSettle();
     expect(document.nodes.length, 3);
+    // The new node is wired in before OUTPUT, so it is heard at once.
+    final byId = {for (final n in document.nodes) n['id']: n};
+    expect(byId[3]['inputs'], [1]);
+    expect(byId[2]['inputs'], [3]);
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('Undo'));
     await tester.pump();

@@ -37,18 +37,18 @@ void main() {
     Future<void> show(Map<String, dynamic> values) async {
       await tester.pumpWidget(MaterialApp(
           home: Scaffold(
-              body: Pedalboard(
+              body: SplitPedalboard(
         key: ValueKey(values.toString()),
         snapshot: EngineSnapshot.fromJson(values),
-        onSlotOpen: (_) {},
-        onSlotToggle: (_, __) async {},
-        onCabinetOpen: () {},
-        onCabinetToggle: (bypassed) async => cabOffRequests.add(bypassed),
-        onControlChanged: (_, __) async {},
-        onEffectOpen: (_) {},
+        selected: null,
+        pedalSize: pedalSizes[0],
+        onSelect: (_) {},
         onEffectToggle: (_, __) async {},
-        onLooperOpen: () {},
-        onAddPedal: () {},
+        onSlotToggle: (_, __) async {},
+        onCabinetToggle: (bypassed) async => cabOffRequests.add(bypassed),
+        onAdd: () {},
+        onAddNam: (_) {},
+        onPedalSize: (_) {},
       ))));
       await tester.pumpAndSettle();
     }

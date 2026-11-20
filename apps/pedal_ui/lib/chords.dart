@@ -184,6 +184,14 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
             _saved = saved;
             _storageReady = true;
           });
+          // Reopen the progression worked on last, unless something is
+          // already in progress.
+          await PracticeMemory.instance.load();
+          final last = PracticeMemory.instance.get<String>('chords:last');
+          final match = saved.where((p) => p['id'] == last);
+          if (mounted && _steps.isEmpty && match.isNotEmpty) {
+            await _apply(match.first);
+          }
         }
       } catch (e) {
         if (mounted) {
@@ -262,6 +270,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
             ? p['section'] as String
             : 'Custom';
         _id = p['id'] as String?;
+        if (_id != null) PracticeMemory.instance.set('chords:last', _id);
         _bpm = p['bpm'] as int? ?? _bpm;
         _description = p['description'] as String? ?? '';
         _source = p['source'] as String? ?? 'Saved';
@@ -306,6 +315,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
           _saved = updated;
           _id = id;
           _dirty = false;
+          PracticeMemory.instance.set('chords:last', id);
         });
       }
     } catch (e) {
@@ -688,6 +698,23 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
     }
   }
 
+  void _setBpm(int bpm) {
+    setState(() {
+      _bpm = bpm.clamp(40, 240);
+      _dirty = true;
+    });
+    _restartIfPlaying();
+  }
+
+  /// A playing preview picks up a tempo change by starting again.
+  void _restartIfPlaying() {
+    if (!_playing || _busy) return;
+    unawaited(() async {
+      await _stop();
+      if (mounted) await _play();
+    }());
+  }
+
   Future<void> _play(
       {bool single = false,
       List<Map<String, dynamic>>? audition,
@@ -974,21 +1001,51 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                   FilterChip(
                       label: const Text('Loop'),
                       selected: _loop,
-                      onSelected:
-                          _locked ? null : (v) => setState(() => _loop = v)),
+                      // Stays live while the preview plays.
+                      onSelected: _busy
+                          ? null
+                          : (v) {
+                              setState(() => _loop = v);
+                              if (_playing && _owns) {
+                                unawaited(widget.client.timelineCommand(
+                                    'timeline_loop', {
+                                  'enabled': v
+                                }).catchError(
+                                    (Object _) => <String, dynamic>{}));
+                              }
+                            }),
                 ]),
-            Slider(
-                value: _bpm.toDouble(),
-                min: 40,
-                max: 240,
-                divisions: 200,
-                label: '$_bpm BPM',
-                onChanged: _locked
-                    ? null
-                    : (v) => setState(() {
-                          _bpm = v.round();
-                          _dirty = true;
-                        })),
+            Row(children: [
+              IconButton(
+                  tooltip: 'Slower',
+                  onPressed:
+                      _busy || _bpm <= 40 ? null : () => _setBpm(_bpm - 1),
+                  icon: const Icon(Icons.remove)),
+              Expanded(
+                child: Slider(
+                    value: _bpm.toDouble(),
+                    min: 40,
+                    max: 240,
+                    divisions: 200,
+                    label: '$_bpm BPM',
+                    // Tempo stays live: the preview restarts at the new tempo
+                    // when the slider is let go.
+                    onChanged: _busy
+                        ? null
+                        : (v) => setState(() {
+                              _bpm = v.round();
+                              _dirty = true;
+                            }),
+                    onChangeEnd: _busy ? null : (_) => _restartIfPlaying()),
+              ),
+              IconButton(
+                  tooltip: 'Faster',
+                  onPressed:
+                      _busy || _bpm >= 240 ? null : () => _setBpm(_bpm + 1),
+                  icon: const Icon(Icons.add)),
+              Text('$_bpm BPM',
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+            ]),
             const Text(
                 'Changing tonal center transposes the progression. Tap a chord to edit its shape.',
                 style: TextStyle(color: LostChrome.ice, fontSize: 12)),

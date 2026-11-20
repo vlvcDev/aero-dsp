@@ -50,10 +50,13 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await openAmpBay(tester, {'amp_tight_hz': 120}, {});
+    // The explanation lives behind the ? button now.
+    await tester.tap(find.byTooltip('What does this do?').first);
+    await tester.pumpAndSettle();
     expect(
-        find.text(
-            'Pre-amp low cut: trims lows before the amp\'s gain stage for tighter high-gain palm mutes. 100–150 Hz is a classic tight-boost setting.'),
-        findsOneWidget);
+        find.textContaining('classic "tight boost" setting'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close help'));
+    await tester.pumpAndSettle();
     await revealTight(tester);
     expect(find.text('+120.0 Hz'), findsOneWidget);
     expect(find.text('TIGHT'), findsOneWidget);

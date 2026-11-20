@@ -351,6 +351,16 @@ class _TheoryWorkspaceState extends State<TheoryWorkspace> {
   bool _scales = false;
 
   @override
+  void initState() {
+    super.initState();
+    // Open on whichever of CHORDS / SCALES was used last.
+    PracticeMemory.instance.load().then((_) {
+      final scales = PracticeMemory.instance.get<bool>('theory:scales');
+      if (mounted && scales != null) setState(() => _scales = scales);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -371,7 +381,10 @@ class _TheoryWorkspaceState extends State<TheoryWorkspace> {
                     label: Text('SCALES')),
               ],
               selected: {_scales},
-              onSelectionChanged: (v) => setState(() => _scales = v.single),
+              onSelectionChanged: (v) {
+                setState(() => _scales = v.single);
+                PracticeMemory.instance.set('theory:scales', v.single);
+              },
             ),
           ),
           Expanded(
@@ -416,6 +429,41 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
 
   // Navigator: string pair and extended shape position.
   int _pair = 0, _position = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Reopen on the key, view, pattern and shape used last.
+    PracticeMemory.instance.load().then((_) {
+      if (!mounted) return;
+      final m = PracticeMemory.instance;
+      super.setState(() {
+        _neck = PentatonicNeck(m.intOr('scales:root', _neck.root));
+        _view =
+            ScaleView.values.asNameMap()[m.get<String>('scales:view')] ?? _view;
+        _group = m.intOr('scales:group', _group);
+        _shape = m.intOr('scales:shape', _shape);
+        _pattern = m.intOr('scales:pattern', _pattern);
+        _noteNames = m.get<bool>('scales:note_names') ?? _noteNames;
+        _threeNps = m.get<bool>('scales:three_nps') ?? _threeNps;
+      });
+    });
+  }
+
+  /// Every change is remembered for next time.
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    PracticeMemory.instance
+      ..set('scales:root', _neck.root)
+      ..set('scales:view', _view.name)
+      ..set('scales:group', _group)
+      ..set('scales:shape', _shape)
+      ..set('scales:pattern', _pattern)
+      ..set('scales:note_names', _noteNames)
+      ..set('scales:three_nps', _threeNps);
+  }
+
   (int, int)? _quiz;
   String? _quizPrompt;
   final _random = math.Random();
@@ -493,18 +541,24 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
 
   Future<void> _practice(List<ShredNote> notes) async {
     final pattern = shredPatterns[_pattern - 1];
-    final settings = await showDialog<(int, int)>(
-        context: context, builder: (_) => const _PracticeRunSettings());
-    if (settings == null || !mounted) return;
+    // No setup dialog: the tempo and passes used last time for this pattern
+    // and shape, changeable inside the practice sheet.
+    final memory = PracticeMemory.instance;
+    await memory.load();
+    final key = 'bpm:shred:$_pattern:$_shape';
+    if (!mounted) return;
     await showAeroControlBay<void>(context,
         title: 'Shred practice',
         icon: Icons.bolt,
         heightFactor: .92,
         child: DailyLessonSheet(
             meters: widget.meters,
-            lesson: shredLesson(_neck, pattern, _shape, notes, settings.$1),
-            repeatCount: settings.$2,
+            lesson: shredLesson(
+                _neck, pattern, _shape, notes, memory.intOr(key, 80)),
+            repeatCount: memory.intOr('practice:repeats', 2),
             customPractice: true,
+            onTempoChanged: (bpm) => memory.set(key, bpm),
+            onRepeatsChanged: (n) => memory.set('practice:repeats', n),
             onMetronomeChanged: widget.onMetronomeChanged));
   }
 

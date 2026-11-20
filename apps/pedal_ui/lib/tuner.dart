@@ -57,6 +57,11 @@ class _TunerSheetState extends State<TunerSheet> {
   void initState() {
     super.initState();
     _subscription = widget.meters.listen(_receive);
+    // Players tuned to 442 (or 432) stay that way.
+    PracticeMemory.instance.load().then((_) {
+      final a4 = PracticeMemory.instance.get<num>('tuner:a4');
+      if (mounted && a4 != null) setState(() => _a4 = a4.toDouble());
+    });
   }
 
   @override
@@ -95,7 +100,10 @@ class _TunerSheetState extends State<TunerSheet> {
     });
   }
 
-  void _setA4(double value) => setState(() => _a4 = value.clamp(430, 450));
+  void _setA4(double value) {
+    setState(() => _a4 = value.clamp(430, 450).toDouble());
+    PracticeMemory.instance.set('tuner:a4', _a4);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -143,6 +151,13 @@ class _TunerSheetState extends State<TunerSheet> {
                 onPressed: _a4 < 450 ? () => _setA4(_a4 + 1) : null,
                 icon: const Icon(Icons.add, size: 18),
               ),
+              if (_a4.round() != 440)
+                TextButton(
+                  key: const ValueKey('tuner-reset'),
+                  onPressed: () => _setA4(440),
+                  child: const Text('440'),
+                ),
+              const HelpButton(tunerHelp),
             ]),
             Expanded(
               child: Container(

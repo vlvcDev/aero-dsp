@@ -61,8 +61,7 @@ void main() {
     }
     await tester.tap(find.text('P3'));
     await tester.pump();
-    await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('shred-tab')), 80,
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('shred-tab')), 80,
         scrollable: find.byType(Scrollable).first);
     expect(find.byKey(const ValueKey('shred-tab')), findsOneWidget);
     expect(tester.takeException(), isNull);

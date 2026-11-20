@@ -116,7 +116,8 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    await tester.drag(find.byType(SingleChildScrollView).last, const Offset(0, -160));
+    await tester.drag(
+        find.byType(SingleChildScrollView).last, const Offset(0, -160));
     await tester.pumpAndSettle();
     await tester.tap(find.text('TURN OFF').first);
     await tester.pump();
@@ -137,31 +138,34 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final changes = <String, double>{};
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Pedalboard(
-      snapshot: EngineSnapshot.fromJson({'cabinet_ir': '/cab.wav', 'cabinet_low_cut_hz': 150, 'cabinet_high_cut_hz': 6500}),
-      onSlotOpen: (_) {}, onSlotToggle: (_, __) async {},
-      onCabinetOpen: () {}, onCabinetToggle: (_) async {},
-      onControlChanged: (key, value) async { changes[key] = value; },
-      onEffectOpen: (_) {}, onEffectToggle: (_, __) async {},
-      onLooperOpen: () {}, onAddPedal: () {},
+    final selected = <String>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SplitPedalboard(
+      snapshot: EngineSnapshot.fromJson({
+        'cabinet_ir': '/cab.wav',
+        'cabinet_enabled': true,
+        'model': '/amp.nam',
+      }),
+      selected: null,
+      pedalSize: pedalSizes[1],
+      onSelect: selected.add,
+      onEffectToggle: (_, __) async {},
+      onSlotToggle: (_, __) async {},
+      onCabinetToggle: (_) async {},
+      onAdd: () {},
+      onAddNam: (_) {},
+      onPedalSize: (_) {},
+      onControlChanged: (_, __) async {},
     ))));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    await tester.drag(find.byType(ListView).first, const Offset(-600, 0));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    tester.view.physicalSize = const Size(480, 520);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Low cut: tap to turn on or off; drag to adjust frequency'));
-    await tester.pump();
-    expect(changes['cabinet_low_cut_hz'], 0);
-    await tester.tap(find.byTooltip('Low cut: tap to turn on or off; drag to adjust frequency'));
-    await tester.pump();
-    expect(changes['cabinet_low_cut_hz'], 150);
+    // The cab's cut controls live in its panel (tests above); on the board
+    // the cab is one slab that selects it.
+    await tester.tap(find.byKey(const ValueKey('board-cab')));
+    expect(selected, ['cab']);
     expect(tester.takeException(), isNull);
   });
-
 
   testWidgets('a folder cab steps through its WAVs in natural order',
       (tester) async {

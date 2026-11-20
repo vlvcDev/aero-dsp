@@ -108,7 +108,7 @@ void main() {
   });
 
   testWidgets(
-      'retrospective save freezes once and replaces stale timeline clips',
+      'retrospective save freezes once and adds the take after earlier clips',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
@@ -149,7 +149,11 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('APPLY CLIP EDIT'));
     await tester.pumpAndSettle();
-    final clip = store.projects.single.tracks.single.timelineClips.single;
+    // The earlier take keeps its place; the new one starts where it ends.
+    final clips = store.projects.single.tracks.single.timelineClips;
+    expect(clips.map((c) => c.takePath), ['/old.wav', '/snapshot.wav']);
+    final clip = clips.last;
+    expect(clip.timelineStartMilliseconds, 4000);
     expect(clip.takePath, '/snapshot.wav');
     expect(clip.sourceStartMilliseconds, 2000);
     expect(clip.sourceEndMilliseconds, 6000);
@@ -184,7 +188,9 @@ class _TrimClient extends TimelineTestClient {
       const RiffBufferStatus(availableSeconds: 10, capacitySeconds: 180);
   @override
   Future<RiffCapture> saveRiff(String name,
-      {double? trimStartSeconds, double? trimEndSeconds}) async {
+      {double? trimStartSeconds,
+      double? trimEndSeconds,
+      bool autoTrim = false}) async {
     saves++;
     return RiffCapture(
         id: 'snapshot',

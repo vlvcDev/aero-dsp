@@ -31,6 +31,40 @@ class PatchDocument extends ChangeNotifier {
       data['processors'] as Map<String, dynamic>;
   String encode() => const JsonEncoder.withIndent('  ').convert(data);
 
+  /// Everything needed to pick the draft up again after a restart.
+  Map<String, dynamic> toDraft() => {
+        'document': data,
+        'asset_directory': assetDirectory,
+        'preview_path': previewPath,
+        'positions': {
+          for (final entry in positions.entries)
+            '${entry.key}': [entry.value.dx, entry.value.dy]
+        },
+      };
+
+  /// Restores [toDraft]; an invalid draft is ignored and false returned.
+  bool loadDraft(Map<String, dynamic> draft) {
+    try {
+      final document = draft['document'] as Map<String, dynamic>;
+      final candidate = PatchDocument()..data = document;
+      if (candidate.validate() != null) return false;
+      data = document;
+      assetDirectory = draft['asset_directory'] as String? ?? assetDirectory;
+      previewPath = draft['preview_path'] as String? ?? previewPath;
+      positions.clear();
+      for (final entry
+          in (draft['positions'] as Map<String, dynamic>? ?? {}).entries) {
+        final xy = entry.value as List;
+        positions[int.parse(entry.key)] =
+            Offset((xy[0] as num).toDouble(), (xy[1] as num).toDouble());
+      }
+      changed();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void importJson(String text) {
     final candidate = PatchDocument()
       ..data = jsonDecode(text) as Map<String, dynamic>;
@@ -454,6 +488,33 @@ class _PatchEditorState extends State<PatchEditor> {
     });
   }
 
+  /// Adds [node] already wired in: after the selected node, or just before
+  /// OUTPUT when nothing (or OUTPUT itself) is selected. Whatever was fed by
+  /// that point is fed by the new node instead, so it is heard straight away.
+  void _spliceIn(int id, Map<String, Object> node) {
+    final byId = {for (final n in doc.nodes) n['id'] as int: n as Map};
+    final selected = _selected == null ? null : byId[_selected];
+    final output = doc.nodes
+        .cast<Map>()
+        .where((n) => n['processor']['type'] == 'output')
+        .firstOrNull;
+    int? anchor;
+    if (selected != null && selected['processor']['type'] != 'output') {
+      anchor = selected['id'] as int;
+    } else if (output != null && (output['inputs'] as List).isNotEmpty) {
+      anchor = (output['inputs'] as List).first as int;
+    }
+    doc.nodes.add(node);
+    if (anchor == null) return;
+    for (final other in doc.nodes.cast<Map>()) {
+      if (other['id'] == id) continue;
+      final inputs = other['inputs'] as List;
+      final at = inputs.indexOf(anchor);
+      if (at >= 0) inputs[at] = id;
+    }
+    node['inputs'] = <int>[anchor];
+  }
+
   void edit(VoidCallback action) {
     setState(() {
       _undo.add(snapshot());
@@ -542,7 +603,7 @@ class _PatchEditorState extends State<PatchEditor> {
           'slicer',
           'bitcrusher'
         ].contains(type);
-        doc.nodes.add({
+        _spliceIn(id, {
           'id': id,
           'inputs': <int>[],
           'processor': {
@@ -766,7 +827,7 @@ class _PatchEditorState extends State<PatchEditor> {
     edit(() {
       final id =
           doc.nodes.fold<int>(0, (v, n) => math.max(v, n['id'] as int)) + 1;
-      doc.nodes.add({
+      _spliceIn(id, {
         'id': id,
         'inputs': <int>[],
         'processor': {'type': 'external'}
@@ -1121,14 +1182,41 @@ class _PatchEditorState extends State<PatchEditor> {
               ],
               if (native != null &&
                   (native['type'] == 'nam' || native['type'] == 'cabinet')) ...[
-                TextFormField(
-                    key: ValueKey('$id-${native['path']}'),
-                    initialValue: native['path'] as String,
-                    decoration: const InputDecoration(
-                        labelText: 'Relative asset path',
-                        helperText: 'Enter path, then press Enter'),
-                    onFieldSubmitted: (v) =>
-                        edit(() => native['path'] = v.trim())),
+                Row(children: [
+                  Expanded(
+                    child: TextFormField(
+                        key: ValueKey('$id-${native['path']}'),
+                        initialValue: native['path'] as String,
+                        decoration: const InputDecoration(
+                            labelText: 'Relative asset path',
+                            helperText:
+                                'Choose a file, or type a path and press Enter'),
+                        onFieldSubmitted: (v) =>
+                            edit(() => native['path'] = v.trim())),
+                  ),
+                  TextButton(
+                    key: ValueKey('choose-asset-$id'),
+                    onPressed: () async {
+                      final nam = native['type'] == 'nam';
+                      final chosen = await pickSystemFile(
+                          title: nam
+                              ? 'Choose a NAM capture'
+                              : 'Choose a cabinet IR',
+                          filter: nam
+                              ? 'NAM capture | *.nam'
+                              : 'Wave audio | *.wav *.WAV');
+                      if (chosen == null || !mounted) return;
+                      // Stored relative to the asset folder when inside it.
+                      final root = doc.assetDirectory.endsWith('/')
+                          ? doc.assetDirectory
+                          : '${doc.assetDirectory}/';
+                      edit(() => native['path'] = chosen.startsWith(root)
+                          ? chosen.substring(root.length)
+                          : chosen);
+                    },
+                    child: const Text('CHOOSE…'),
+                  ),
+                ]),
                 if (native['type'] == 'nam')
                   DropdownButton<String>(
                       value: native['input'] as String,
@@ -1160,7 +1248,7 @@ class _PatchEditorState extends State<PatchEditor> {
               child: Text(
                   widget.client == null
                       ? 'OFFLINE PATCH LAB — export JSON to keep your draft.'
-                      : 'Apply to guitar to hear this draft. Edits take effect when reapplied. Export JSON to keep your work after closing the app.',
+                      : 'Apply to guitar to hear this draft. After that, knob changes are heard live; adding, removing or rewiring nodes needs Apply again. Your draft is saved automatically.',
                   style: const TextStyle(color: LostChrome.ice))),
         Scrollbar(
             controller: _toolbarScroll,

@@ -87,8 +87,13 @@ class _ToneWorkbenchState extends State<ToneWorkbench> {
       message = 'Preparing comparison…';
     });
     try {
+      // Without a captured B, compare A with the draft as it is now.
+      if (session.b == null) rendered = null;
       if (rendered == null) {
-        final a = session.a!, b = session.b!;
+        final a = session.a!,
+            b = session.b ??
+                ToneWorkbenchResult(
+                    widget.document.data, widget.document.assetDirectory);
         rendered = await widget.client.patchRequest('render_patch_comparison', {
           'a': {'document': a.document, 'directory': a.assetDirectory},
           'b': {'document': b.document, 'directory': b.assetDirectory},
@@ -141,9 +146,8 @@ class _ToneWorkbenchState extends State<ToneWorkbench> {
                   icon: const Icon(Icons.save_alt),
                   label: const Text('Capture draft')),
               FilledButton.icon(
-                  onPressed: busy || session.a == null || session.b == null
-                      ? null
-                      : () => play(name),
+                  onPressed:
+                      busy || session.a == null ? null : () => play(name),
                   icon: const Icon(Icons.play_arrow),
                   label: Text('Play $name')),
               TextButton(
@@ -209,8 +213,25 @@ class _ToneWorkbenchState extends State<ToneWorkbench> {
                           session.path = value;
                           rendered = null;
                         },
-                        decoration:
-                            const InputDecoration(labelText: 'WAV file path')),
+                        decoration: InputDecoration(
+                            labelText: 'WAV file path',
+                            suffixIcon: IconButton(
+                                tooltip: 'Choose a WAV',
+                                icon: const Icon(Icons.audio_file),
+                                onPressed: busy
+                                    ? null
+                                    : () async {
+                                        final chosen = await pickSystemFile(
+                                            title:
+                                                'Choose a WAV to compare with',
+                                            filter: 'Wave audio | *.wav *.WAV');
+                                        if (chosen == null || !mounted) return;
+                                        setState(() {
+                                          path.text = chosen;
+                                          session.path = chosen;
+                                          rendered = null;
+                                        });
+                                      }))),
                   slot('A', session.a),
                   slot('B', session.b),
                   if (player != null)

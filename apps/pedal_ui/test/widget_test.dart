@@ -237,13 +237,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip(
-        'Timeline Record/Stop — hold for recording alignment (3 minute max)'));
+        'Record/Stop (R) — hold for recording alignment (3 minute max)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
     expect(client.started?['record'], true);
     expect(client.started?['recording_delay_ms'], 12);
     await tester.tap(find.byTooltip(
-        'Timeline Record/Stop — hold for recording alignment (3 minute max)'));
+        'Record/Stop (R) — hold for recording alignment (3 minute max)'));
     await tester.pumpAndSettle();
     final clip = store.projects.single.tracks.single.timelineClips.single;
     expect(clip.timelineStartMilliseconds, 1000);
@@ -300,12 +300,16 @@ void main() {
     await tester.tap(find.text('CLEAN'));
     await tester.pumpAndSettle();
     expect(changes['octaver_clean'], 1);
-    expect(find.textContaining('+85.3 ms'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('ANALOG'));
     await tester.pumpAndSettle();
     expect(changes['octaver_clean'], 0);
-    expect(find.textContaining('no added buffering'), findsOneWidget);
+    // Mode details and the clean voice's delay are behind the ? button.
+    await tester.tap(find.byTooltip('What does this do?'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('trails by 85 ms'), findsOneWidget);
+    expect(find.textContaining('no added delay'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('shows the disconnected rig shell', (tester) async {
@@ -313,15 +317,18 @@ void main() {
 
     expect(find.text('AERO>>DSP'), findsOneWidget);
     expect(find.text('SIGNAL PATH'), findsOneWidget);
-    expect(find.text('NAM'), findsNWidgets(2));
+    expect(find.text('NAM RIG'), findsOneWidget);
     expect(find.text('GATE'), findsOneWidget);
     expect(find.byTooltip('Presets: Waiting for engine'), findsOneWidget);
-    expect(find.byTooltip('Test audio'), findsOneWidget);
+    expect(find.byTooltip('Test audio (right-click or hold to choose)'),
+        findsOneWidget);
     expect(find.byTooltip('AI Tone Maker'), findsOneWidget);
-    expect(find.byTooltip('Riff Vault'), findsOneWidget);
-    expect(find.byTooltip('Connecting'), findsOneWidget);
-    expect(find.text('INPUT SCOPE'), findsNothing);
-    expect(find.text('AERO LAGOON'), findsNothing);
+    expect(find.byTooltip('Riff Vault'), findsWidgets);
+    expect(find.byTooltip('Engine offline: reconnecting'), findsOneWidget);
+    expect(find.byKey(const ValueKey('offline-banner')), findsOneWidget);
+    // The deck (input scope or a pedal's controls, beside the fish tank)
+    // fits below the board at this size.
+    expect(find.text('INPUT SCOPE'), findsOneWidget);
     expect(find.byTooltip('TONE3000'), findsOneWidget);
     expect(find.byTooltip('Output'), findsOneWidget);
     expect(find.text('IN'), findsOneWidget);
@@ -338,9 +345,51 @@ void main() {
     await tester.pump();
 
     expect(tester.takeException(), isNull);
-    expect(find.byTooltip('Test audio'), findsOneWidget);
+    expect(find.byTooltip('Test audio (right-click or hold to choose)'),
+        findsOneWidget);
     expect(find.byTooltip('TONE3000'), findsOneWidget);
     expect(find.text('OUT'), findsOneWidget);
+  });
+
+  // Board tiles change layout with height; 1280x680 overflowed the amp tile.
+  for (final size in [
+    for (final width in const [800.0, 1280.0])
+      for (final height in const [
+        600.0,
+        640.0,
+        680.0,
+        720.0,
+        768.0,
+        800.0,
+        900.0,
+        1080.0
+      ])
+        Size(width, height),
+  ]) {
+    testWidgets('rig shell lays out without overflow at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(const PedalApp());
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      // Empty NAM slots each offer their own "+".
+      expect(find.text('ADD AN AMP CAPTURE'), findsOneWidget);
+    });
+  }
+
+  testWidgets('the fish tank starts square', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const PedalApp());
+    await tester.pump();
+    final tank = tester.getSize(find.byKey(const ValueKey('deck-tank')));
+    expect((tank.width - tank.height).abs(), lessThan(2), reason: '$tank');
   });
 
   test('catalog model formats offline metadata for the touch UI', () {
@@ -730,7 +779,8 @@ Audio
 
     expect(find.text('PRESETS'), findsOneWidget);
     expect(find.text('Crunch'), findsOneWidget);
-    expect(find.text('SAVE CURRENT RIG'), findsOneWidget);
+    // A preset is loaded: save over it, or save a copy.
+    expect(find.text('SAVE AS NEW'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -750,8 +800,9 @@ Audio
     );
 
     expect(find.text('ADD A PEDAL'), findsOneWidget);
-    expect(find.text('EQ'), findsOneWidget);
-    expect(find.text('CHORUS'), findsOneWidget);
+    // Gate and compressor are add-able pedals too now, at the top.
+    expect(find.text('GATE'), findsOneWidget);
+    expect(find.text('EQ', skipOffstage: false), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

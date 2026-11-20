@@ -200,18 +200,23 @@ class _PracticeTabLibraryState extends State<PracticeTabLibrary> {
   }
 
   Future<void> _play(PracticeTab tab) async {
-    final settings = await showDialog<(int, int)>(
-        context: context, builder: (_) => const _PracticeRunSettings());
-    if (settings == null || !mounted) return;
+    // No setup dialog: this tab's tempo and passes from last time,
+    // changeable inside the practice sheet.
+    final memory = PracticeMemory.instance;
+    await memory.load();
+    final key = 'bpm:tab:${tab.id}';
+    if (!mounted) return;
     await showAeroControlBay<void>(context,
         title: 'Practice',
         icon: Icons.music_note,
         heightFactor: .92,
         child: DailyLessonSheet(
             meters: widget.meters,
-            lesson: tab.lesson(settings.$1),
-            repeatCount: settings.$2,
+            lesson: tab.lesson(memory.intOr(key, 80)),
+            repeatCount: memory.intOr('practice:repeats', 2),
             customPractice: true,
+            onTempoChanged: (bpm) => memory.set(key, bpm),
+            onRepeatsChanged: (n) => memory.set('practice:repeats', n),
             onMetronomeChanged: widget.onMetronomeChanged));
   }
 
@@ -312,61 +317,6 @@ class _PracticeTabLibraryState extends State<PracticeTabLibrary> {
                                       ])))
                       ])),
       ]));
-}
-
-class _PracticeRunSettings extends StatefulWidget {
-  const _PracticeRunSettings();
-  @override
-  State<_PracticeRunSettings> createState() => _PracticeRunSettingsState();
-}
-
-class _PracticeRunSettingsState extends State<_PracticeRunSettings> {
-  final _form = GlobalKey<FormState>();
-  int _bpm = 80, _repeats = 2;
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-          title: const Text('Practice setup'),
-          content: Form(
-              key: _form,
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                for (final tempo in [true, false])
-                  TextFormField(
-                      initialValue: tempo ? '80' : '2',
-                      decoration: InputDecoration(
-                          labelText: tempo ? 'BPM (30–300)' : 'Repeats (1–32)'),
-                      keyboardType: TextInputType.number,
-                      validator: (v) {
-                        final n = int.tryParse(v ?? '');
-                        if (n == null ||
-                            n < (tempo ? 30 : 1) ||
-                            n > (tempo ? 300 : 32)) {
-                          return 'Enter a valid whole number';
-                        }
-                        return null;
-                      },
-                      onSaved: (v) {
-                        if (tempo) {
-                          _bpm = int.parse(v!);
-                        } else {
-                          _repeats = int.parse(v!);
-                        }
-                      }),
-                const SizedBox(height: 12),
-                const Text('One four-beat count-in, then continuous repeats.'),
-              ])),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel')),
-            FilledButton(
-                onPressed: () {
-                  if (_form.currentState!.validate()) {
-                    _form.currentState!.save();
-                    Navigator.pop(context, (_bpm, _repeats));
-                  }
-                },
-                child: const Text('Open practice'))
-          ]);
 }
 
 class PracticeTabEditor extends StatefulWidget {

@@ -38,8 +38,8 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final meters = StreamController<MeterSnapshot>();
       addTearDown(meters.close);
-      await tester.pumpWidget(MaterialApp(
-          home: Scaffold(body: TunerSheet(meters: meters.stream))));
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: TunerSheet(meters: meters.stream))));
 
       expect(_text(tester, 'tuner-status'), 'PLAY ANY STRING');
       meters.add(_pitch(82.4069));

@@ -136,7 +136,7 @@ void main() {
     expect(loaded, ['amp:/Amp A.nam']);
     expect(catalog.touched, ['/Amp A.nam']);
     expect(find.text('NOW PLAYING'), findsOneWidget);
-    await tester.tap(find.byTooltip('Next tone'));
+    await tester.tap(find.byTooltip('Next tone (→)'));
     await tester.pumpAndSettle();
     expect(loaded.last, 'amp:/Amp B.nam');
     expect(find.text('NOW PLAYING'), findsOneWidget);
@@ -155,10 +155,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('DOWNLOADS'));
     await tester.pumpAndSettle();
-    expect(catalog.calls.last, 'search q= gear=amp sort=downloads-all-time page=1');
+    expect(catalog.calls.last,
+        'search q= gear=amp sort=downloads-all-time page=1');
     await tester.tap(find.byTooltip('Next page'));
     await tester.pumpAndSettle();
-    expect(catalog.calls.last, 'search q= gear=amp sort=downloads-all-time page=2');
+    expect(catalog.calls.last,
+        'search q= gear=amp sort=downloads-all-time page=2');
     expect(find.text('PAGE 2 / 3'), findsOneWidget);
     await tester.tap(find.text('Online 21'));
     await tester.pumpAndSettle();

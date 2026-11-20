@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,6 +24,11 @@ part 'node_library.dart';
 part 'tone_browser.dart';
 part 'scales.dart';
 part 'tuner.dart';
+part 'help.dart';
+part 'tone_lab.dart';
+part 'board.dart';
+part 'deck_panels.dart';
+part 'visual_activity.dart';
 
 const _windowChromeChannel = MethodChannel('aero_dsp/window_chrome');
 
@@ -37,6 +44,256 @@ abstract final class LostChrome {
   static const pearl = Color(0xffeffbff);
   static const lime = Color(0xffc9ff68);
   static const glass = Color(0xff102b5b);
+}
+
+/// The engine's clean-input pitch analyzer, shared by the tuner and every
+/// scored practice run. Screens [hold] it while open and [release] it when
+/// they close; it stays on until the last one closes, so a practice run
+/// opened from inside Daily Drill cannot switch it off under the drill.
+class PitchAnalyzer {
+  PitchAnalyzer._();
+  static final instance = PitchAnalyzer._();
+
+  /// Sends the on/off request to the engine; set once by the app.
+  Future<void> Function(bool enabled)? send;
+  int _holders = 0;
+
+  Future<void> hold() async {
+    _holders++;
+    if (_holders == 1) await send?.call(true);
+  }
+
+  Future<void> release() async {
+    if (_holders == 0) return;
+    _holders--;
+    if (_holders == 0) await send?.call(false);
+  }
+}
+
+/// Small settings that make the app pick up where the player left off
+/// (practice tempo, the last scale and progression, tuner A4, ...), kept in
+/// one JSON file. Under `flutter test` nothing is read or written.
+class PracticeMemory {
+  PracticeMemory({String? path}) : path = path ?? _defaultPath();
+  static final instance = PracticeMemory();
+
+  final String path;
+  Map<String, Object?> _values = {};
+  Future<void>? _loading;
+  Timer? _save;
+
+  static bool get _testing => Platform.environment['FLUTTER_TEST'] == 'true';
+
+  static String _defaultPath() {
+    final stateHome = Platform.environment['XDG_STATE_HOME'];
+    final home = Platform.environment['HOME'] ?? '.';
+    final root =
+        stateHome?.isNotEmpty == true ? stateHome! : '$home/.local/state';
+    return '$root/lost-audio/practice-state.json';
+  }
+
+  /// Reads the file once; later calls return the same future.
+  Future<void> load() => _loading ??= () async {
+        if (_testing && path == _defaultPath()) return;
+        try {
+          _values = Map<String, Object?>.from(
+              jsonDecode(await File(path).readAsString()) as Map);
+        } catch (_) {
+          // Missing or unreadable: start fresh.
+        }
+      }();
+
+  T? get<T>(String key) {
+    final value = _values[key];
+    return value is T ? value : null;
+  }
+
+  int intOr(String key, int fallback) =>
+      (_values[key] as num?)?.toInt() ?? fallback;
+
+  void set(String key, Object? value) {
+    if (_values[key] == value) return;
+    _values[key] = value;
+    if (_testing && path == _defaultPath()) return;
+    _save?.cancel();
+    _save = Timer(const Duration(milliseconds: 400), flush);
+  }
+
+  Future<void> flush() async {
+    _save?.cancel();
+    try {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(jsonEncode(_values));
+    } catch (_) {
+      // Remembering is a convenience; never fail the action over it.
+    }
+  }
+}
+
+/// Undo for big tone changes (loading a preset or capture, applying a Tone
+/// Maker rig or a Tone Lab change, removing a pedal). Each records the rig as
+/// it was before; [undo] puts it back exactly, including which preset it was.
+class RigHistory {
+  RigHistory._();
+  static final instance = RigHistory._();
+
+  /// The engine; set once by the app. Without it nothing is recorded.
+  ControlClient? client;
+  final _entries = <(String, Map<String, dynamic>)>[];
+
+  /// Bumps whenever the history changes, so an undo button can update.
+  final changes = ValueNotifier<int>(0);
+
+  bool get canUndo => _entries.isNotEmpty;
+  String? get lastLabel => _entries.isEmpty ? null : _entries.last.$1;
+
+  /// The rig now, or null when the engine can't say.
+  Future<Map<String, dynamic>?> snapshot() async {
+    try {
+      return await client?.rigSnapshot();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Remembers [before] (from [snapshot]) as the state before [label].
+  void push(String label, Map<String, dynamic>? before) {
+    if (before == null) return;
+    _entries.add((label, before));
+    if (_entries.length > 30) _entries.removeAt(0);
+    changes.value++;
+  }
+
+  /// Runs a big change, remembering the rig before it.
+  Future<T> record<T>(String label, Future<T> Function() change) async {
+    final before = await snapshot();
+    final result = await change();
+    push(label, before);
+    return result;
+  }
+
+  /// Restores the rig from before the last change; returns its label.
+  Future<String?> undo() async {
+    final engine = client;
+    if (_entries.isEmpty || engine == null) return null;
+    final (label, before) = _entries.removeLast();
+    changes.value++;
+    await engine.restoreRig(before);
+    return label;
+  }
+
+  void clear() {
+    _entries.clear();
+    changes.value++;
+  }
+}
+
+const _monthNames = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// "Nov 19 14:02": a readable default name for things saved right now.
+String timestampName(DateTime t) =>
+    '${_monthNames[t.month - 1]} ${t.day} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+/// Copies a riff's rig and clean recordings to [folder] (default
+/// ~/Music/Aero DSP) as `NAME.wav` and `NAME (DI).wav`, never
+/// overwriting; returns the folder.
+Future<String> exportRiff(RiffCapture riff, {String? folder}) async {
+  final home = Platform.environment['HOME'] ?? '.';
+  final target = folder ?? '$home/Music/Aero DSP';
+  await Directory(target).create(recursive: true);
+  final base = riff.name.replaceAll(RegExp(r'[/\\:*?"<>|]'), '-').trim();
+  Future<void> copy(String from, String suffix) async {
+    var path = '$target/$base$suffix.wav';
+    for (var n = 2; await File(path).exists(); n++) {
+      path = '$target/$base$suffix ($n).wav';
+    }
+    await File(from).copy(path);
+  }
+
+  await copy(riff.processedPath, '');
+  if (riff.cleanPath != riff.processedPath) await copy(riff.cleanPath, ' (DI)');
+  return target;
+}
+
+/// The system file chooser (zenity); null if cancelled or unavailable.
+Future<String?> pickSystemFile(
+    {required String title, String? filter, bool directory = false}) async {
+  try {
+    final result = await Process.run('zenity', [
+      '--file-selection',
+      '--title=$title',
+      if (directory) '--directory',
+      if (filter != null) '--file-filter=$filter',
+    ]);
+    if (result.exitCode != 0) return null;
+    final path = (result.stdout as String).trim();
+    return path.isEmpty ? null : path;
+  } on ProcessException {
+    return null;
+  }
+}
+
+/// "Today 14:02", "Yesterday 09:15", "Mon 18:40" or "Nov 3".
+String relativeDate(DateTime t, {DateTime? now}) {
+  final today = now ?? DateTime.now();
+  final days = DateTime(today.year, today.month, today.day)
+      .difference(DateTime(t.year, t.month, t.day))
+      .inDays;
+  final time =
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  if (days == 0) return 'Today $time';
+  if (days == 1) return 'Yesterday $time';
+  if (days < 7) {
+    return '${const [
+      'Mon',
+      'Tue',
+      'Wed',
+      'Thu',
+      'Fri',
+      'Sat',
+      'Sun'
+    ][t.weekday - 1]} $time';
+  }
+  return '${_monthNames[t.month - 1]} ${t.day}';
+}
+
+/// "24 s" or "1:32".
+String shortDuration(double seconds) => seconds < 60
+    ? '${seconds.round()} s'
+    : '${seconds ~/ 60}:${(seconds % 60).round().toString().padLeft(2, '0')}';
+
+/// A snackbar for a big tone change, with UNDO.
+///
+/// From inside a bay that is about to close, pass [root] so the snackbar
+/// shows on the main screen rather than in the closing bay.
+void showUndoSnackBar(BuildContext context, String message,
+    {VoidCallback? afterUndo, bool root = false}) {
+  final messenger = ScaffoldMessenger.of(
+      root ? Navigator.of(context, rootNavigator: true).context : context);
+  messenger.showSnackBar(SnackBar(
+    content: Text(message),
+    action: RigHistory.instance.canUndo
+        ? SnackBarAction(
+            label: 'UNDO',
+            onPressed: () async {
+              try {
+                final label = await RigHistory.instance.undo();
+                if (label != null) {
+                  messenger
+                      .showSnackBar(SnackBar(content: Text('Undid: $label')));
+                  afterUndo?.call();
+                }
+              } catch (error) {
+                messenger.showSnackBar(SnackBar(content: Text('$error')));
+              }
+            },
+          )
+        : null,
+  ));
 }
 
 /// The full-screen, touch-friendly window used for tools that live outside
@@ -56,16 +313,34 @@ Future<T?> showAeroControlBay<T>(
     barrierLabel: 'Close $title',
     barrierColor: const Color(0xd9000617),
     transitionDuration: const Duration(milliseconds: 210),
-    pageBuilder: (dialogContext, animation, secondaryAnimation) => SafeArea(
-      minimum: const EdgeInsets.all(12),
-      child: Align(
-        alignment: cartridge ? Alignment.bottomCenter : Alignment.center,
-        child: _AeroControlBay(
-          title: title,
-          icon: icon,
-          heightFactor: heightFactor,
-          cartridge: cartridge,
-          child: child,
+    // Each bay gets its own messenger and scaffold so its snackbars appear
+    // above the dimmed backdrop instead of on the board behind it. The
+    // scaffold covers the screen, so a tap outside the bay closes it here.
+    pageBuilder: (dialogContext, animation, secondaryAnimation) =>
+        ScaffoldMessenger(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.maybePop(dialogContext),
+          child: SafeArea(
+            minimum: const EdgeInsets.all(12),
+            child: Align(
+              alignment: cartridge ? Alignment.bottomCenter : Alignment.center,
+              child: GestureDetector(
+                // Taps inside the bay never close it.
+                behavior: HitTestBehavior.opaque,
+                onTap: () {},
+                child: _AeroControlBay(
+                  title: title,
+                  icon: icon,
+                  heightFactor: heightFactor,
+                  cartridge: cartridge,
+                  child: child,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     ),
@@ -100,7 +375,11 @@ class _AeroControlBay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxHeight = MediaQuery.sizeOf(context).height * heightFactor;
+    final screen = MediaQuery.sizeOf(context).height;
+    // Short windows: give panels most of the height so their sliders are
+    // not cut off.
+    final factor = screen <= 720 ? math.max(heightFactor, .9) : heightFactor;
+    final maxHeight = screen * factor;
     return ConstrainedBox(
       constraints:
           BoxConstraints(maxWidth: cartridge ? 760 : 920, maxHeight: maxHeight),
@@ -212,6 +491,7 @@ class PedalApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorObservers: [aeroVisualRoutes],
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -790,9 +1070,14 @@ class RigScreen extends StatefulWidget {
 
 class _RigScreenState extends State<RigScreen> {
   final ControlClient _client = ControlClient();
+  final _studio = GlobalKey<_TrackManagerSheetState>();
   final CatalogClient _catalog = CatalogClient();
   EngineSnapshot _engine = const EngineSnapshot.disconnected();
-  MeterSnapshot _meters = const MeterSnapshot.silent();
+
+  /// Meter readings arrive ten times a second; only the widgets that
+  /// draw them listen, so the rest of the screen is not rebuilt.
+  final _meters = ValueNotifier(const MeterSnapshot.silent());
+  bool _patchActive = false;
   StreamSubscription<EngineSnapshot>? _subscription;
   StreamSubscription<MeterSnapshot>? _meterSubscription;
   Process? _previewPlayer;
@@ -812,8 +1097,18 @@ class _RigScreenState extends State<RigScreen> {
       if (mounted) setState(() => _engine = snapshot);
     });
     _meterSubscription = _client.meters.listen((snapshot) {
-      if (mounted) setState(() => _meters = snapshot);
+      if (!mounted) return;
+      _meters.value = snapshot;
+      if (snapshot.patchActive != _patchActive) {
+        setState(() => _patchActive = snapshot.patchActive);
+      }
     });
+    PitchAnalyzer.instance.send = _client.setTunerEnabled;
+    RigHistory.instance.client = _client;
+    unawaited(PracticeMemory.instance.load().then((_) {
+      if (mounted) _restoreLayout();
+    }));
+    unawaited(_restorePatchDraft());
     _client.connect();
   }
 
@@ -823,6 +1118,7 @@ class _RigScreenState extends State<RigScreen> {
     _previewPlayer?.kill();
     _subscription?.cancel();
     _meterSubscription?.cancel();
+    _meters.dispose();
     _client.dispose();
     super.dispose();
   }
@@ -834,6 +1130,120 @@ class _RigScreenState extends State<RigScreen> {
     final compactHeader = MediaQuery.sizeOf(context).width < 1100;
     // Leave the two-pixel outer margin unpainted. The Linux runner supplies
     // an RGBA surface, so the rounded shell can reveal the desktop there.
+    return CallbackShortcuts(
+      bindings: _shortcuts,
+      child: Focus(
+        autofocus: true,
+        child: VisualActivity(child: _buildHome(context, compactHeader)),
+      ),
+    );
+  }
+
+  /// Patch Lab drafts survive closing the app: saved a moment after each
+  /// edit, restored at start.
+  late final _patchDraft = PracticeMemory(
+      path: PracticeMemory.instance.path
+          .replaceFirst('practice-state.json', 'patch-draft.json'));
+  Timer? _patchDraftSave;
+
+  Future<void> _restorePatchDraft() async {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') return;
+    await _patchDraft.load();
+    final draft = _patchDraft.get<Map>('draft');
+    if (draft != null) {
+      _patchDocument.loadDraft(Map<String, dynamic>.from(draft));
+    }
+    _patchDocument.addListener(() {
+      _patchDraftSave?.cancel();
+      _patchDraftSave = Timer(const Duration(milliseconds: 600), () {
+        _patchDraft.set('draft', _patchDocument.toDraft());
+      });
+    });
+  }
+
+  /// Keyboard shortcuts for the main screen. Bays and dialogs have their own
+  /// focus, so these never fire inside them; single-key shortcuts also skip
+  /// while a text field has focus.
+  Map<ShortcutActivator, VoidCallback> get _shortcuts {
+    // Single keys must not fire while typing in a text field.
+    VoidCallback key(VoidCallback action) => () {
+          if (FocusManager.instance.primaryFocus?.context?.widget
+              is! EditableText) {
+            action();
+          }
+        };
+    final studio = _tracksWorkspace ? _studio.currentState : null;
+    return {
+      const SingleActivator(LogicalKeyboardKey.keyS, control: true): _quickSave,
+      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+      const SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
+        if (_engine.connected) unawaited(_saveLastRiff());
+      },
+      const SingleActivator(LogicalKeyboardKey.keyT): key(() {
+        if (_engine.connected) unawaited(_showTuner());
+      }),
+      if (studio != null)
+        for (final entry in studio.keyBindings.entries)
+          entry.key: (entry.key as SingleActivator).control
+              ? entry.value
+              : key(entry.value),
+    };
+  }
+
+  /// One click: the most recent playing goes into the Riff Vault, trimmed,
+  /// named by date and time.
+  Future<void> _saveLastRiff() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final riff = await _client
+          .saveRiff('Riff ${timestampName(DateTime.now())}', autoTrim: true);
+      messenger.showSnackBar(SnackBar(
+        content: Text(
+            'Saved “${riff.name}” (${shortDuration(riff.durationSeconds)}) to the Riff Vault'),
+        action: SnackBarAction(label: 'OPEN', onPressed: _showRiffVault),
+      ));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  /// Puts the rig back as it was before the last big tone change.
+  Future<void> _undo() async {
+    if (!_engine.connected || !RigHistory.instance.canUndo) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final label = await RigHistory.instance.undo();
+      if (label != null) {
+        messenger.showSnackBar(SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text('Undid: $label')));
+      }
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  /// Saves over the loaded preset in one step; with no preset loaded yet,
+  /// opens the Preset Bay to name one.
+  Future<void> _quickSave() async {
+    if (!_engine.connected) return;
+    if (_engine.presetId == null) {
+      _showPresets();
+      return;
+    }
+    if (!_engine.presetDirty) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _client.updatePreset();
+      messenger.showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('Saved “${_engine.preset}”')));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  Widget _buildHome(BuildContext context, bool compactHeader) {
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: _WindowResizeFrame(
@@ -878,7 +1288,7 @@ class _RigScreenState extends State<RigScreen> {
                                   tracksSelected: _tracksWorkspace,
                                   chordsSelected: _chordsWorkspace,
                                   patchSelected: _patchWorkspace,
-                                  patchActive: _meters.patchActive,
+                                  patchActive: _patchActive,
                                   onPatch: () => setState(() {
                                     _patchWorkspace = true;
                                     _tracksWorkspace = false;
@@ -902,14 +1312,16 @@ class _RigScreenState extends State<RigScreen> {
                                 ),
                                 SizedBox(width: compactHeader ? 4 : 10),
                                 if (compactHeader)
+                                  // The preset name and its unsaved mark stay
+                                  // readable on small windows too.
                                   SizedBox(
-                                    width: 34,
+                                    width: 150,
                                     child: _PresetHeaderButton(
                                       title: _engine.presetTitle,
                                       onTap: _engine.connected
                                           ? _showPresets
                                           : null,
-                                      compact: true,
+                                      compact: false,
                                     ),
                                   )
                                 else
@@ -922,13 +1334,37 @@ class _RigScreenState extends State<RigScreen> {
                                       compact: false,
                                     ),
                                   ),
+                                ValueListenableBuilder<int>(
+                                  valueListenable: RigHistory.instance.changes,
+                                  builder: (context, _, __) => _engine
+                                              .connected &&
+                                          RigHistory.instance.canUndo
+                                      ? IconButton(
+                                          key: const ValueKey('header-undo'),
+                                          tooltip:
+                                              'Undo: ${RigHistory.instance.lastLabel} (Ctrl+Z)',
+                                          onPressed: _undo,
+                                          icon: const Icon(Icons.undo),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                                if (_engine.connected && _engine.presetDirty)
+                                  IconButton(
+                                    key: const ValueKey('header-save'),
+                                    tooltip: _engine.presetId == null
+                                        ? 'Save as a preset (Ctrl+S)'
+                                        : 'Save “${_engine.preset}” (Ctrl+S)',
+                                    onPressed: _quickSave,
+                                    icon: const Icon(Icons.save_outlined,
+                                        color: LostChrome.lime),
+                                  ),
                                 const SizedBox(width: 8),
                                 IconButton(
-                                  tooltip: 'Tuner',
+                                  tooltip: 'Tuner (T)',
                                   onPressed:
                                       _engine.connected ? _showTuner : null,
                                   icon: Icon(
-                                    Icons.tune,
+                                    Icons.speed,
                                     color: _engine.tunerEnabled
                                         ? LostChrome.lime
                                         : null,
@@ -947,50 +1383,66 @@ class _RigScreenState extends State<RigScreen> {
                                   icon: const Icon(Icons.auto_awesome),
                                 ),
                                 IconButton(
+                                  key: const ValueKey('header-save-riff'),
+                                  tooltip: 'Save what I just played (Ctrl+R)',
+                                  onPressed:
+                                      _engine.connected ? _saveLastRiff : null,
+                                  icon: const Icon(Icons.bookmark_add_outlined),
+                                ),
+                                IconButton(
                                   tooltip: 'Riff Vault',
                                   onPressed: _showRiffVault,
                                   icon:
                                       const Icon(Icons.bookmark_added_outlined),
                                 ),
                                 IconButton(
-                                  tooltip: 'Open Tracks workspace',
-                                  onPressed: () => setState(() {
-                                    _patchWorkspace = false;
-                                    _tracksWorkspace = true;
-                                    _chordsWorkspace = false;
-                                  }),
-                                  icon:
-                                      const Icon(Icons.view_timeline_outlined),
+                                  tooltip: 'Tone Lab',
+                                  onPressed:
+                                      _engine.connected ? _showToneLab : null,
+                                  icon: const Icon(Icons.science_outlined),
                                 ),
-                                IconButton(
-                                  tooltip: _previewPlaying
-                                      ? 'Stop test audio'
-                                      : 'Test audio',
-                                  onPressed: _engine.connected && !_previewBusy
-                                      ? _previewPlaying
-                                          ? _stopPreview
-                                          : _choosePreview
+                                GestureDetector(
+                                  // Click replays the last choice; hold or
+                                  // right-click to choose a different one.
+                                  onLongPress: _engine.connected &&
+                                          !_previewBusy &&
+                                          !_previewPlaying
+                                      ? _choosePreview
                                       : null,
-                                  icon: _previewBusy
-                                      ? const SizedBox.square(
-                                          dimension: 17,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2),
-                                        )
-                                      : Icon(_previewPlaying
-                                          ? Icons.stop_circle_outlined
-                                          : Icons.music_note),
+                                  onSecondaryTap: _engine.connected &&
+                                          !_previewBusy &&
+                                          !_previewPlaying
+                                      ? _choosePreview
+                                      : null,
+                                  child: IconButton(
+                                    tooltip: _previewPlaying
+                                        ? 'Stop test audio'
+                                        : 'Test audio (right-click or hold to choose)',
+                                    onPressed:
+                                        _engine.connected && !_previewBusy
+                                            ? _previewPlaying
+                                                ? _stopPreview
+                                                : _replayPreview
+                                            : null,
+                                    icon: _previewBusy
+                                        ? const SizedBox.square(
+                                            dimension: 17,
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2),
+                                          )
+                                        : Icon(_previewPlaying
+                                            ? Icons.stop_circle_outlined
+                                            : Icons.music_note),
+                                  ),
                                 ),
                                 IconButton(
-                                  tooltip: _engine.connected
-                                      ? (_engine.bypassed
-                                          ? 'Engage rig'
-                                          : 'Bypass rig')
-                                      : 'Reconnect engine',
+                                  tooltip: _engine.bypassed
+                                      ? 'Engage rig'
+                                      : 'Bypass rig',
                                   onPressed: _engine.connected
                                       ? () =>
                                           _client.setBypass(!_engine.bypassed)
-                                      : _client.connect,
+                                      : null,
                                   icon: Icon(
                                     Icons.power_settings_new,
                                     color: !_engine.connected
@@ -1002,46 +1454,22 @@ class _RigScreenState extends State<RigScreen> {
                                             : LostChrome.lime,
                                   ),
                                 ),
-                                if (!compactHeader) ...[
-                                  TextButton.icon(
-                                    onPressed: _showTone3000,
-                                    style: TextButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 4),
-                                    ),
-                                    icon: const Icon(
-                                        Icons.cloud_download_outlined,
-                                        size: 18),
-                                    label: const Text('T3K'),
-                                  ),
-                                  TextButton.icon(
-                                    onPressed: _showAudioOutputs,
-                                    style: TextButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 4),
-                                    ),
-                                    icon: const Icon(Icons.volume_up_outlined,
-                                        size: 18),
-                                    label: const Text('SND'),
-                                  ),
-                                ] else ...[
-                                  IconButton(
-                                    tooltip: 'TONE3000',
-                                    onPressed: _showTone3000,
-                                    icon: const Icon(
-                                        Icons.cloud_download_outlined),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Output',
-                                    onPressed: _showAudioOutputs,
-                                    icon: const Icon(Icons.volume_up_outlined),
-                                  ),
-                                ],
+                                IconButton(
+                                  tooltip: 'TONE3000',
+                                  onPressed: _showTone3000,
+                                  icon:
+                                      const Icon(Icons.cloud_download_outlined),
+                                ),
+                                IconButton(
+                                  tooltip: 'Output',
+                                  onPressed: _showAudioOutputs,
+                                  icon: const Icon(Icons.volume_up_outlined),
+                                ),
                                 const SizedBox(width: 6),
                                 Tooltip(
                                   message: _engine.connected
                                       ? 'Engine online'
-                                      : 'Connecting',
+                                      : 'Engine offline: reconnecting',
                                   child:
                                       _StatusDot(connected: _engine.connected),
                                 ),
@@ -1060,43 +1488,85 @@ class _RigScreenState extends State<RigScreen> {
                           }),
                         ),
                         const SizedBox(height: 6),
-                        MeterStrip(snapshot: _meters),
+                        RepaintBoundary(
+                          child: VisualValueListenableBuilder(
+                            valueListenable: _meters,
+                            builder: (context, meters, _) =>
+                                MeterStrip(snapshot: meters),
+                          ),
+                        ),
                         const SizedBox(height: 8),
                         Expanded(
-                          child: IndexedStack(
-                            index: _patchWorkspace
-                                ? 3
-                                : _chordsWorkspace
-                                    ? 2
-                                    : _tracksWorkspace
-                                        ? 1
-                                        : 0,
-                            children: [
-                              _buildPedalboardWorkspace(),
-                              TrackManagerSheet(
-                                client: _client,
-                                catalog: _catalog,
-                                toneSnapshot: _engine.presetTitle,
+                          child: Stack(children: [
+                            Positioned.fill(
+                                child: IndexedStack(
+                              index: _patchWorkspace
+                                  ? 3
+                                  : _chordsWorkspace
+                                      ? 2
+                                      : _tracksWorkspace
+                                          ? 1
+                                          : 0,
+                              children: [
+                                TickerMode(
+                                  enabled: !_tracksWorkspace &&
+                                      !_chordsWorkspace &&
+                                      !_patchWorkspace,
+                                  child: RepaintBoundary(
+                                    child: _buildPedalboardWorkspace(),
+                                  ),
+                                ),
+                                TickerMode(
+                                  enabled: _tracksWorkspace,
+                                  child: RepaintBoundary(
+                                    child: TrackManagerSheet(
+                                      key: _studio,
+                                      client: _client,
+                                      catalog: _catalog,
+                                      toneSnapshot: _engine.presetTitle,
+                                      active: _tracksWorkspace,
+                                    ),
+                                  ),
+                                ),
+                                TickerMode(
+                                  enabled: _chordsWorkspace,
+                                  child: RepaintBoundary(
+                                    child: TheoryWorkspace(
+                                      active: _chordsWorkspace,
+                                      meters: _client.meters,
+                                      onMetronomeChanged: _client.setMetronome,
+                                      onHarmonyKey: (root) async {
+                                        await _client.setControl(
+                                            'harmonizer_key', root.toDouble());
+                                        await _client.setControl(
+                                            'harmonizer_scale', 0);
+                                      },
+                                      chords: (active) => ChordWorkspace(
+                                          catalog: _catalog,
+                                          client: _client,
+                                          active: active),
+                                    ),
+                                  ),
+                                ),
+                                TickerMode(
+                                  enabled: _patchWorkspace,
+                                  child: RepaintBoundary(
+                                    child: PatchEditor(
+                                        document: _patchDocument,
+                                        client: _client),
+                                  ),
+                                ),
+                              ],
+                            )),
+                            if (!_engine.connected)
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                child: _OfflineBanner(
+                                    onReconnect: _client.connect),
                               ),
-                              TheoryWorkspace(
-                                active: _chordsWorkspace,
-                                meters: _client.meters,
-                                onMetronomeChanged: _client.setMetronome,
-                                onHarmonyKey: (root) async {
-                                  await _client.setControl(
-                                      'harmonizer_key', root.toDouble());
-                                  await _client.setControl(
-                                      'harmonizer_scale', 0);
-                                },
-                                chords: (active) => ChordWorkspace(
-                                    catalog: _catalog,
-                                    client: _client,
-                                    active: active),
-                              ),
-                              PatchEditor(
-                                  document: _patchDocument, client: _client),
-                            ],
-                          ),
+                          ]),
                         ),
                       ],
                     ),
@@ -1110,63 +1580,227 @@ class _RigScreenState extends State<RigScreen> {
     );
   }
 
+  // Board layout: what is selected, and the sizes set with the grab bars,
+  // remembered between sessions.
+  BoardItem? _selectedItem;
+  double _boardFraction = .6;
+
+  /// Null until the deck's grab bar is dragged: the fish tank is square.
+  double? _controlsFraction;
+  double _pedalSize = pedalSizes[1];
+  bool _deckShown = true;
+
+  void _restoreLayout() {
+    final m = PracticeMemory.instance;
+    setState(() {
+      _boardFraction = (m.get<num>('layout:board') ?? .6).toDouble();
+      _controlsFraction = m.get<num>('layout:deck')?.toDouble();
+      _pedalSize = (m.get<num>('layout:pedal') ?? pedalSizes[1]).toDouble();
+    });
+  }
+
+  /// Shows [item]'s controls in the deck; with no room for the deck, in a
+  /// window as before.
+  void _select(BoardItem item) {
+    if (_deckShown) {
+      setState(() => _selectedItem = item);
+      return;
+    }
+    switch (item) {
+      case 'pre':
+        _showSlotControls(ModelSlot.pre);
+      case 'amp':
+        _showSlotControls(ModelSlot.amp);
+      case 'cab':
+        _showCabinetControls();
+      case 'looper':
+        _showLooperControls();
+      default:
+        if (effectOfItem(item) case final effect?) _showEffectControls(effect);
+    }
+  }
+
+  /// The selected item's controls, or null if it is no longer on the board.
+  (String, IconData, Widget, bool)? _inlineControls() {
+    final item = _selectedItem;
+    if (item == null) return null;
+    final effect = effectOfItem(item);
+    final onBoard = switch (item) {
+      'pre' => _engine.preModel != null,
+      'amp' => _engine.model != null,
+      'cab' => _engine.cabinetIr != null,
+      'looper' => _engine.looperVisible,
+      _ => effect != null && _engine.pedalVisible(_engine.pedalOf(effect)),
+    };
+    if (!onBoard) return null;
+    final key = ValueKey('$item-${_engine.presetId}-${_engine.preset}');
+    void deselect() => setState(() => _selectedItem = null);
+    return switch (item) {
+      'pre' || 'amp' => (
+          item == 'pre' ? 'DRIVE' : 'AMP',
+          item == 'pre' ? Icons.bolt : Icons.speaker,
+          SlotControlsSheet(
+            key: key,
+            slot: item == 'pre' ? ModelSlot.pre : ModelSlot.amp,
+            snapshot: _engine,
+            onChanged: _client.setControl,
+            onToggle: (on) => _client.setSlotBypass(
+                item == 'pre' ? ModelSlot.pre : ModelSlot.amp, !on),
+            catalog: _catalog,
+            onCaptureSelected: (model) => _client.selectModel(
+                model, item == 'pre' ? ModelSlot.pre : ModelSlot.amp),
+            onChangeTone: () => _showToneBrowser(
+                item == 'pre' ? ToneTarget.pre : ToneTarget.amp),
+            rail: (
+              title: item == 'pre' ? 'DRIVE' : 'AMP',
+              icon: item == 'pre' ? Icons.bolt : Icons.speaker,
+              onClose: deselect,
+            ),
+          ),
+          true,
+        ),
+      'cab' => (
+          'CAB IR',
+          Icons.speaker_outlined,
+          CabinetControlsSheet(
+            key: key,
+            snapshot: _engine,
+            onChanged: _client.setControl,
+            onToggle: (on) => _client.setCabinetBypass(!on),
+            onChooseIr: () => _showToneBrowser(ToneTarget.cabinet),
+            onChooseFolder: () async {
+              await _chooseCabinetFolder();
+            },
+            onSelectPreset: (path, folder) =>
+                _client.selectCabinet(path, folder: folder),
+            onClear: _client.clearCabinet,
+            rail: (
+              title: 'CAB IR',
+              icon: Icons.speaker_outlined,
+              onClose: deselect
+            ),
+          ),
+          true,
+        ),
+      'looper' => (
+          'LOOPER',
+          Icons.loop,
+          LooperControlsSheet(
+            key: key,
+            inline: true,
+            mode: _engine.looperMode,
+            bpm: _engine.looperBpm,
+            bars: _engine.looperBars,
+            onAction: _client.looperAction,
+            onRemove: () => _removePedal(OptionalPedal.looper),
+            rail: (title: 'LOOPER', icon: Icons.loop, onClose: deselect),
+          ),
+          true,
+        ),
+      _ => (
+          effect!.label,
+          effect.icon,
+          EffectControlsSheet(
+            key: key,
+            effect: effect,
+            snapshot: _engine,
+            onChanged: _client.setControl,
+            onToggle: (on) => _client.setEffectBypass(effect, !on),
+            onRemove: () => _removePedal(_engine.pedalOf(effect)),
+            onRemoved: deselect,
+            rail: (title: effect.label, icon: effect.icon, onClose: deselect),
+            onLearn: effect == EffectKind.dehiss ? _client.dehissLearn : null,
+            meters:
+                effect == EffectKind.compressor || effect == EffectKind.demud
+                    ? _client.meters
+                    : null,
+          ),
+          true,
+        ),
+    };
+  }
+
   Widget _buildPedalboardWorkspace() => LayoutBuilder(
         builder: (context, constraints) {
-          final regularBoardHeight = math.max(
-            118.0,
-            constraints.maxHeight * .6,
+          const minDeck = 150.0;
+          const bar = 14.0;
+          final height = constraints.maxHeight;
+          // Too short for a deck: the board takes it all and pedals open in
+          // windows as before.
+          final deck =
+              height * (1 - _boardFraction) - bar >= minDeck && height >= 420;
+          if (deck != _deckShown) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) setState(() => _deckShown = deck);
+            });
+          }
+          final boardHeight = deck ? height * _boardFraction : height;
+          final board = SplitPedalboard(
+            snapshot: _engine,
+            selected: deck ? _selectedItem : null,
+            pedalSize: _pedalSize,
+            onSelect: _select,
+            onEffectToggle: _toggleEffect,
+            onSlotToggle: (slot, bypassed) => _toggleSlot(slot, bypassed),
+            onCabinetToggle: _toggleCabinet,
+            onAdd: _showAddPedal,
+            onAddNam: _showToneBrowser,
+            onControlChanged: _client.setControl,
+            onPedalSize: (size) {
+              setState(() => _pedalSize = size);
+              PracticeMemory.instance.set('layout:pedal', size);
+            },
           );
-          // This is the same visual breakpoint at which NAM tile decorations
-          // are reduced. Use the freed dashboard area for the signal path
-          // rather than allowing a squeezed scope/lagoon row to compete with
-          // it.
-          final compactDashboard = regularBoardHeight - 42 < 300;
-          final boardHeight =
-              compactDashboard ? constraints.maxHeight : regularBoardHeight;
-          final utilityHeight = math.max(
-            90.0,
-            constraints.maxHeight - boardHeight - 8,
-          );
-          return SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: constraints.maxHeight),
-              child: Column(
-                children: [
-                  SizedBox(
-                    height: boardHeight,
-                    child: Pedalboard(
-                      snapshot: _engine,
-                      onSlotOpen: _showSlotControls,
-                      onSlotToggle: (slot, bypassed) =>
-                          _toggleSlot(slot, bypassed),
-                      onCabinetOpen: _showCabinetControls,
-                      onCabinetToggle: _toggleCabinet,
-                      onControlChanged: _client.setControl,
-                      onEffectOpen: _showEffectControls,
-                      onEffectToggle: _toggleEffect,
-                      onLooperOpen: _showLooperControls,
-                      onAddPedal: _showAddPedal,
-                    ),
-                  ),
-                  if (!compactDashboard) ...[
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: utilityHeight,
-                      child: _UtilityDeck(
-                        snapshot: _meters,
-                        onOpenRiffVault: _showRiffVault,
-                      ),
-                    ),
-                  ],
-                ],
+          if (!deck) return board;
+          final controls = _inlineControls();
+          return Column(
+            children: [
+              SizedBox(height: boardHeight, child: board),
+              GrabBar(
+                key: const ValueKey('board-grab'),
+                vertical: false,
+                fraction: _boardFraction,
+                extent: height,
+                max: 1 - (minDeck + bar) / height,
+                onChanged: (fraction) =>
+                    setState(() => _boardFraction = fraction),
+                onEnd: () =>
+                    PracticeMemory.instance.set('layout:board', _boardFraction),
+                onReset: () {
+                  setState(() => _boardFraction = .6);
+                  PracticeMemory.instance.set('layout:board', .6);
+                },
               ),
-            ),
+              Expanded(
+                child: _UtilityDeck(
+                  meters: _meters,
+                  onOpenRiffVault: _showRiffVault,
+                  controls: controls,
+                  onCloseControls: () => setState(() => _selectedItem = null),
+                  controlsFraction: _controlsFraction,
+                  onControlsDrag: (fraction) =>
+                      setState(() => _controlsFraction = fraction),
+                  onControlsDragEnd: () => PracticeMemory.instance
+                      .set('layout:deck', _controlsFraction),
+                ),
+              ),
+            ],
           );
         },
       );
 
-  void _showToneBrowser(ToneTarget target, {ToneSource? source}) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
+  Future<void> _showToneBrowser(ToneTarget target, {ToneSource? source}) async {
+    // Auditioning loads each tone as it is tapped; remember the rig from
+    // before, so whatever is kept on DONE can be undone in one step.
+    String? current() => switch (target) {
+          ToneTarget.pre => _engine.preModel,
+          ToneTarget.amp => _engine.model,
+          ToneTarget.cabinet => _engine.cabinetIr,
+        };
+    final before = await RigHistory.instance.snapshot();
+    final was = current();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => ToneBrowser(
         catalog: _catalog,
@@ -1180,6 +1814,10 @@ class _RigScreenState extends State<RigScreen> {
         onSelectModel: _client.selectModel,
         onSelectCabinet: _client.selectCabinet,
         onBrowseFiles: target == ToneTarget.cabinet ? _chooseCabinetIr : null,
+        onPlayTest: () async {
+          if (_previewPlaying) _stopPreview();
+          await _replayPreview();
+        },
         onBrowseFolder: target == ToneTarget.cabinet
             ? () async {
                 await _chooseCabinetFolder();
@@ -1187,6 +1825,17 @@ class _RigScreenState extends State<RigScreen> {
             : null,
       ),
     ));
+    final now = current();
+    if (!mounted || now == was) return;
+    final what = switch (target) {
+      ToneTarget.pre => 'pedal',
+      ToneTarget.amp => 'amp',
+      ToneTarget.cabinet => 'cab',
+    };
+    final name = now?.split('/').last.replaceAll(RegExp(r'\.(nam|wav)$'), '');
+    RigHistory.instance.push('Change $what', before);
+    showUndoSnackBar(
+        context, name == null ? 'Cleared the $what' : 'Now on $name ($what)');
   }
 
   void _stopPreview() {
@@ -1299,13 +1948,21 @@ class _RigScreenState extends State<RigScreen> {
       final path = await _pickWavFile();
       if (path == null || !mounted) return;
       setState(() => _importedPreviewPath = path);
-      await _playPreview(
-        PreviewChoice(PreviewSource.file, true, path: path),
-      );
+      _lastPreview = PreviewChoice(PreviewSource.file, true, path: path);
+      await _playPreview(_lastPreview!);
       return;
     }
+    _lastPreview = choice;
     await _playPreview(choice);
   }
+
+  /// The last Test Audio choice, replayed by a plain click.
+  PreviewChoice? _lastPreview;
+
+  /// One click: play the last choice again (the example riff through the
+  /// rig the first time), rendered with the rig as it is now.
+  Future<void> _replayPreview() => _playPreview(
+      _lastPreview ?? const PreviewChoice(PreviewSource.builtIn, true));
 
   Future<String?> _pickWavFile() async {
     try {
@@ -1396,11 +2053,18 @@ class _RigScreenState extends State<RigScreen> {
       builder: (context) => _ToneCheckBanner(
         query: application.memoryQuery,
         onDismiss: _dismissToneCheck,
-        onNotQuite: () {
+        onNotQuite: () async {
           _dismissToneCheck();
-          messenger.showSnackBar(
-            const SnackBar(content: Text('Tone was not saved.')),
-          );
+          // Not quite: go back to the tone from before, not just "not saved".
+          try {
+            final undone = await RigHistory.instance.undo();
+            messenger.showSnackBar(SnackBar(
+                content: Text(undone == null
+                    ? 'Tone was not saved.'
+                    : 'Back to your previous tone. Open the Tone Maker to try another rig.')));
+          } catch (error) {
+            messenger.showSnackBar(SnackBar(content: Text('$error')));
+          }
         },
         onSave: () async {
           try {
@@ -1429,6 +2093,11 @@ class _RigScreenState extends State<RigScreen> {
       throw const EngineException(
           'Connect the audio engine before applying a tone');
     }
+    await RigHistory.instance
+        .record('AI Tone Maker rig', () => _loadAiTone(application));
+  }
+
+  Future<void> _loadAiTone(AiToneApplication application) async {
     // AI-selected NAM pairs can have very different idle gain. Turn on the
     // board's input-driven gate before loading them so model self-noise stays
     // closed until the player actually picks a note.
@@ -1582,6 +2251,7 @@ class _RigScreenState extends State<RigScreen> {
         client: _client,
         currentPresetId: _engine.presetId,
         suggestedName: _engine.preset,
+        dirty: _engine.presetDirty,
       ),
     );
   }
@@ -1597,6 +2267,7 @@ class _RigScreenState extends State<RigScreen> {
         slot: slot,
         snapshot: _engine,
         onChanged: _client.setControl,
+        onToggle: (on) => _client.setSlotBypass(slot, !on),
         catalog: _catalog,
         onCaptureSelected: (model) => _client.selectModel(model, slot),
         onChangeTone: () {
@@ -1610,7 +2281,7 @@ class _RigScreenState extends State<RigScreen> {
 
   Future<void> _showTuner() async {
     try {
-      await _client.setTunerEnabled(true);
+      await PitchAnalyzer.instance.hold();
       if (!mounted) return;
       await showAeroControlBay<void>(
         context,
@@ -1626,7 +2297,7 @@ class _RigScreenState extends State<RigScreen> {
       }
     } finally {
       try {
-        await _client.setTunerEnabled(false);
+        await PitchAnalyzer.instance.release();
       } catch (_) {
         // The next engine connection starts with the tuner disabled.
       }
@@ -1635,11 +2306,9 @@ class _RigScreenState extends State<RigScreen> {
 
   Future<void> _showDailyLesson() async {
     try {
-      // Daily Drill uses the same clean-input analyzer as the tuner. Keeping
-      // it before the rig means gain, distortion, and ambience cannot alter a
-      // practice score.
-      await _client.setTunerEnabled(true);
-      if (!mounted) return;
+      // Daily Drill uses the same clean-input analyzer as the tuner (held by
+      // the lesson sheet itself). Keeping it before the rig means gain,
+      // distortion, and ambience cannot alter a practice score.
       await showAeroControlBay<void>(
         context,
         title: 'Daily Lesson',
@@ -1656,13 +2325,28 @@ class _RigScreenState extends State<RigScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
-    } finally {
-      try {
-        await _client.setTunerEnabled(false);
-      } catch (_) {
-        // The next engine connection starts with the analyzer disabled.
-      }
     }
+  }
+
+  /// Tone Lab on the take used last (a recording, a Riff Vault take, or the
+  /// example DI the first time).
+  Future<void> _showToneLab() async {
+    await PracticeMemory.instance.load();
+    final last = PracticeMemory.instance.get<Map>('tonelab:source');
+    final source = switch (last?['kind']) {
+      'take' when last?['path'] is String =>
+        ToneLabSource.take(last!['path'] as String, last['name'] as String),
+      'recent' => const ToneLabSource.last('Your recording'),
+      _ => const ToneLabSource.example(),
+    };
+    if (!mounted) return;
+    showAeroControlBay<void>(
+      context,
+      title: 'Tone Lab',
+      icon: Icons.science_outlined,
+      heightFactor: .92,
+      child: ToneLabSheet(backend: EngineToneLab(_client), source: source),
+    );
   }
 
   void _showRiffVault() {
@@ -1687,7 +2371,8 @@ class _RigScreenState extends State<RigScreen> {
       EffectKind.delay => OptionalPedal.delay,
       EffectKind.reverb => OptionalPedal.reverb,
       EffectKind.harmonizer => OptionalPedal.harmonizer,
-      EffectKind.gate || EffectKind.compressor => null,
+      EffectKind.gate => OptionalPedal.gate,
+      EffectKind.compressor => OptionalPedal.compressor,
     };
     showAeroControlBay<void>(
       context,
@@ -1699,8 +2384,8 @@ class _RigScreenState extends State<RigScreen> {
         effect: effect,
         snapshot: _engine,
         onChanged: _client.setControl,
-        onRemove:
-            optionalPedal == null ? null : () => _removePedal(optionalPedal),
+        onToggle: (on) => _client.setEffectBypass(effect, !on),
+        onRemove: () => _removePedal(optionalPedal),
         onLearn: effect == EffectKind.dehiss ? _client.dehissLearn : null,
         meters: effect == EffectKind.compressor || effect == EffectKind.demud
             ? _client.meters
@@ -1719,6 +2404,7 @@ class _RigScreenState extends State<RigScreen> {
       child: CabinetControlsSheet(
         snapshot: _engine,
         onChanged: _client.setControl,
+        onToggle: (on) => _client.setCabinetBypass(!on),
         onChooseIr: () async {
           Navigator.pop(context);
           _showToneBrowser(ToneTarget.cabinet);
@@ -1819,10 +2505,23 @@ class _RigScreenState extends State<RigScreen> {
       heightFactor: .72,
       child: AddPedalSheet(
         snapshot: _engine,
+        onAddNam: (target) {
+          Navigator.pop(context);
+          _showToneBrowser(target);
+        },
         onAdd: (pedal) async {
           try {
+            // The engine switches an added pedal on; open its panel so it
+            // can be set up straight away.
             await _client.setPedalVisible(pedal, true);
-            if (mounted) Navigator.pop(context);
+            if (!mounted) return;
+            Navigator.pop(context);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              _select(pedal == OptionalPedal.looper
+                  ? 'looper'
+                  : effectItem(pedal.effect!));
+            });
           } catch (error) {
             if (mounted) {
               ScaffoldMessenger.of(context)
@@ -1835,28 +2534,12 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   Future<bool> _removePedal(OptionalPedal pedal) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Remove ${pedal.label}?'),
-        content: const Text(
-          'It will disappear from this board. You can add it back later.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('CANCEL'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('REMOVE'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return false;
+    // No confirmation: removing is one click, and UNDO brings it back with
+    // every setting.
     try {
-      await _client.setPedalVisible(pedal, false);
+      await RigHistory.instance.record(
+          'Remove ${pedal.label}', () => _client.setPedalVisible(pedal, false));
+      if (mounted) showUndoSnackBar(context, 'Removed ${pedal.label}');
       return true;
     } catch (error) {
       if (mounted) {
@@ -1918,6 +2601,8 @@ enum EffectKind {
 }
 
 enum OptionalPedal {
+  gate,
+  compressor,
   dehiss,
   eq,
   chorus,
@@ -1933,6 +2618,8 @@ enum OptionalPedal {
 
 extension OptionalPedalDetails on OptionalPedal {
   String get label => switch (this) {
+        OptionalPedal.gate => 'GATE',
+        OptionalPedal.compressor => 'COMP',
         OptionalPedal.dehiss => 'DEHISS',
         OptionalPedal.demud => 'DE-MUD',
         OptionalPedal.eq => 'EQ',
@@ -1947,6 +2634,8 @@ extension OptionalPedalDetails on OptionalPedal {
       };
 
   String get description => switch (this) {
+        OptionalPedal.gate => 'Silence noise between notes',
+        OptionalPedal.compressor => 'Even out your dynamics',
         OptionalPedal.dehiss => 'Remove amp hiss as notes fade',
         OptionalPedal.demud => 'Tame low-mid boom on palm mutes',
         OptionalPedal.eq => 'Shape low, mid, and high frequencies',
@@ -1963,6 +2652,8 @@ extension OptionalPedalDetails on OptionalPedal {
       };
 
   IconData get icon => switch (this) {
+        OptionalPedal.gate => EffectKind.gate.icon,
+        OptionalPedal.compressor => EffectKind.compressor.icon,
         OptionalPedal.dehiss => Icons.noise_control_off,
         OptionalPedal.demud => Icons.graphic_eq,
         OptionalPedal.eq => Icons.equalizer,
@@ -1976,11 +2667,19 @@ extension OptionalPedalDetails on OptionalPedal {
         OptionalPedal.looper => Icons.loop,
       };
 
-  PedalCategory get category => this == OptionalPedal.looper
-      ? PedalCategory.looper
-      : PedalCategory.effect;
+  PedalCategory get category => switch (this) {
+        OptionalPedal.looper => PedalCategory.looper,
+        OptionalPedal.gate ||
+        OptionalPedal.compressor ||
+        OptionalPedal.dehiss ||
+        OptionalPedal.demud =>
+          PedalCategory.utility,
+        _ => PedalCategory.effect,
+      };
 
   EffectKind? get effect => switch (this) {
+        OptionalPedal.gate => EffectKind.gate,
+        OptionalPedal.compressor => EffectKind.compressor,
         OptionalPedal.dehiss => EffectKind.dehiss,
         OptionalPedal.demud => EffectKind.demud,
         OptionalPedal.eq => EffectKind.eq,
@@ -2214,253 +2913,6 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
   }
 }
 
-class Pedalboard extends StatelessWidget {
-  const Pedalboard({
-    required this.snapshot,
-    required this.onSlotOpen,
-    required this.onSlotToggle,
-    required this.onCabinetOpen,
-    required this.onCabinetToggle,
-    required this.onControlChanged,
-    required this.onEffectOpen,
-    required this.onEffectToggle,
-    required this.onLooperOpen,
-    required this.onAddPedal,
-    super.key,
-  });
-
-  final EngineSnapshot snapshot;
-  final ValueChanged<ModelSlot> onSlotOpen;
-  final Future<void> Function(ModelSlot, bool) onSlotToggle;
-  final VoidCallback onCabinetOpen;
-  final Future<void> Function(bool bypassed) onCabinetToggle;
-  final Future<void> Function(String, double) onControlChanged;
-  final ValueChanged<EffectKind> onEffectOpen;
-  final Future<void> Function(EffectKind, bool) onEffectToggle;
-  final VoidCallback onLooperOpen;
-  final VoidCallback onAddPedal;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, constraints) {
-          final tileHeight =
-              (constraints.maxHeight - 42).clamp(72.0, 520.0).toDouble();
-          _PedalTile effectTile(EffectKind effect) => _PedalTile(
-                label: effect.label,
-                category: effect == EffectKind.gate ||
-                        effect == EffectKind.dehiss ||
-                        effect == EffectKind.demud ||
-                        effect == EffectKind.compressor
-                    ? PedalCategory.utility
-                    : PedalCategory.effect,
-                status: snapshot.effectEnabled(effect) ? 'ON' : 'BYPASS',
-                icon: effect.icon,
-                active: snapshot.effectEnabled(effect),
-                height: tileHeight,
-                disabled: !snapshot.connected,
-                onTap: () => onEffectOpen(effect),
-                onFootswitch: () =>
-                    onEffectToggle(effect, snapshot.effectEnabled(effect)),
-              );
-          final shown = OptionalPedal.values.where((pedal) =>
-              pedal != OptionalPedal.octaver &&
-              pedal != OptionalPedal.dehiss &&
-              pedal != OptionalPedal.demud &&
-              snapshot.pedalVisible(pedal));
-          // The engine runs HARMONY straight after the amp, before EQ.
-          final optionalPedals = [
-            ...shown.where((p) => p == OptionalPedal.harmonizer),
-            ...shown.where((p) => p != OptionalPedal.harmonizer),
-          ];
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xee0d3265),
-                    Color(0xee08204b),
-                    Color(0xee12508d)
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xff9deaff), width: 1.4),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x6628baff), blurRadius: 18),
-                  BoxShadow(
-                      color: Color(0x77000418),
-                      offset: Offset(0, 7),
-                      blurRadius: 9),
-                ],
-              ),
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 7, 12, 2),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.cable,
-                            size: 14, color: LostChrome.lime),
-                        const SizedBox(width: 5),
-                        const Text('SIGNAL PATH',
-                            style: TextStyle(
-                              color: LostChrome.ice,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.4,
-                              fontSize: 11,
-                            )),
-                        if (snapshot.cabinetEnabled &&
-                            (snapshot.preIncludesCab ||
-                                snapshot.ampIncludesCab)) ...[
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: _CabDoubleFilterWarning(
-                                enabled: snapshot.connected,
-                                onTap: () => onCabinetToggle(true),
-                              ),
-                            ),
-                          ),
-                        ] else
-                          const Spacer(),
-                        const Text('DRAG TO EXPLORE',
-                            style: TextStyle(
-                                color: Color(0xff9ed9ff), fontSize: 10)),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: ScrollConfiguration(
-                      behavior: const _PedalboardScrollBehavior(),
-                      child: Scrollbar(
-                        child: Semantics(
-                          label: 'Scrollable pedal signal path',
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            padding: EdgeInsets.fromLTRB(
-                                9, tileHeight >= 260 ? 24 : 3, 9, 16),
-                            children: [
-                              effectTile(EffectKind.gate),
-                              // Optional: shown beside the gate once added.
-                              if (snapshot.dehissVisible) ...[
-                                const _SignalArrow(),
-                                effectTile(EffectKind.dehiss),
-                              ],
-                              if (snapshot.demudVisible) ...[
-                                const _SignalArrow(),
-                                effectTile(EffectKind.demud),
-                              ],
-                              const _SignalArrow(),
-                              effectTile(EffectKind.compressor),
-                              if (snapshot.octaverVisible) ...[
-                                const _SignalArrow(),
-                                effectTile(EffectKind.octaver),
-                              ],
-                              const _SignalArrow(),
-                              _ChromeDriveNamTile(
-                                status: snapshot.preModel == null
-                                    ? 'EMPTY'
-                                    : snapshot.preBypassed
-                                        ? 'BYPASS'
-                                        : 'ON',
-                                active: snapshot.preModel != null &&
-                                    !snapshot.preBypassed,
-                                height: tileHeight,
-                                disabled: !snapshot.connected,
-                                modelName: snapshot.preModel?.split('/').last,
-                                driveDb: snapshot.pedalDriveDb,
-                                mix: snapshot.pedalMix,
-                                levelDb: snapshot.pedalLevelDb,
-                                onControlChanged: onControlChanged,
-                                onTap: () => onSlotOpen(ModelSlot.pre),
-                                onFootswitch: () => onSlotToggle(
-                                    ModelSlot.pre, !snapshot.preBypassed),
-                              ),
-                              const _SignalArrow(),
-                              _SkylineAmpHeadTile(
-                                status: snapshot.model == null
-                                    ? 'EMPTY'
-                                    : snapshot.ampBypassed
-                                        ? 'BYPASS'
-                                        : 'ON',
-                                active: snapshot.model != null &&
-                                    !snapshot.ampBypassed,
-                                height: tileHeight,
-                                disabled: !snapshot.connected,
-                                modelName: snapshot.model?.split('/').last,
-                                bassDb: snapshot.ampBassDb,
-                                midDb: snapshot.ampMidDb,
-                                trebleDb: snapshot.ampTrebleDb,
-                                volumeDb: snapshot.ampVolumeDb,
-                                onControlChanged: onControlChanged,
-                                onTap: () => onSlotOpen(ModelSlot.amp),
-                                onFootswitch: () => onSlotToggle(
-                                    ModelSlot.amp, !snapshot.ampBypassed),
-                              ),
-                              const _SignalArrow(),
-                              _RoadcaseCabinetTile(
-                                status: snapshot.cabinetIr == null
-                                    ? 'EMPTY'
-                                    : snapshot.cabinetEnabled
-                                        ? 'ON'
-                                        : 'BYPASS',
-                                active: snapshot.cabinetEnabled,
-                                height: tileHeight,
-                                disabled: !snapshot.connected,
-                                irName: cabinetDisplayName(
-                                    snapshot.cabinetIr, snapshot.cabinetFolder),
-                                presetName: snapshot.cabinetFolder != null &&
-                                        snapshot.cabinetIr != null
-                                    ? cabinetPresetName(snapshot.cabinetIr!)
-                                    : null,
-                                gainDb: snapshot.cabinetGainDb,
-                                lowCutHz: snapshot.cabinetLowCutHz,
-                                highCutHz: snapshot.cabinetHighCutHz,
-                                onControlChanged: onControlChanged,
-                                onTap: onCabinetOpen,
-                                onFootswitch: () =>
-                                    onCabinetToggle(snapshot.cabinetEnabled),
-                              ),
-                              for (final pedal in optionalPedals) ...[
-                                const _SignalArrow(),
-                                if (pedal.effect case final effect?)
-                                  effectTile(effect),
-                                if (pedal == OptionalPedal.looper)
-                                  _PedalTile(
-                                    label: 'LOOPER',
-                                    category: PedalCategory.looper,
-                                    status: snapshot.looperMode.toUpperCase(),
-                                    icon: Icons.loop,
-                                    active: snapshot.looperMode != 'stopped',
-                                    height: tileHeight,
-                                    disabled: !snapshot.connected,
-                                    onTap: onLooperOpen,
-                                    onFootswitch: onLooperOpen,
-                                  ),
-                              ],
-                              const _SignalArrow(),
-                              _AddPedalTile(
-                                height: tileHeight,
-                                disabled: !snapshot.connected,
-                                onTap: onAddPedal,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
-}
-
 class _CaptureGainBadge extends StatelessWidget {
   const _CaptureGainBadge({required this.gainDb});
 
@@ -2579,511 +3031,6 @@ class _CabDoubleFilterWarning extends StatelessWidget {
       );
 }
 
-class _AddPedalTile extends StatelessWidget {
-  const _AddPedalTile({
-    required this.height,
-    required this.disabled,
-    required this.onTap,
-  });
-
-  final double height;
-  final bool disabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = height < 108;
-    final dense = height < 90;
-    return SizedBox(
-      width: dense
-          ? 72
-          : compact
-              ? 82
-              : 100,
-      height: height,
-      child: Opacity(
-        opacity: disabled ? .5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(13),
-            onTap: disabled ? null : onTap,
-            child: Container(
-              margin: EdgeInsets.symmetric(vertical: dense ? 2 : 3),
-              decoration: BoxDecoration(
-                color: const Color(0x331a72ba),
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                  color: LostChrome.electric.withValues(alpha: .75),
-                  width: 1.4,
-                ),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.add_circle_outline,
-                      color: LostChrome.electric, size: dense ? 20 : 30),
-                  SizedBox(height: dense ? 2 : 5),
-                  Text(
-                    'ADD',
-                    style: TextStyle(
-                      color: LostChrome.pearl,
-                      fontSize: dense
-                          ? 9
-                          : compact
-                              ? 11
-                              : 13,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1,
-                    ),
-                  ),
-                  Text(
-                    'PEDAL',
-                    style: TextStyle(
-                      color: LostChrome.ice.withValues(alpha: .75),
-                      fontSize: dense
-                          ? 7
-                          : compact
-                              ? 8
-                              : 9,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: .8,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Lets desktop users grab the pedal signal path directly with a mouse,
-/// matching the touch-first interaction on the device display.
-class _PedalboardScrollBehavior extends MaterialScrollBehavior {
-  const _PedalboardScrollBehavior();
-
-  @override
-  Set<ui.PointerDeviceKind> get dragDevices => {
-        ui.PointerDeviceKind.touch,
-        ui.PointerDeviceKind.mouse,
-        ui.PointerDeviceKind.stylus,
-        ui.PointerDeviceKind.trackpad,
-      };
-}
-
-class _SignalArrow extends StatelessWidget {
-  const _SignalArrow();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox(
-        width: 18,
-        child: Icon(Icons.chevron_right, size: 18, color: Color(0xff9eeaff)),
-      );
-}
-
-/// A NAM-specific stompbox face. Unlike the utility/effect tiles, this is
-/// deliberately shaped like a familiar overdrive pedal so the board reads as
-/// guitar hardware before the player opens its detailed controls.
-class _ChromeDriveNamTile extends StatefulWidget {
-  const _ChromeDriveNamTile({
-    required this.status,
-    required this.active,
-    required this.height,
-    required this.disabled,
-    required this.modelName,
-    required this.driveDb,
-    required this.mix,
-    required this.levelDb,
-    required this.onControlChanged,
-    required this.onTap,
-    required this.onFootswitch,
-  });
-
-  final String status;
-  final bool active;
-  final double height;
-  final bool disabled;
-  final String? modelName;
-  final double driveDb;
-  final double mix;
-  final double levelDb;
-  final Future<void> Function(String, double) onControlChanged;
-  final VoidCallback onTap;
-  final VoidCallback onFootswitch;
-
-  @override
-  State<_ChromeDriveNamTile> createState() => _ChromeDriveNamTileState();
-}
-
-class _ChromeDriveNamTileState extends State<_ChromeDriveNamTile> {
-  late double _driveDb;
-  late double _mix;
-  late double _levelDb;
-
-  @override
-  void initState() {
-    super.initState();
-    _driveDb = widget.driveDb;
-    _mix = widget.mix;
-    _levelDb = widget.levelDb;
-  }
-
-  @override
-  void didUpdateWidget(covariant _ChromeDriveNamTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.driveDb != widget.driveDb) _driveDb = widget.driveDb;
-    if (oldWidget.mix != widget.mix) _mix = widget.mix;
-    if (oldWidget.levelDb != widget.levelDb) _levelDb = widget.levelDb;
-  }
-
-  void _adjust(String key, double delta, double minimum, double maximum) {
-    final current = switch (key) {
-      'pedal_drive_db' => _driveDb,
-      'pedal_mix' => _mix,
-      _ => _levelDb,
-    };
-    final value = (current + delta).clamp(minimum, maximum).toDouble();
-    setState(() {
-      switch (key) {
-        case 'pedal_drive_db':
-          _driveDb = value;
-        case 'pedal_mix':
-          _mix = value;
-        default:
-          _levelDb = value;
-      }
-    });
-  }
-
-  void _commit(String key) {
-    final value = switch (key) {
-      'pedal_drive_db' => _driveDb,
-      'pedal_mix' => _mix,
-      _ => _levelDb,
-    };
-    unawaited(widget.onControlChanged(key, value));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = widget.height < 108;
-    final dense = widget.height < 90;
-    final showModelScreen = widget.height >= 300;
-    final roomy = widget.height >= 260;
-    final tall = widget.height >= 390;
-    final name = widget.modelName?.replaceAll('.nam', '') ?? 'CHOOSE A MODEL';
-    final active = widget.active;
-    final disabled = widget.disabled;
-    final status = widget.status;
-    final onTap = widget.onTap;
-    final onFootswitch = widget.onFootswitch;
-    return SizedBox(
-      width: dense
-          ? 112
-          : compact
-              ? 146
-              : tall
-                  ? 236
-                  : roomy
-                      ? 204
-                      : 174,
-      height: widget.height,
-      child: Opacity(
-        opacity: disabled ? .5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(dense ? 12 : 18),
-            onTap: disabled ? null : onTap,
-            child: Container(
-              margin: EdgeInsets.symmetric(vertical: dense ? 2 : 3),
-              padding: EdgeInsets.fromLTRB(
-                  dense
-                      ? 6
-                      : roomy
-                          ? 13
-                          : 8,
-                  dense
-                      ? 4
-                      : roomy
-                          ? 11
-                          : 6,
-                  dense
-                      ? 6
-                      : roomy
-                          ? 13
-                          : 8,
-                  dense
-                      ? 4
-                      : roomy
-                          ? 11
-                          : 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 12 : 18),
-                border: Border.all(
-                    color: active ? LostChrome.pearl : const Color(0xff77b8ee),
-                    width: active ? 1.5 : 1.1),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: active
-                      ? const [
-                          Color(0xff4bd5ff),
-                          Color(0xff197bd0),
-                          Color(0xff0a2865)
-                        ]
-                      : const [
-                          Color(0xff194c82),
-                          Color(0xff12366c),
-                          Color(0xff09204b)
-                        ],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: active
-                        ? LostChrome.electric.withValues(alpha: .62)
-                        : Colors.black54,
-                    blurRadius: active ? 15 : 5,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              foregroundDecoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 12 : 18),
-                gradient: const LinearGradient(
-                  begin: Alignment(-1, -1),
-                  end: Alignment(.55, .1),
-                  colors: [
-                    Color(0x55efffff),
-                    Color(0x141de3ff),
-                    Colors.transparent
-                  ],
-                  stops: [0, .28, .58],
-                ),
-              ),
-              child: Column(
-                children: [
-                  Row(children: [
-                    Container(
-                      padding: EdgeInsets.symmetric(
-                          horizontal: dense
-                              ? 3
-                              : roomy
-                                  ? 8
-                                  : 5,
-                          vertical: dense
-                              ? 1
-                              : roomy
-                                  ? 4
-                                  : 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xff063a7c).withValues(alpha: .76),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                            color: LostChrome.ice.withValues(alpha: .78)),
-                      ),
-                      child: DefaultTextStyle(
-                        style: TextStyle(
-                            fontSize: dense
-                                ? 5.5
-                                : roomy
-                                    ? 9
-                                    : 6.5,
-                            color: LostChrome.pearl,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: .35),
-                        child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('NAM'),
-                              Text(' / DRIVE'),
-                            ]),
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      width: dense
-                          ? 6
-                          : roomy
-                              ? 13
-                              : 8,
-                      height: dense
-                          ? 6
-                          : roomy
-                              ? 13
-                              : 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color:
-                            active ? LostChrome.lime : const Color(0xff071a3a),
-                        boxShadow: active
-                            ? const [
-                                BoxShadow(color: LostChrome.lime, blurRadius: 8)
-                              ]
-                            : null,
-                      ),
-                    ),
-                  ]),
-                  SizedBox(
-                      height: dense
-                          ? 2
-                          : roomy
-                              ? 9
-                              : 4),
-                  Text('DRIVE NAM',
-                      style: TextStyle(
-                          color: LostChrome.pearl,
-                          fontSize: dense
-                              ? 9
-                              : compact
-                                  ? 11
-                                  : roomy
-                                      ? 23
-                                      : 13,
-                          fontWeight: FontWeight.w900,
-                          fontStyle: FontStyle.italic,
-                          letterSpacing: dense ? 0 : .3)),
-                  if (roomy) const Spacer(),
-                  if (!dense) ...[
-                    SizedBox(
-                        height: compact
-                            ? 2
-                            : roomy
-                                ? 10
-                                : 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        _ChromeKnob(
-                          label: 'DRIVE',
-                          position: (_driveDb + 24) / 48,
-                          size: roomy ? (tall ? 58 : 44) : 27,
-                          onDelta: (delta) =>
-                              _adjust('pedal_drive_db', delta * .18, -24, 24),
-                          onCommit: () => _commit('pedal_drive_db'),
-                        ),
-                        SizedBox(width: roomy ? 12 : 5),
-                        _ChromeKnob(
-                          label: 'MIX',
-                          position: _mix,
-                          size: roomy ? (tall ? 58 : 44) : 27,
-                          onDelta: (delta) =>
-                              _adjust('pedal_mix', delta * .01, 0, 1),
-                          onCommit: () => _commit('pedal_mix'),
-                        ),
-                        SizedBox(width: roomy ? 12 : 5),
-                        _ChromeKnob(
-                          label: 'LEVEL',
-                          position: (_levelDb + 24) / 48,
-                          size: roomy ? (tall ? 58 : 44) : 27,
-                          onDelta: (delta) =>
-                              _adjust('pedal_level_db', delta * .22, -24, 24),
-                          onCommit: () => _commit('pedal_level_db'),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (showModelScreen)
-                    Padding(
-                      padding: EdgeInsets.only(
-                          top: compact
-                              ? 2
-                              : roomy
-                                  ? 12
-                                  : 4),
-                      child: Container(
-                        width: double.infinity,
-                        padding: EdgeInsets.symmetric(
-                            horizontal: roomy ? 9 : 5, vertical: roomy ? 6 : 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xaa021634),
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                              color: LostChrome.ice.withValues(alpha: .62)),
-                          boxShadow: const [
-                            BoxShadow(color: Color(0x6615bfff), blurRadius: 5)
-                          ],
-                        ),
-                        child: Text(name,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: LostChrome.ice.withValues(alpha: .95),
-                                fontSize: compact
-                                    ? 6.5
-                                    : roomy
-                                        ? 12
-                                        : 8,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: .25)),
-                      ),
-                    ),
-                  const Spacer(),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(dense ? 6 : 10),
-                    onTap: disabled ? null : onFootswitch,
-                    child: Container(
-                      width: double.infinity,
-                      height: dense
-                          ? 16
-                          : compact
-                              ? 22
-                              : roomy
-                                  ? (tall ? 56 : 42)
-                                  : 29,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(dense ? 6 : 10),
-                        border: Border.all(color: const Color(0xffe5fbff)),
-                        gradient: const LinearGradient(colors: [
-                          Color(0xffe8fbff),
-                          Color(0xff69c6ed),
-                          Color(0xffd7f7ff),
-                        ]),
-                        boxShadow: const [
-                          BoxShadow(
-                              color: Color(0x77001842), offset: Offset(0, 2))
-                        ],
-                      ),
-                      child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.power_settings_new,
-                                size: dense
-                                    ? 9
-                                    : roomy
-                                        ? 22
-                                        : 12,
-                                color: const Color(0xff16447f)),
-                            if (!dense) ...[
-                              const SizedBox(width: 4),
-                              Text(status,
-                                  style: TextStyle(
-                                      color: const Color(0xff16447f),
-                                      fontSize: compact
-                                          ? 7
-                                          : roomy
-                                              ? 13
-                                              : 8,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: .55)),
-                            ],
-                          ]),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ChromeKnob extends StatelessWidget {
   const _ChromeKnob({
     required this.label,
@@ -3091,7 +3038,6 @@ class _ChromeKnob extends StatelessWidget {
     required this.size,
     required this.onDelta,
     required this.onCommit,
-    this.onTap,
     this.tooltip,
   });
 
@@ -3100,7 +3046,6 @@ class _ChromeKnob extends StatelessWidget {
   final double size;
   final ValueChanged<double> onDelta;
   final VoidCallback onCommit;
-  final VoidCallback? onTap;
   final String? tooltip;
 
   @override
@@ -3111,12 +3056,11 @@ class _ChromeKnob extends StatelessWidget {
             message: tooltip ?? label,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: onTap,
               onVerticalDragUpdate: (details) => onDelta(-details.delta.dy),
               onVerticalDragEnd: (_) => onCommit(),
               child: SizedBox(
-                width: onTap == null ? size : math.max(size, 48),
-                height: onTap == null ? size : math.max(size, 48),
+                width: size,
+                height: size,
                 child: Center(
                   child: Container(
                     width: size,
@@ -3155,1229 +3099,20 @@ class _ChromeKnob extends StatelessWidget {
               ),
             ),
           ),
-          SizedBox(height: size > 40 ? 3 : 1),
+          const SizedBox(height: 2),
           SizedBox(
-            width: onTap == null ? size : math.max(size, 48),
+            width: math.max(size, 40),
+            height: 12,
             child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(label,
-                    style: TextStyle(
+                    style: const TextStyle(
                         color: LostChrome.pearl,
-                        fontSize: size > 40 ? 9 : 5.5,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w900))),
           ),
         ],
       );
-}
-
-/// The amp model is represented as a low, wide head rather than another
-/// stompbox. Its controls map directly to the NAM tone stack.
-class _SkylineAmpHeadTile extends StatefulWidget {
-  const _SkylineAmpHeadTile({
-    required this.status,
-    required this.active,
-    required this.height,
-    required this.disabled,
-    required this.modelName,
-    required this.bassDb,
-    required this.midDb,
-    required this.trebleDb,
-    required this.volumeDb,
-    required this.onControlChanged,
-    required this.onTap,
-    required this.onFootswitch,
-  });
-
-  final String status;
-  final bool active;
-  final double height;
-  final bool disabled;
-  final String? modelName;
-  final double bassDb;
-  final double midDb;
-  final double trebleDb;
-  final double volumeDb;
-  final Future<void> Function(String, double) onControlChanged;
-  final VoidCallback onTap;
-  final VoidCallback onFootswitch;
-
-  @override
-  State<_SkylineAmpHeadTile> createState() => _SkylineAmpHeadTileState();
-}
-
-class _SkylineAmpHeadTileState extends State<_SkylineAmpHeadTile> {
-  late double _bass;
-  late double _mid;
-  late double _treble;
-  late double _volume;
-
-  @override
-  void initState() {
-    super.initState();
-    _bass = widget.bassDb;
-    _mid = widget.midDb;
-    _treble = widget.trebleDb;
-    _volume = widget.volumeDb;
-  }
-
-  @override
-  void didUpdateWidget(covariant _SkylineAmpHeadTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.bassDb != widget.bassDb) _bass = widget.bassDb;
-    if (oldWidget.midDb != widget.midDb) _mid = widget.midDb;
-    if (oldWidget.trebleDb != widget.trebleDb) _treble = widget.trebleDb;
-    if (oldWidget.volumeDb != widget.volumeDb) _volume = widget.volumeDb;
-  }
-
-  void _adjust(String key, double delta, double minimum, double maximum) {
-    final current = switch (key) {
-      'amp_bass_db' => _bass,
-      'amp_mid_db' => _mid,
-      'amp_treble_db' => _treble,
-      _ => _volume,
-    };
-    final value = (current + delta).clamp(minimum, maximum).toDouble();
-    setState(() {
-      switch (key) {
-        case 'amp_bass_db':
-          _bass = value;
-        case 'amp_mid_db':
-          _mid = value;
-        case 'amp_treble_db':
-          _treble = value;
-        default:
-          _volume = value;
-      }
-    });
-  }
-
-  void _commit(String key) {
-    final value = switch (key) {
-      'amp_bass_db' => _bass,
-      'amp_mid_db' => _mid,
-      'amp_treble_db' => _treble,
-      _ => _volume,
-    };
-    unawaited(widget.onControlChanged(key, value));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = widget.height < 108;
-    final dense = widget.height < 90;
-    final showGrille = widget.height >= 300;
-    final showAmpModelScreen = widget.height >= 300;
-    final roomy = widget.height >= 260;
-    final tall = widget.height >= 390;
-    final name = widget.modelName?.replaceAll('.nam', '') ?? 'CHOOSE AN AMP';
-    final knobSize = roomy
-        ? (tall ? 54.0 : 42.0)
-        : compact
-            ? 20.0
-            : 27.0;
-    return SizedBox(
-      width: dense
-          ? 118
-          : compact
-              ? 160
-              : roomy
-                  ? (tall ? 270 : 232)
-                  : 198,
-      height: widget.height,
-      child: Opacity(
-        opacity: widget.disabled ? .5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.disabled ? null : widget.onTap,
-            borderRadius: BorderRadius.circular(dense ? 12 : 16),
-            child: Container(
-              margin: EdgeInsets.symmetric(vertical: dense ? 2 : 3),
-              padding: EdgeInsets.fromLTRB(
-                  dense
-                      ? 6
-                      : roomy
-                          ? 14
-                          : 8,
-                  dense
-                      ? 4
-                      : roomy
-                          ? 12
-                          : 6,
-                  dense
-                      ? 6
-                      : roomy
-                          ? 14
-                          : 8,
-                  dense
-                      ? 4
-                      : roomy
-                          ? 11
-                          : 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 12 : 16),
-                border: Border.all(
-                    color: widget.active
-                        ? LostChrome.pearl
-                        : const Color(0xff77b8ee),
-                    width: widget.active ? 1.5 : 1.1),
-                gradient: widget.active
-                    ? const LinearGradient(colors: [
-                        Color(0xff55dcff),
-                        Color(0xff1a73c6),
-                        Color(0xff09275c),
-                      ])
-                    : const LinearGradient(colors: [
-                        Color(0xff194b82),
-                        Color(0xff12366c),
-                        Color(0xff09204b),
-                      ]),
-                boxShadow: [
-                  BoxShadow(
-                      color: widget.active
-                          ? LostChrome.electric.withValues(alpha: .62)
-                          : Colors.black54,
-                      blurRadius: widget.active ? 15 : 5,
-                      offset: const Offset(0, 3)),
-                ],
-              ),
-              foregroundDecoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 12 : 16),
-                gradient: const LinearGradient(
-                    begin: Alignment(-1, -1),
-                    end: Alignment(.55, .1),
-                    colors: [
-                      Color(0x55efffff),
-                      Color(0x141de3ff),
-                      Colors.transparent
-                    ],
-                    stops: [
-                      0,
-                      .28,
-                      .58
-                    ]),
-              ),
-              child: Column(children: [
-                if (!dense)
-                  SizedBox(
-                    height: 0,
-                    child: Transform.translate(
-                      offset: Offset(0, roomy ? -19 : -11),
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: Container(
-                          width: roomy ? 92 : 67,
-                          height: roomy ? 18 : 12,
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                                color: LostChrome.ice.withValues(alpha: .9),
-                                width: roomy ? 3 : 2),
-                            borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(18)),
-                            boxShadow: const [
-                              BoxShadow(color: Color(0x6626caff), blurRadius: 7)
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                Row(children: [
-                  Container(
-                    padding: EdgeInsets.symmetric(
-                        horizontal: dense
-                            ? 3
-                            : roomy
-                                ? 8
-                                : 5,
-                        vertical: dense
-                            ? 1
-                            : roomy
-                                ? 4
-                                : 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xff063a7c).withValues(alpha: .76),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                          color: LostChrome.ice.withValues(alpha: .78)),
-                    ),
-                    child: DefaultTextStyle(
-                      style: TextStyle(
-                          fontSize: dense
-                              ? 5.5
-                              : roomy
-                                  ? 9
-                                  : 6.5,
-                          color: LostChrome.pearl,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: .35),
-                      child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [Text('NAM'), Text(' / AMP')]),
-                    ),
-                  ),
-                  const Spacer(),
-                  InkWell(
-                    onTap: widget.disabled ? null : widget.onFootswitch,
-                    borderRadius: BorderRadius.circular(22),
-                    child: Container(
-                      width: dense
-                          ? 16
-                          : roomy
-                              ? 38
-                              : 25,
-                      height: dense
-                          ? 16
-                          : roomy
-                              ? 38
-                              : 25,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                            color: LostChrome.ice, width: roomy ? 2 : 1),
-                        gradient: const LinearGradient(colors: [
-                          Color(0xffe7fbff),
-                          Color(0xff56bdea),
-                          Color(0xffd9f8ff)
-                        ]),
-                        boxShadow: widget.active
-                            ? const [
-                                BoxShadow(color: LostChrome.lime, blurRadius: 9)
-                              ]
-                            : null,
-                      ),
-                      child: Icon(Icons.power_settings_new,
-                          size: dense
-                              ? 9
-                              : roomy
-                                  ? 21
-                                  : 14,
-                          color: const Color(0xff16447f)),
-                    ),
-                  ),
-                ]),
-                SizedBox(
-                    height: dense
-                        ? 2
-                        : roomy
-                            ? 8
-                            : 4),
-                Text('NAM HEAD',
-                    style: TextStyle(
-                        color: LostChrome.pearl,
-                        fontSize: dense
-                            ? 8
-                            : roomy
-                                ? 22
-                                : 12,
-                        fontWeight: FontWeight.w900,
-                        fontStyle: FontStyle.italic,
-                        letterSpacing: dense ? 0 : .4)),
-                if (showGrille) ...[
-                  SizedBox(
-                      height: dense
-                          ? 2
-                          : roomy
-                              ? 10
-                              : 4),
-                  Container(
-                    width: double.infinity,
-                    height: roomy ? 31 : 10,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                          color: LostChrome.ice.withValues(alpha: .7)),
-                      gradient: const LinearGradient(colors: [
-                        Color(0xff03132e),
-                        Color(0xff2d75ad),
-                        Color(0xff03132e)
-                      ]),
-                    ),
-                    child: Row(
-                      children: List.generate(
-                          roomy ? 100 : 60,
-                          (index) => Expanded(
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(
-                                      horizontal: .12),
-                                  color: index.isEven
-                                      ? const Color(0xff010817)
-                                      : const Color(0xff7edfff)
-                                          .withValues(alpha: .38),
-                                ),
-                              )),
-                    ),
-                  ),
-                ],
-                if (roomy) const Spacer(),
-                if (!dense) ...[
-                  SizedBox(height: roomy ? 10 : 2),
-                  Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _ChromeKnob(
-                            label: 'BASS',
-                            position: (_bass + 12) / 24,
-                            size: knobSize,
-                            onDelta: (d) =>
-                                _adjust('amp_bass_db', d * .18, -12, 12),
-                            onCommit: () => _commit('amp_bass_db')),
-                        _ChromeKnob(
-                            label: 'MID',
-                            position: (_mid + 12) / 24,
-                            size: knobSize,
-                            onDelta: (d) =>
-                                _adjust('amp_mid_db', d * .18, -12, 12),
-                            onCommit: () => _commit('amp_mid_db')),
-                        _ChromeKnob(
-                            label: 'TREBLE',
-                            position: (_treble + 12) / 24,
-                            size: knobSize,
-                            onDelta: (d) =>
-                                _adjust('amp_treble_db', d * .18, -12, 12),
-                            onCommit: () => _commit('amp_treble_db')),
-                      ]),
-                  SizedBox(
-                      height: roomy
-                          ? 10
-                          : showAmpModelScreen
-                              ? 4
-                              : 0),
-                  Row(children: [
-                    _ChromeKnob(
-                        label: 'VOL',
-                        position: (_volume + 24) / 48,
-                        size: roomy
-                            ? knobSize * 1.22
-                            : showAmpModelScreen
-                                ? 31
-                                : 25,
-                        onDelta: (d) =>
-                            _adjust('amp_volume_db', d * .22, -24, 24),
-                        onCommit: () => _commit('amp_volume_db')),
-                    if (showAmpModelScreen) ...[
-                      const SizedBox(width: 7),
-                      Expanded(
-                          child: Container(
-                        padding: EdgeInsets.symmetric(
-                            horizontal: roomy ? 8 : 5, vertical: roomy ? 6 : 3),
-                        decoration: BoxDecoration(
-                            color: const Color(0xaa021634),
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(
-                                color: LostChrome.ice.withValues(alpha: .62))),
-                        child: Text(name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                                color: LostChrome.ice,
-                                fontSize: roomy ? 11 : 7,
-                                fontWeight: FontWeight.w900)),
-                      )),
-                    ],
-                  ]),
-                ],
-              ]),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The cabinet is a permanent part of the rig, so it gets its own 4x12-style
-/// enclosure rather than reading as another generic effect stompbox.
-class _RoadcaseCabinetTile extends StatefulWidget {
-  const _RoadcaseCabinetTile({
-    required this.status,
-    required this.active,
-    required this.height,
-    required this.disabled,
-    required this.irName,
-    this.presetName,
-    required this.gainDb,
-    required this.lowCutHz,
-    required this.highCutHz,
-    required this.onControlChanged,
-    required this.onTap,
-    required this.onFootswitch,
-  });
-
-  final String status;
-  final bool active;
-  final double height;
-  final bool disabled;
-  final String? irName;
-
-  /// The active preset of a folder cab, shown under its name.
-  final String? presetName;
-  final double gainDb;
-  final double lowCutHz;
-  final double highCutHz;
-  final Future<void> Function(String, double) onControlChanged;
-  final VoidCallback onTap;
-  final VoidCallback onFootswitch;
-
-  @override
-  State<_RoadcaseCabinetTile> createState() => _RoadcaseCabinetTileState();
-}
-
-class _RoadcaseCabinetTileState extends State<_RoadcaseCabinetTile> {
-  late double _gain;
-  late double _lowCut;
-  late double _highCut;
-  double _lastLowCut = 80;
-  double _lastHighCut = 8000;
-
-  @override
-  void initState() {
-    super.initState();
-    _gain = widget.gainDb;
-    _lowCut = widget.lowCutHz;
-    _highCut = widget.highCutHz;
-    if (_lowCut > 0) _lastLowCut = _lowCut;
-    if (_highCut > 0) _lastHighCut = _highCut;
-  }
-
-  @override
-  void didUpdateWidget(covariant _RoadcaseCabinetTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.gainDb != widget.gainDb) _gain = widget.gainDb;
-    if (oldWidget.lowCutHz != widget.lowCutHz) {
-      _lowCut = widget.lowCutHz;
-      if (_lowCut > 0) _lastLowCut = _lowCut;
-    }
-    if (oldWidget.highCutHz != widget.highCutHz) {
-      _highCut = widget.highCutHz;
-      if (_highCut > 0) _lastHighCut = _highCut;
-    }
-  }
-
-  void _adjust(String control, double delta, double minimum, double maximum) {
-    final current = switch (control) {
-      'cabinet_gain_db' => _gain,
-      'cabinet_low_cut_hz' => _lowCut,
-      _ => _highCut,
-    };
-    final value = (current + delta).clamp(minimum, maximum).toDouble();
-    setState(() {
-      switch (control) {
-        case 'cabinet_gain_db':
-          _gain = value;
-        case 'cabinet_low_cut_hz':
-          _lowCut = value;
-          _lastLowCut = value;
-        default:
-          _highCut = value;
-          _lastHighCut = value;
-      }
-    });
-  }
-
-  void _toggleCut(String control) {
-    setState(() {
-      if (control == 'cabinet_low_cut_hz') {
-        _lowCut = _lowCut == 0 ? _lastLowCut : 0;
-      } else {
-        _highCut = _highCut == 0 ? _lastHighCut : 0;
-      }
-    });
-    _commit(control);
-  }
-
-  void _commit(String control) {
-    final value = switch (control) {
-      'cabinet_gain_db' => _gain,
-      'cabinet_low_cut_hz' => _lowCut,
-      _ => _highCut,
-    };
-    unawaited(widget.onControlChanged(control, value));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final dense = widget.height < 90;
-    final compact = widget.height < 108;
-    final roomy = widget.height >= 260;
-    final tall = widget.height >= 390;
-    final showGrille = widget.height >= 185;
-    final showControls = widget.height >= 320;
-    final knobSize = tall ? 52.0 : 40.0;
-    final irName = widget.irName?.replaceAll('.wav', '') ?? 'LOAD AN IR';
-    final active = widget.active;
-    return SizedBox(
-      width: dense
-          ? 118
-          : compact
-              ? 155
-              : roomy
-                  ? (tall ? 252 : 218)
-                  : 190,
-      height: widget.height,
-      child: Opacity(
-        opacity: widget.disabled ? .5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.disabled ? null : widget.onTap,
-            borderRadius: BorderRadius.circular(dense ? 11 : 14),
-            child: Container(
-              margin: EdgeInsets.symmetric(vertical: dense ? 2 : 3),
-              padding: EdgeInsets.fromLTRB(
-                dense
-                    ? 6
-                    : roomy
-                        ? 13
-                        : 8,
-                dense
-                    ? 4
-                    : roomy
-                        ? 11
-                        : 6,
-                dense
-                    ? 6
-                    : roomy
-                        ? 13
-                        : 8,
-                dense
-                    ? 4
-                    : roomy
-                        ? 11
-                        : 6,
-              ),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 11 : 14),
-                border: Border.all(
-                  color: active ? LostChrome.pearl : const Color(0xff76b7ec),
-                  width: active ? 1.6 : 1.1,
-                ),
-                gradient: active
-                    ? const LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Color(0xff38bce6),
-                          Color(0xff1764b6),
-                          Color(0xff071d52),
-                        ],
-                      )
-                    : const LinearGradient(
-                        colors: [
-                          Color(0xff164777),
-                          Color(0xff103265),
-                          Color(0xff071a42),
-                        ],
-                      ),
-                boxShadow: [
-                  BoxShadow(
-                    color: active
-                        ? LostChrome.electric.withValues(alpha: .58)
-                        : Colors.black54,
-                    blurRadius: active ? 15 : 5,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              foregroundDecoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(dense ? 11 : 14),
-                gradient: const LinearGradient(
-                  begin: Alignment(-1, -1),
-                  end: Alignment(.4, .15),
-                  colors: [
-                    Color(0x66efffff),
-                    Color(0x1812bcff),
-                    Colors.transparent,
-                  ],
-                  stops: [0, .3, .62],
-                ),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: dense
-                              ? 3
-                              : roomy
-                                  ? 8
-                                  : 5,
-                          vertical: dense
-                              ? 1
-                              : roomy
-                                  ? 4
-                                  : 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xff063a7c).withValues(alpha: .8),
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                            color: LostChrome.ice.withValues(alpha: .8),
-                          ),
-                        ),
-                        child: Text(
-                          'CAB / IR',
-                          style: TextStyle(
-                            color: LostChrome.pearl,
-                            fontSize: dense
-                                ? 5.5
-                                : roomy
-                                    ? 9
-                                    : 6.5,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: .35,
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      InkWell(
-                        onTap: widget.disabled ? null : widget.onFootswitch,
-                        borderRadius: BorderRadius.circular(22),
-                        child: Container(
-                          width: dense
-                              ? 16
-                              : roomy
-                                  ? 38
-                                  : 25,
-                          height: dense
-                              ? 16
-                              : roomy
-                                  ? 38
-                                  : 25,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: LostChrome.ice,
-                              width: roomy ? 2 : 1,
-                            ),
-                            gradient: const LinearGradient(
-                              colors: [
-                                Color(0xffe7fbff),
-                                Color(0xff56bdea),
-                                Color(0xffd9f8ff),
-                              ],
-                            ),
-                            boxShadow: active
-                                ? const [
-                                    BoxShadow(
-                                      color: LostChrome.lime,
-                                      blurRadius: 9,
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Icon(
-                            Icons.power_settings_new,
-                            size: dense
-                                ? 9
-                                : roomy
-                                    ? 21
-                                    : 14,
-                            color: const Color(0xff16447f),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(
-                    height: dense
-                        ? 2
-                        : roomy
-                            ? 8
-                            : 4,
-                  ),
-                  Text(
-                    'IR CAB',
-                    style: TextStyle(
-                      color: LostChrome.pearl,
-                      fontSize: dense
-                          ? 8
-                          : roomy
-                              ? 19
-                              : 12,
-                      fontWeight: FontWeight.w900,
-                      fontStyle: FontStyle.italic,
-                      letterSpacing: dense ? 0 : .3,
-                    ),
-                  ),
-                  if (showGrille) ...[
-                    SizedBox(height: roomy ? 10 : 4),
-                    Container(
-                      width: double.infinity,
-                      height: tall
-                          ? 115
-                          : roomy
-                              ? 82
-                              : 40,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
-                          color: LostChrome.ice.withValues(alpha: .8),
-                        ),
-                        color: const Color(0xff061a3d),
-                      ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Positioned.fill(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: CustomPaint(
-                                painter: const _CrossHatchGrillePainter(),
-                              ),
-                            ),
-                          ),
-                          Container(
-                            width: tall
-                                ? 76
-                                : roomy
-                                    ? 57
-                                    : 28,
-                            height: tall
-                                ? 76
-                                : roomy
-                                    ? 57
-                                    : 28,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: LostChrome.ice.withValues(alpha: .78),
-                                width: tall ? 3 : 2,
-                              ),
-                              gradient: const RadialGradient(
-                                colors: [
-                                  Color(0xffd5fbff),
-                                  Color(0xff277fc4),
-                                  Color(0xff092653),
-                                  Color(0xff020a21),
-                                ],
-                                stops: [0, .12, .42, 1],
-                              ),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x883bdcff),
-                                  blurRadius: 8,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (showControls) ...[
-                    const Spacer(),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _ChromeKnob(
-                          label: 'LEVEL',
-                          position: (_gain + 24) / 36,
-                          size: knobSize,
-                          onDelta: (d) =>
-                              _adjust('cabinet_gain_db', d * .22, -24, 12),
-                          onCommit: () => _commit('cabinet_gain_db'),
-                        ),
-                        _ChromeKnob(
-                          label: _lowCut == 0 ? 'LOW CUT OFF' : 'LOW CUT ON',
-                          position: ((_lowCut - 20) / 480).clamp(0, 1),
-                          onTap: () => _toggleCut('cabinet_low_cut_hz'),
-                          tooltip:
-                              'Low cut: tap to turn on or off; drag to adjust frequency',
-                          size: knobSize,
-                          onDelta: (d) =>
-                              _adjust('cabinet_low_cut_hz', d * 3.2, 20, 500),
-                          onCommit: () => _commit('cabinet_low_cut_hz'),
-                        ),
-                        _ChromeKnob(
-                          label: _highCut == 0 ? 'HIGH CUT OFF' : 'HIGH CUT ON',
-                          position: ((_highCut - 1000) / 19000).clamp(0, 1),
-                          onTap: () => _toggleCut('cabinet_high_cut_hz'),
-                          tooltip:
-                              'High cut: tap to turn on or off; drag to adjust frequency',
-                          size: knobSize,
-                          onDelta: (d) => _adjust(
-                            'cabinet_high_cut_hz',
-                            d * 120,
-                            1000,
-                            20000,
-                          ),
-                          onCommit: () => _commit('cabinet_high_cut_hz'),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: roomy ? 10 : 3),
-                    Container(
-                      width: double.infinity,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: roomy ? 8 : 5,
-                        vertical: roomy ? 5 : 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xaa021634),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                          color: LostChrome.ice.withValues(alpha: .62),
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            irName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: LostChrome.ice,
-                              fontSize: roomy ? 10 : 7,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          if (roomy && widget.presetName != null)
-                            Text(
-                              widget.presetName!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Color(0xffa2d5f5),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ] else if (!dense) ...[
-                    const Spacer(),
-                    Text(
-                      widget.status,
-                      style: TextStyle(
-                        color:
-                            active ? LostChrome.lime : const Color(0xffa6d7f2),
-                        fontSize: compact ? 8 : 10,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: .7,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CrossHatchGrillePainter extends CustomPainter {
-  const _CrossHatchGrillePainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final first = Paint()
-      ..color = const Color(0xff47d7ee).withValues(alpha: .58)
-      ..strokeWidth = 1.2;
-    final second = Paint()
-      ..color = const Color(0xffc1fbff).withValues(alpha: .42)
-      ..strokeWidth = 1.0;
-    const gap = 7.0;
-    for (var offset = -size.height; offset < size.width; offset += gap) {
-      canvas.drawLine(
-          Offset(offset, 0), Offset(offset + size.height, size.height), first);
-      canvas.drawLine(
-          Offset(offset, size.height), Offset(offset + size.height, 0), second);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _CrossHatchGrillePainter oldDelegate) => false;
-}
-
-class _PedalTile extends StatelessWidget {
-  const _PedalTile({
-    required this.label,
-    required this.category,
-    required this.status,
-    required this.icon,
-    required this.active,
-    required this.height,
-    required this.disabled,
-    required this.onTap,
-    required this.onFootswitch,
-  });
-
-  final String label;
-  final PedalCategory category;
-  final String status;
-  final IconData icon;
-  final bool active;
-  final double height;
-  final bool disabled;
-  final VoidCallback onTap;
-  final VoidCallback onFootswitch;
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = height < 108;
-    final dense = height < 90;
-    final roomy = height >= 260;
-    final tall = height >= 390;
-    final face = active ? category.color : const Color(0xff123968);
-    return SizedBox(
-      width: dense
-          ? 88
-          : compact
-              ? 105
-              : tall
-                  ? 170
-                  : roomy
-                      ? 150
-                      : 124,
-      height: height,
-      child: Opacity(
-        opacity: disabled ? 0.5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(13),
-            onTap: disabled ? null : onTap,
-            child: Container(
-              margin: EdgeInsets.symmetric(vertical: dense ? 2 : 3),
-              padding: EdgeInsets.fromLTRB(
-                dense
-                    ? 5
-                    : compact
-                        ? 7
-                        : roomy
-                            ? 14
-                            : 9,
-                dense
-                    ? 4
-                    : roomy
-                        ? 12
-                        : 7,
-                dense
-                    ? 5
-                    : compact
-                        ? 7
-                        : roomy
-                            ? 14
-                            : 9,
-                dense
-                    ? 4
-                    : roomy
-                        ? 12
-                        : 7,
-              ),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    face.withValues(alpha: .98),
-                    face.withValues(alpha: .62),
-                    const Color(0xff09275b),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                    color: active ? LostChrome.pearl : const Color(0xff6ca6dd)),
-                boxShadow: [
-                  BoxShadow(
-                    color: active
-                        ? LostChrome.electric.withValues(alpha: 0.55)
-                        : Colors.black54,
-                    blurRadius: active ? 13 : 5,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: EdgeInsets.symmetric(
-                            horizontal: dense
-                                ? 3
-                                : roomy
-                                    ? 8
-                                    : 5,
-                            vertical: dense
-                                ? 1
-                                : roomy
-                                    ? 4
-                                    : 2),
-                        decoration: BoxDecoration(
-                          color: category.color.withValues(alpha: .32),
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                              color: category.color.withValues(alpha: .8)),
-                        ),
-                        child: Text(
-                          category.label,
-                          style: TextStyle(
-                            color: LostChrome.pearl,
-                            fontSize: dense
-                                ? 6
-                                : roomy
-                                    ? 10
-                                    : 7,
-                            letterSpacing: dense ? .3 : .6,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      Container(
-                        width: dense
-                            ? 5
-                            : roomy
-                                ? 13
-                                : 7,
-                        height: dense
-                            ? 5
-                            : roomy
-                                ? 13
-                                : 7,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: active
-                              ? LostChrome.lime
-                              : const Color(0xff071a3a),
-                          boxShadow: active
-                              ? const [
-                                  BoxShadow(
-                                      color: LostChrome.lime, blurRadius: 7)
-                                ]
-                              : null,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (roomy) const Spacer(),
-                  SizedBox(
-                      height: dense
-                          ? 1
-                          : compact
-                              ? 3
-                              : roomy
-                                  ? 13
-                                  : 6),
-                  Icon(icon,
-                      size: dense
-                          ? 17
-                          : compact
-                              ? 23
-                              : tall
-                                  ? 72
-                                  : roomy
-                                      ? 52
-                                      : 31,
-                      color: LostChrome.pearl),
-                  SizedBox(
-                      height: dense
-                          ? 0
-                          : compact
-                              ? 2
-                              : roomy
-                                  ? 10
-                                  : 4),
-                  Text(label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: dense
-                              ? 9
-                              : compact
-                                  ? 11
-                                  : tall
-                                      ? 27
-                                      : roomy
-                                          ? 20
-                                          : 14,
-                          letterSpacing: compact ? 0 : .2)),
-                  if (!dense)
-                    Text(status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: active
-                              ? LostChrome.lime
-                              : LostChrome.ice.withValues(alpha: .75),
-                          fontSize: compact
-                              ? 8
-                              : roomy
-                                  ? 13
-                                  : 9,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: .8,
-                        )),
-                  const Spacer(),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(7),
-                    onTap: disabled ? null : onFootswitch,
-                    child: Container(
-                      height: dense
-                          ? 15
-                          : compact
-                              ? 22
-                              : tall
-                                  ? 56
-                                  : roomy
-                                      ? 43
-                                      : 28,
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [
-                            LostChrome.pearl,
-                            Color(0xff82bce4),
-                            Color(0xffe9fbff),
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(color: const Color(0xffdfffff)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.power_settings_new,
-                              size: dense
-                                  ? 9
-                                  : roomy
-                                      ? 22
-                                      : 13,
-                              color: const Color(0xff16447f)),
-                          if (!compact) ...[
-                            const SizedBox(width: 4),
-                            Text(
-                              active ? 'ON' : 'OFF',
-                              style: TextStyle(
-                                color: const Color(0xff16447f),
-                                fontSize: roomy ? 13 : 9,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class PresetLibrarySheet extends StatefulWidget {
@@ -4385,12 +3120,16 @@ class PresetLibrarySheet extends StatefulWidget {
     required this.client,
     required this.currentPresetId,
     required this.suggestedName,
+    this.dirty = false,
     super.key,
   });
 
   final ControlClient client;
   final String? currentPresetId;
   final String suggestedName;
+
+  /// The rig has changes that are not saved in [currentPresetId].
+  final bool dirty;
 
   @override
   State<PresetLibrarySheet> createState() => _PresetLibrarySheetState();
@@ -4410,68 +3149,82 @@ class _PresetLibrarySheetState extends State<PresetLibrarySheet> {
   void _refresh() => setState(() => _presets = widget.client.listPresets());
 
   Future<String?> _askName(String title, String initial) async {
-    final controller = TextEditingController(text: initial);
     final name = await showDialog<String>(
       context: context,
+      builder: (context) => _NameDialog(title: title, initial: initial),
+    );
+    return name?.trim();
+  }
+
+  Future<void> _saveCurrent() async {
+    final name = await _askName('Save as a new preset', widget.suggestedName);
+    if (name == null || name.isEmpty) return;
+    await _run(null, () => widget.client.savePreset(name));
+  }
+
+  /// Saves over the loaded preset: one click, no name, no duplicate.
+  Future<void> _saveOver() =>
+      _run(widget.currentPresetId, () => widget.client.updatePreset());
+
+  /// Before the rig is replaced: keep, discard, or cancel unsaved changes.
+  /// Returns false to cancel.
+  Future<bool> _resolveUnsaved() async {
+    if (!widget.dirty) return true;
+    final choice = await showDialog<String>(
+      context: context,
       builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 64,
-          decoration: const InputDecoration(labelText: 'Preset name'),
-          onSubmitted: (value) => Navigator.pop(context, value),
-        ),
+        title: Text('Save changes to “${widget.suggestedName}”?'),
+        content: const Text(
+            'The current rig has changes that are not saved in a preset.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('CANCEL'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'discard'),
+            child: const Text('DISCARD'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
+            onPressed: () => Navigator.pop(context, 'save'),
             child: const Text('SAVE'),
           ),
         ],
       ),
     );
-    controller.dispose();
-    return name?.trim();
-  }
-
-  Future<void> _saveCurrent() async {
-    final name = await _askName('Save current rig', widget.suggestedName);
-    if (name == null || name.isEmpty) return;
-    await _run(null, () => widget.client.savePreset(name));
+    if (choice == null || !mounted) return false;
+    if (choice == 'save') {
+      try {
+        if (widget.currentPresetId != null) {
+          await widget.client.updatePreset();
+        } else {
+          final name =
+              await _askName('Save as a new preset', widget.suggestedName);
+          if (name == null || name.isEmpty) return false;
+          await widget.client.savePreset(name);
+        }
+      } catch (error) {
+        if (mounted) setState(() => _error = '$error');
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<void> _newPreset() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Start a new preset?'),
-        content: const Text(
-          'This clears the current NAM models and optional pedals. Saved presets stay safe.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('CANCEL'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('START NEW'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+    // Saved presets are never touched; only unsaved changes need asking about.
+    if (!await _resolveUnsaved() || !mounted) return;
     setState(() {
       _busyId = 'new';
       _error = null;
     });
     try {
-      await widget.client.newPreset();
-      if (mounted) Navigator.pop(context);
+      await RigHistory.instance
+          .record('New preset', () => widget.client.newPreset());
+      if (mounted) {
+        showUndoSnackBar(context, 'Started a new preset', root: true);
+        Navigator.pop(context);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -4480,13 +3233,21 @@ class _PresetLibrarySheetState extends State<PresetLibrarySheet> {
   }
 
   Future<void> _load(PresetSummary preset) async {
+    if (preset.id != widget.currentPresetId &&
+        (!await _resolveUnsaved() || !mounted)) {
+      return;
+    }
     setState(() {
       _busyId = preset.id;
       _error = null;
     });
     try {
-      await widget.client.loadPreset(preset.id);
-      if (mounted) Navigator.pop(context);
+      await RigHistory.instance.record(
+          'Load “${preset.name}”', () => widget.client.loadPreset(preset.id));
+      if (mounted) {
+        showUndoSnackBar(context, 'Loaded “${preset.name}”', root: true);
+        Navigator.pop(context);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -4627,14 +3388,33 @@ class _PresetLibrarySheetState extends State<PresetLibrarySheet> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: FilledButton.icon(
-                    onPressed: _busyId == null ? _saveCurrent : null,
-                    icon: const Icon(Icons.save),
-                    label: const Text('SAVE CURRENT RIG'),
+                if (widget.currentPresetId == null)
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: _busyId == null ? _saveCurrent : null,
+                      icon: const Icon(Icons.save),
+                      label: const Text('SAVE CURRENT RIG'),
+                    ),
+                  )
+                else ...[
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busyId == null ? _saveCurrent : null,
+                      child: const Text('SAVE AS NEW'),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const ValueKey('preset-save-over'),
+                      onPressed:
+                          _busyId == null && widget.dirty ? _saveOver : null,
+                      icon: const Icon(Icons.save),
+                      label: Text(widget.dirty ? 'SAVE' : 'SAVED'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ],
@@ -4644,15 +3424,65 @@ class _PresetLibrarySheetState extends State<PresetLibrarySheet> {
   }
 }
 
+/// A name prompt that owns its text controller, so closing it (including by
+/// tapping outside) never touches a disposed controller.
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.title, required this.initial});
+
+  final String title;
+  final String initial;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _controller = TextEditingController(text: widget.initial)
+    ..selection =
+        TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.title),
+        content: TextField(
+          controller: _controller,
+          autofocus: true,
+          maxLength: 64,
+          decoration: const InputDecoration(labelText: 'Preset name'),
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('CANCEL'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _controller.text),
+            child: const Text('SAVE'),
+          ),
+        ],
+      );
+}
+
 class AddPedalSheet extends StatelessWidget {
   const AddPedalSheet({
     required this.snapshot,
     required this.onAdd,
+    this.onAddNam,
     super.key,
   });
 
   final EngineSnapshot snapshot;
   final Future<void> Function(OptionalPedal pedal) onAdd;
+
+  /// Opens the Tone Browser for a NAM slot (drive, amp or cab IR).
+  final ValueChanged<ToneTarget>? onAddNam;
 
   @override
   Widget build(BuildContext context) {
@@ -4667,18 +3497,78 @@ class AddPedalSheet extends StatelessWidget {
                 const Icon(Icons.add_circle_outline,
                     color: LostChrome.electric),
                 const SizedBox(width: 8),
-                Text('ADD A PEDAL',
+                Text(onAddNam == null ? 'ADD A PEDAL' : 'ADD A NAM OR EFFECT',
                     style: Theme.of(context).textTheme.titleLarge),
               ],
             ),
             const Text(
-              'Effects are added after your amp and saved with this preset.',
+              'Added switched on, in its place in the chain; saved with this preset.',
               style: TextStyle(color: LostChrome.ice),
             ),
             const SizedBox(height: 8),
             Expanded(
               child: ListView(
                 children: [
+                  if (onAddNam != null) ...[
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(4, 4, 4, 0),
+                      child: Text('NAM RIG',
+                          style: TextStyle(
+                              color: LostChrome.ice,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.2)),
+                    ),
+                    for (final (target, label, hint, loaded) in [
+                      (
+                        ToneTarget.pre,
+                        'Drive capture',
+                        'A NAM pedal capture before the amp',
+                        snapshot.preModel != null
+                      ),
+                      (
+                        ToneTarget.amp,
+                        'Amp capture',
+                        'A NAM amp capture',
+                        snapshot.model != null
+                      ),
+                      (
+                        ToneTarget.cabinet,
+                        'Cab IR',
+                        'A speaker cabinet impulse response',
+                        snapshot.cabinetIr != null
+                      ),
+                    ])
+                      ListTile(
+                        key: ValueKey('add-nam-${target.name}'),
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 4),
+                        leading: CircleAvatar(
+                          backgroundColor:
+                              PedalCategory.nam.color.withValues(alpha: .28),
+                          child: Icon(
+                              target == ToneTarget.cabinet
+                                  ? Icons.speaker_outlined
+                                  : Icons.memory,
+                              color: LostChrome.pearl),
+                        ),
+                        title: Text(label),
+                        subtitle: Text(hint),
+                        trailing: loaded
+                            ? const Chip(label: Text('LOADED · CHANGE'))
+                            : const Icon(Icons.add_circle_outline),
+                        onTap: () => onAddNam!(target),
+                      ),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(4, 10, 4, 0),
+                      child: Text('EFFECTS',
+                          style: TextStyle(
+                              color: LostChrome.ice,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.2)),
+                    ),
+                  ],
                   for (final pedal in OptionalPedal.values)
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -4713,15 +3603,22 @@ class SlotControlsSheet extends StatefulWidget {
     required this.snapshot,
     required this.onChanged,
     required this.onChangeTone,
+    this.onToggle,
     this.catalog,
     this.onCaptureSelected,
+    this.rail,
     super.key,
   });
 
+  /// Shown in the deck: a rail beside a row of knobs instead of a window.
+  final DeckRail? rail;
   final ModelSlot slot;
   final EngineSnapshot snapshot;
   final Future<void> Function(String, double) onChanged;
   final VoidCallback onChangeTone;
+
+  /// Switches the capture on (true) or bypasses it.
+  final Future<void> Function(bool on)? onToggle;
   final CatalogClient? catalog;
   final Future<void> Function(CatalogModel)? onCaptureSelected;
 
@@ -4735,6 +3632,99 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
   late bool _normalize;
   bool _normalizeBusy = false;
   final Map<String, double> _lastCut = {'amp_tight_hz': 120};
+  late bool _on = !(widget.slot == ModelSlot.pre
+      ? widget.snapshot.preBypassed
+      : widget.snapshot.ampBypassed);
+
+  Future<void> _setOn(bool on) async {
+    final toggle = widget.onToggle;
+    if (toggle == null) return;
+    setState(() => _on = on);
+    try {
+      await toggle(on);
+    } catch (_) {
+      if (mounted) setState(() => _on = !on);
+    }
+  }
+
+  Future<void> _setNormalize(bool value) async {
+    setState(() => _normalizeBusy = true);
+    try {
+      await widget.onChanged(
+          widget.slot == ModelSlot.pre
+              ? 'pedal_normalize_enabled'
+              : 'amp_normalize_enabled',
+          value ? 1 : 0);
+      if (mounted) setState(() => _normalize = value);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _normalizeBusy = false);
+    }
+  }
+
+  Widget _buildRail(DeckRail rail) {
+    // The capture's name is on its rack unit; the rail is for actions.
+    return DeckRailLayout(
+      rail: rail,
+      railItems: [
+        if (widget.onToggle != null)
+          RailPower(
+              on: _on,
+              onChanged: _setOn,
+              help: HelpButton(slotHelp(widget.slot))),
+        RailChip(
+            label: 'TONE',
+            selected: !_advanced,
+            onTap: () => setState(() => _advanced = false)),
+        RailChip(
+            label: '6-BAND EQ',
+            selected: _advanced,
+            onTap: () => setState(() => _advanced = true)),
+        RailChip(
+          label: 'NORMALIZE',
+          icon: _normalize ? Icons.check : null,
+          selected: _normalize,
+          onTap: _normalizeBusy ? null : () => _setNormalize(!_normalize),
+        ),
+        if (widget.slot == ModelSlot.pre)
+          RailToggleChip(
+            label: 'DRY/WET ALIGN',
+            tooltip: 'Lines up the drive capture\'s dry and wet signals',
+            initial:
+                widget.snapshot.audioSettings['pedal_align_enabled'] != false,
+            onChanged: (on) =>
+                widget.onChanged('pedal_align_enabled', on ? 1 : 0),
+          ),
+        RailChip(
+          label: 'CHANGE CAPTURE',
+          icon: Icons.library_music,
+          onTap: widget.onChangeTone,
+        ),
+      ],
+      body: IndexedStack(index: _advanced ? 1 : 0, children: [
+        _DeckKnobBank(
+          controls: _controls,
+          values: _values,
+          onChanged: _setValue,
+          onChangeEnd: _commit,
+          onToggle: _toggle,
+        ),
+        NamEqSheet(
+          deck: true,
+          prefix: widget.slot == ModelSlot.pre ? 'pedal_eq' : 'amp_eq',
+          settings: widget.snapshot.audioSettings[widget.slot == ModelSlot.pre
+                  ? 'pedal_eq'
+                  : 'amp_eq'] as Map<String, dynamic>? ??
+              const {},
+          onChanged: widget.onChanged,
+        ),
+      ]),
+    );
+  }
 
   @override
   void initState() {
@@ -4801,6 +3791,8 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final rail = widget.rail;
+    if (rail != null) return _buildRail(rail);
     final label = widget.slot == ModelSlot.pre ? 'PEDAL' : 'AMP';
     return SafeArea(
       child: Padding(
@@ -4808,11 +3800,22 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('$label CONTROLS',
-                style: const TextStyle(
-                    color: LostChrome.ice,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: .8)),
+            Row(children: [
+              Expanded(
+                child: Text('$label CONTROLS',
+                    style: const TextStyle(
+                        color: LostChrome.ice,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: .8)),
+              ),
+              if (widget.onToggle != null)
+                BayPowerSwitch(
+                    on: !(widget.slot == ModelSlot.pre
+                        ? widget.snapshot.preBypassed
+                        : widget.snapshot.ampBypassed),
+                    onToggle: widget.onToggle!),
+              HelpButton(slotHelp(widget.slot)),
+            ]),
             const SizedBox(height: 3),
             if (widget.catalog != null && widget.onCaptureSelected != null)
               CaptureCarousel(
@@ -4848,41 +3851,9 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
                                   'Match capture levels using loudness data.',
                                   style: TextStyle(color: LostChrome.ice)),
                               value: _normalize,
-                              onChanged: _normalizeBusy
-                                  ? null
-                                  : (value) async {
-                                      setState(() => _normalizeBusy = true);
-                                      try {
-                                        await widget.onChanged(
-                                            widget.slot == ModelSlot.pre
-                                                ? 'pedal_normalize_enabled'
-                                                : 'amp_normalize_enabled',
-                                            value ? 1 : 0);
-                                        if (mounted)
-                                          setState(() => _normalize = value);
-                                      } catch (error) {
-                                        if (mounted) {
-                                          ScaffoldMessenger.of(this.context)
-                                              .showSnackBar(SnackBar(
-                                                  content: Text('$error')));
-                                        }
-                                      } finally {
-                                        if (mounted)
-                                          setState(
-                                              () => _normalizeBusy = false);
-                                      }
-                                    },
+                              onChanged: _normalizeBusy ? null : _setNormalize,
                             ),
                           ),
-                          if (widget.slot == ModelSlot.pre)
-                            const Text(
-                                'Drive sets the input level into the fixed capture; it is not a hardware knob.',
-                                style: TextStyle(color: LostChrome.ice)),
-                          if (widget.slot == ModelSlot.amp)
-                            const Text(
-                                'Pre-amp low cut: trims lows before the amp\'s gain stage for tighter high-gain palm mutes. 100–150 Hz is a classic tight-boost setting.',
-                                style: TextStyle(
-                                    color: Color(0xffa2d5f5), fontSize: 11)),
                           if (widget.slot == ModelSlot.pre)
                             DryWetAlignmentControl(
                                 snapshot: widget.snapshot,
@@ -4981,9 +3952,6 @@ class _DryWetAlignmentControlState extends State<DryWetAlignmentControl> {
           subtitle: Text(detail, style: const TextStyle(color: LostChrome.ice)),
           value: _enabled,
           onChanged: _busy ? null : _toggle),
-      const Text(
-          'For Drive MIX blends only. Fully dry/wet and bypass stay unchanged. Rechecked when a capture loads.',
-          style: TextStyle(color: LostChrome.ice, fontSize: 12)),
       if (_error != null)
         Text(_error!, style: const TextStyle(color: LostChrome.ice)),
     ]);
@@ -4996,7 +3964,11 @@ class NamEqSheet extends StatefulWidget {
       {required this.prefix,
       required this.settings,
       required this.onChanged,
+      this.deck = false,
       super.key});
+
+  /// Laid out for the deck: a row of chips above large knobs.
+  final bool deck;
   final String prefix;
   final Map<String, dynamic> settings;
   final Future<void> Function(String, double) onChanged;
@@ -5073,6 +4045,56 @@ class _NamEqSheetState extends State<NamEqSheet> {
       _ControlDefinition('band_${_band}_q', 'WIDTH / Q', .1, 10, 198, '',
           logarithmic: true),
     ];
+    if (widget.deck) {
+      Widget chip(String label, bool selected, VoidCallback? onTap) => SizedBox(
+          width: 86,
+          child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: RailChip(label: label, selected: selected, onTap: onTap)));
+      return Column(children: [
+        SizedBox(
+          height: 26,
+          child: ListView(scrollDirection: Axis.horizontal, children: [
+            chip(
+                'EQ ACTIVE',
+                _values['enabled'] == 1,
+                _busy
+                    ? null
+                    : () =>
+                        _commit('enabled', _values['enabled'] == 1 ? 0 : 1)),
+            chip(
+                'PRE NAM',
+                _values['pre'] == 1,
+                _busy
+                    ? null
+                    : () => _commit('pre', _values['pre'] == 1 ? 0 : 1)),
+            chip('RESET EQ', false, _busy ? null : () => _commit('reset', 1)),
+            for (var i = 0; i < 6; i++)
+              chip(['LOW', 'LOW MID', 'MID', 'HIGH MID', 'BITE', 'HIGH'][i],
+                  i == _band, _busy ? null : () => setState(() => _band = i)),
+            if (_band == 0 || _band == 5)
+              chip(
+                  _band == 0 ? 'LOW CUT' : 'HIGH CUT',
+                  cut,
+                  _busy
+                      ? null
+                      : () => _commit('band_${_band}_cut', cut ? 0 : 1)),
+          ]),
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: IgnorePointer(
+            ignoring: _busy,
+            child: _NamEqSliders(
+                key: ValueKey('$_band-$_busy-${_values.toString()}'),
+                deck: true,
+                definitions: definitions,
+                values: _values,
+                onCommit: (c, v) => _commit(c.keyName, v)),
+          ),
+        ),
+      ]);
+    }
     return ListView(
         padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
@@ -5087,6 +4109,7 @@ class _NamEqSheetState extends State<NamEqSheet> {
             TextButton(
                 onPressed: _busy ? null : () => _commit('reset', 1),
                 child: const Text('RESET EQ')),
+            const HelpButton(namEqHelp),
           ]),
           SegmentedButton<int>(
               segments: const [
@@ -5098,11 +4121,7 @@ class _NamEqSheetState extends State<NamEqSheet> {
               },
               onSelectionChanged:
                   _busy ? null : (v) => _commit('pre', v.single.toDouble())),
-          const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                  'PRE shapes the distortion input. POST shapes the wet output. Dry mix stays untouched. Higher Q = narrower / more resonant. Boosts can raise volume.',
-                  style: TextStyle(color: LostChrome.ice, fontSize: 12))),
+          const SizedBox(height: 8),
           Wrap(spacing: 6, runSpacing: 6, children: [
             for (var i = 0; i < 6; i++)
               ChoiceChip(
@@ -5150,7 +4169,9 @@ class _NamEqSliders extends StatefulWidget {
       {required this.definitions,
       required this.values,
       required this.onCommit,
+      this.deck = false,
       super.key});
+  final bool deck;
   final List<_ControlDefinition> definitions;
   final Map<String, double> values;
   final Future<void> Function(_ControlDefinition, double) onCommit;
@@ -5161,11 +4182,17 @@ class _NamEqSliders extends StatefulWidget {
 class _NamEqSlidersState extends State<_NamEqSliders> {
   late final _local = Map<String, double>.from(widget.values);
   @override
-  Widget build(BuildContext context) => _VerticalControlBank(
-      controls: widget.definitions,
-      values: _local,
-      onChanged: (c, v) => setState(() => _local[c.keyName] = v),
-      onChangeEnd: widget.onCommit);
+  Widget build(BuildContext context) => widget.deck
+      ? _DeckKnobBank(
+          controls: widget.definitions,
+          values: _local,
+          onChanged: (c, v) => setState(() => _local[c.keyName] = v),
+          onChangeEnd: widget.onCommit)
+      : _VerticalControlBank(
+          controls: widget.definitions,
+          values: _local,
+          onChanged: (c, v) => setState(() => _local[c.keyName] = v),
+          onChangeEnd: widget.onCommit);
 }
 
 /// WAV IRs directly inside [folder], in natural order ("Mic 2" before
@@ -5218,11 +4245,15 @@ class CabinetControlsSheet extends StatefulWidget {
     required this.onChanged,
     required this.onChooseIr,
     required this.onClear,
+    this.onToggle,
     this.onChooseFolder,
     this.onSelectPreset,
+    this.rail,
     super.key,
   });
 
+  /// Shown in the deck: a rail beside a row of knobs instead of a window.
+  final DeckRail? rail;
   final EngineSnapshot snapshot;
   final Future<void> Function(String, double) onChanged;
   final Future<void> Function() onChooseIr;
@@ -5233,6 +4264,9 @@ class CabinetControlsSheet extends StatefulWidget {
   /// Switches to another IR of the loaded folder cab.
   final Future<void> Function(String path, String folder)? onSelectPreset;
   final Future<void> Function() onClear;
+
+  /// Switches the cab on (true) or bypasses it.
+  final Future<void> Function(bool on)? onToggle;
 
   @override
   State<CabinetControlsSheet> createState() => _CabinetControlsSheetState();
@@ -5393,8 +4427,71 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
     _commit(control, value);
   }
 
+  late bool _on = widget.snapshot.cabinetEnabled;
+
+  Future<void> _setOn(bool on) async {
+    final toggle = widget.onToggle;
+    if (toggle == null) return;
+    setState(() => _on = on);
+    try {
+      await toggle(on);
+    } catch (_) {
+      if (mounted) setState(() => _on = !on);
+    }
+  }
+
+  Widget _buildRail(DeckRail rail) {
+    // The cab's name is on its rack unit; the rail is for actions.
+    return DeckRailLayout(
+      rail: rail,
+      railItems: [
+        if (widget.onToggle != null)
+          RailPower(
+              on: _on, onChanged: _setOn, help: const HelpButton(cabinetHelp)),
+        RailChip(
+            label: 'CHOOSE IR',
+            icon: Icons.folder_open,
+            onTap: widget.onChooseIr),
+        if (widget.onChooseFolder != null)
+          RailChip(
+              label: 'CHOOSE FOLDER',
+              icon: Icons.folder_copy_outlined,
+              onTap: widget.onChooseFolder),
+        if (_folder != null)
+          Row(children: [
+            Expanded(
+                child: RailChip(
+                    label: 'PREV',
+                    icon: Icons.chevron_left,
+                    onTap: _switching ? null : () => _step(-1))),
+            const SizedBox(width: 4),
+            Expanded(
+                child: RailChip(
+                    label: 'NEXT',
+                    icon: Icons.chevron_right,
+                    onTap: _switching ? null : () => _step(1))),
+          ]),
+      ],
+      railFooter: widget.snapshot.cabinetIr == null
+          ? null
+          : RailChip(
+              label: 'CLEAR',
+              icon: Icons.delete_outline,
+              onTap: widget.onClear),
+      body: _DeckKnobBank(
+        controls: _controls,
+        values: _values,
+        onChanged: _setValue,
+        onChangeEnd: _commit,
+        onToggle: _toggle,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final rail = widget.rail;
+    if (rail != null) return _buildRail(rail);
     final name = cabinetDisplayName(_ir, _folder) ?? 'No cabinet IR loaded';
     return SafeArea(
       child: Padding(
@@ -5402,14 +4499,23 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'CABINET RESPONSE',
-              style: TextStyle(
-                color: LostChrome.electric,
-                fontWeight: FontWeight.w900,
-                letterSpacing: .9,
+            Row(children: [
+              const Expanded(
+                child: Text(
+                  'CABINET RESPONSE',
+                  style: TextStyle(
+                    color: LostChrome.electric,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: .9,
+                  ),
+                ),
               ),
-            ),
+              if (widget.onToggle != null)
+                BayPowerSwitch(
+                    on: widget.snapshot.cabinetEnabled,
+                    onToggle: widget.onToggle!),
+              const HelpButton(cabinetHelp),
+            ]),
             const SizedBox(height: 3),
             Text(
               name,
@@ -5417,12 +4523,11 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: LostChrome.ice, fontSize: 13),
             ),
-            Text(
-              _folder != null
-                  ? 'Folder cab • ${_presets.length} presets • LEVEL adjusts output'
-                  : 'WAV IR • Automatic headroom • LEVEL adjusts output',
-              style: const TextStyle(color: Color(0xffa2d5f5), fontSize: 11),
-            ),
+            if (_folder != null)
+              Text(
+                'Folder cab • ${_presets.length} presets',
+                style: const TextStyle(color: Color(0xffa2d5f5), fontSize: 11),
+              ),
             if (_folder != null) _presetSwitcher(),
             const SizedBox(height: 8),
             Expanded(
@@ -5779,6 +4884,43 @@ class _AudioQualitySheetState extends State<AudioQualitySheet> {
       ]);
 }
 
+/// ON / BYPASS in a panel's heading, so a pedal, capture or cab can be
+/// switched without closing its panel.
+class BayPowerSwitch extends StatefulWidget {
+  const BayPowerSwitch({required this.on, required this.onToggle, super.key});
+
+  final bool on;
+  final Future<void> Function(bool on) onToggle;
+
+  @override
+  State<BayPowerSwitch> createState() => _BayPowerSwitchState();
+}
+
+class _BayPowerSwitchState extends State<BayPowerSwitch> {
+  late bool _on = widget.on;
+
+  Future<void> _set(bool on) async {
+    setState(() => _on = on);
+    try {
+      await widget.onToggle(on);
+    } catch (_) {
+      if (mounted) setState(() => _on = !on);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(_on ? 'ON' : 'BYPASS',
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                color: _on ? LostChrome.lime : LostChrome.ice)),
+        Switch(
+            key: const ValueKey('bay-on-switch'), value: _on, onChanged: _set),
+      ]);
+}
+
 class EffectControlsSheet extends StatefulWidget {
   const EffectControlsSheet({
     required this.effect,
@@ -5787,8 +4929,20 @@ class EffectControlsSheet extends StatefulWidget {
     this.onRemove,
     this.onLearn,
     this.meters,
+    this.onToggle,
+    this.onRemoved,
+    this.rail,
     super.key,
   });
+
+  /// Shown in the deck: a rail beside a row of knobs instead of a window.
+  final DeckRail? rail;
+
+  /// Switches the pedal on (true) or bypasses it, from inside its panel.
+  final Future<void> Function(bool on)? onToggle;
+
+  /// Shown inline (in the deck): called after REMOVE instead of closing.
+  final VoidCallback? onRemoved;
 
   final EffectKind effect;
   final EngineSnapshot snapshot;
@@ -5813,6 +4967,25 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
   bool _learningDehiss = false;
   late bool _cleanOctave;
   bool _changingOctaveMode = false;
+  late bool _on = widget.snapshot.effectEnabled(widget.effect);
+
+  Future<void> _setOn(bool on) async {
+    final toggle = widget.onToggle;
+    if (toggle == null) return;
+    setState(() => _on = on);
+    try {
+      await toggle(on);
+    } catch (_) {
+      if (mounted) setState(() => _on = !on);
+    }
+  }
+
+  /// A knob change on a bypassed pedal switches it on: you want to hear
+  /// what you are tweaking.
+  Future<void> _change(String key, double value) async {
+    if (!_on) unawaited(_setOn(true));
+    await widget.onChanged(key, value);
+  }
 
   @override
   void initState() {
@@ -5825,7 +4998,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
   Future<void> _setOctaveMode(bool clean) async {
     setState(() => _changingOctaveMode = true);
     try {
-      await widget.onChanged('octaver_clean', clean ? 1 : 0);
+      await _change('octaver_clean', clean ? 1 : 0);
       if (mounted) setState(() => _cleanOctave = clean);
     } catch (error) {
       if (mounted) {
@@ -5967,7 +5140,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
         'compressor_release_ms': release,
         'compressor_mix': mix,
       }.entries) {
-        await widget.onChanged(entry.key, entry.value);
+        await _change(entry.key, entry.value);
         if (!mounted) return;
         setState(() => _values[entry.key] = entry.value);
       }
@@ -5983,7 +5156,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
 
   Future<void> _setAutoMakeup(bool on) async {
     try {
-      await widget.onChanged('compressor_auto_makeup', on ? 1 : 0);
+      await _change('compressor_auto_makeup', on ? 1 : 0);
       if (mounted) setState(() => _autoMakeup = on);
     } catch (error) {
       if (mounted) {
@@ -6003,7 +5176,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
         'gate_release_ms': release,
         'gate_range_db': range,
       }.entries) {
-        await widget.onChanged(entry.key, entry.value);
+        await _change(entry.key, entry.value);
         if (!mounted) return;
         setState(() => _values[entry.key] = entry.value);
       }
@@ -6019,7 +5192,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
 
   Future<void> _commit(_ControlDefinition control, double value) async {
     try {
-      await widget.onChanged(control.keyName, value);
+      await _change(control.keyName, value);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -6028,38 +5201,143 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
     }
   }
 
+  Future<void> _removeInline() async {
+    final removed = await widget.onRemove!();
+    if (removed && mounted) widget.onRemoved?.call();
+  }
+
+  Widget _buildRail(DeckRail rail) {
+    final detail = widget.effect;
+    TextStyle readout(BuildContext context) =>
+        const TextStyle(fontSize: 11, fontWeight: FontWeight.w900);
+    return DeckRailLayout(
+      rail: rail,
+      railItems: [
+        if (widget.onToggle != null)
+          RailPower(
+            on: _on,
+            onChanged: _setOn,
+            help: HelpButton(effectHelp(detail, widget.snapshot)),
+          ),
+        if (detail == EffectKind.gate)
+          for (final (label, feel) in const [
+            ('TIGHT RHYTHM', (6.0, 10.0, 15.0, 80.0)),
+            ('NATURAL SUSTAIN', (18.0, 60.0, 150.0, 80.0)),
+            ('GENTLE CLEANUP', (12.0, 30.0, 200.0, 25.0)),
+          ])
+            RailChip(
+              label: label,
+              onTap: _applyingGateFeel
+                  ? null
+                  : () => _setGateFeel(feel.$1, feel.$2, feel.$3, feel.$4),
+            ),
+        if (detail == EffectKind.compressor) ...[
+          for (final (label, feel) in const [
+            ('SUSTAIN', (-30.0, 8.0, 1.0, 200.0, 1.0)),
+            ('SNAP', (-24.0, 4.0, 20.0, 120.0, .7)),
+            ('TRANSPARENT', (-20.0, 2.0, 10.0, 150.0, .5)),
+          ])
+            RailChip(
+              label: label,
+              onTap: _applyingCompressorFeel
+                  ? null
+                  : () => _setCompressorFeel(
+                      feel.$1, feel.$2, feel.$3, feel.$4, feel.$5),
+            ),
+          RailChip(
+            label: 'AUTO MAKEUP',
+            icon: _autoMakeup ? Icons.check : null,
+            selected: _autoMakeup,
+            onTap: () => _setAutoMakeup(!_autoMakeup),
+          ),
+          if (widget.meters != null)
+            StreamBuilder<MeterSnapshot>(
+              stream: widget.meters,
+              builder: (context, snapshot) => Text(
+                  'GR ${(snapshot.data?.compressorReductionDb ?? 0).toStringAsFixed(1)} dB',
+                  style: readout(context)),
+            ),
+        ],
+        if (detail == EffectKind.octaver)
+          for (final (label, clean) in const [
+            ('ANALOG', false),
+            ('CLEAN', true)
+          ])
+            RailChip(
+              label: label,
+              selected: _cleanOctave == clean,
+              onTap: _changingOctaveMode || _cleanOctave == clean
+                  ? null
+                  : () => _setOctaveMode(clean),
+            ),
+        if (detail == EffectKind.demud && widget.meters != null)
+          StreamBuilder<MeterSnapshot>(
+            stream: widget.meters,
+            builder: (context, snapshot) => Text(
+                'CUT ${(snapshot.data?.demudReductionDb ?? 0).toStringAsFixed(1)} dB',
+                style: readout(context)),
+          ),
+        if (detail == EffectKind.dehiss && widget.onLearn != null)
+          RailChip(
+            label: _learningDehiss ? 'LISTENING… DON\'T PLAY' : 'LEARN',
+            icon: _learningDehiss ? Icons.hourglass_top : Icons.hearing,
+            onTap: _learningDehiss ? null : _learnDehiss,
+          ),
+      ],
+      railFooter: widget.onRemove == null
+          ? null
+          : RailChip(
+              label: 'REMOVE',
+              icon: Icons.remove_circle_outline,
+              onTap: _removeInline,
+            ),
+      body: AbsorbPointer(
+        absorbing: _applyingGateFeel || _applyingCompressorFeel,
+        child: _DeckKnobBank(
+          controls: _controls,
+          values: _values,
+          onChanged: (control, value) =>
+              setState(() => _values[control.keyName] = value),
+          onChangeEnd: _commit,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = widget.effect;
-    const demudHelp =
-        'Cuts the low-mid band only while palm mutes and low chords boom, so notes stay separate. THRESHOLD is how far the low-mids may stand out from the rest of the tone, so it works the same on any capture. LOWER it for more cut: aim for CUT 3–6 dB on chugs and ~0 on single notes.';
+    final rail = widget.rail;
+    if (rail != null) return _buildRail(rail);
     return LayoutBuilder(builder: (context, constraints) {
-      final compactGate =
-          detail == EffectKind.gate && constraints.maxHeight < 440;
-      final compactDehiss =
-          detail == EffectKind.dehiss && constraints.maxHeight < 440;
-      final compactCompressor =
-          detail == EffectKind.compressor && constraints.maxHeight < 440;
-      final compactDemud =
-          detail == EffectKind.demud && constraints.maxHeight < 440;
       return SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('${detail.label.toUpperCase()} PARAMETERS',
-                  style: TextStyle(
-                      color: detail.color,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: .9)),
-              if (!compactGate &&
-                  !compactDehiss &&
-                  !compactCompressor &&
-                  !compactDemud)
-                const Text(
-                    'Settings are saved with your preset. Drag vertically.',
-                    style: TextStyle(color: Color(0xffa2d5f5), fontSize: 12)),
+              Row(children: [
+                Expanded(
+                  child: Text('${detail.label.toUpperCase()} PARAMETERS',
+                      style: TextStyle(
+                          color: detail.color,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: .9)),
+                ),
+                if (widget.onToggle != null) ...[
+                  Text(_on ? 'ON' : 'BYPASS',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w900,
+                          color: _on ? LostChrome.lime : LostChrome.ice)),
+                  Switch(
+                    key: const ValueKey('effect-on-switch'),
+                    value: _on,
+                    onChanged: _setOn,
+                  ),
+                ],
+                HelpButton(effectHelp(detail, widget.snapshot)),
+              ]),
               if (detail == EffectKind.gate) ...[
                 const SizedBox(height: 8),
                 SizedBox(
@@ -6090,21 +5368,6 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                     ]),
                   ),
                 ),
-                if (compactGate)
-                  const Tooltip(
-                    message:
-                        'Hold bridges gaps; release softens the close; reduction sets how much noise is removed. Settings save with your preset.',
-                    child: Text(
-                        'Swipe for more controls • Feel keeps threshold',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: LostChrome.ice, fontSize: 12)),
-                  )
-                else
-                  const Text(
-                    'Feel keeps your threshold. Hold bridges gaps; release softens the close; reduction sets how much noise is removed.',
-                    style: TextStyle(color: LostChrome.ice, fontSize: 12),
-                  ),
               ],
               if (detail == EffectKind.compressor) ...[
                 const SizedBox(height: 8),
@@ -6156,26 +5419,6 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                       },
                     ),
                 ]),
-                Text(
-                  'SNAP lets the pick through for articulate cleans and crunch; SUSTAIN evens out long notes; TRANSPARENT blends in the dry signal.',
-                  maxLines: compactCompressor ? 1 : 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: LostChrome.ice, fontSize: 12),
-                ),
-              ],
-              if (detail == EffectKind.harmonizer) ...[
-                const SizedBox(height: 4),
-                Text(
-                    'Play single notes: the harmony follows the KEY and SCALE, so a 3RD UP is minor or major as the key needs. HARMONY IN THIS KEY on the SCALES page sets the key for you.${widget.snapshot.harmonizerLatencyMs > 0 ? ' Voice +${widget.snapshot.harmonizerLatencyMs.toStringAsFixed(0)} ms.' : ''}',
-                    style:
-                        const TextStyle(color: LostChrome.ice, fontSize: 12)),
-              ],
-              if (detail == EffectKind.delay ||
-                  detail == EffectKind.reverb) ...[
-                const SizedBox(height: 4),
-                const Text(
-                    'DUCK pushes the effect down while you play and lets it swell back when you stop. Fast runs stay tight; the space fills the gaps.',
-                    style: TextStyle(color: LostChrome.ice, fontSize: 12)),
               ],
               if (detail == EffectKind.octaver) ...[
                 const SizedBox(height: 8),
@@ -6195,13 +5438,6 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                       ? null
                       : (values) => _setOctaveMode(values.single),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                    _cleanOctave
-                        ? 'Chords • octave voice +${widget.snapshot.octaverCleanLatencyMs.toStringAsFixed(1)} ms • dry stays immediate'
-                        : 'Analog: single notes, no added buffering. Clean voice: +${widget.snapshot.octaverCleanLatencyMs.toStringAsFixed(1)} ms.',
-                    style:
-                        const TextStyle(color: LostChrome.ice, fontSize: 12)),
               ],
               if (detail == EffectKind.demud) ...[
                 const SizedBox(height: 8),
@@ -6217,17 +5453,6 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                         );
                       },
                     ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Tooltip(
-                      message: demudHelp,
-                      child: Text(demudHelp,
-                          maxLines: compactDemud ? 1 : 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: LostChrome.ice, fontSize: 12)),
-                    ),
-                  ),
                 ]),
               ],
               if (detail == EffectKind.dehiss && widget.onLearn != null) ...[
@@ -6239,19 +5464,6 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                     label: Text(
                         _learningDehiss ? 'LISTENING… DON\'T PLAY' : 'LEARN'),
                     onPressed: _learningDehiss ? null : _learnDehiss,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Tooltip(
-                      message:
-                          "Removes amp hiss above the ABOVE frequency as notes fade, keeping their body. Use LEARN: press it, don't play for 2 seconds.",
-                      child: Text(
-                          "Removes amp hiss above the ABOVE frequency as notes fade, keeping their body. Use LEARN: press it, don't play for 2 seconds.",
-                          maxLines: compactDehiss ? 1 : 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: LostChrome.ice, fontSize: 12)),
-                    ),
                   ),
                 ]),
               ],
@@ -6274,7 +5486,13 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                   onPressed: () async {
                     final navigator = Navigator.of(context);
                     final removed = await widget.onRemove!();
-                    if (removed && mounted) navigator.pop();
+                    if (!removed || !mounted) return;
+                    // In the deck there is no window to close.
+                    if (widget.onRemoved != null) {
+                      widget.onRemoved!();
+                    } else {
+                      navigator.pop();
+                    }
                   },
                   icon: const Icon(Icons.remove_circle_outline),
                   label: const Text('REMOVE FROM BOARD'),
@@ -6295,8 +5513,15 @@ class LooperControlsSheet extends StatefulWidget {
       required this.bars,
       required this.onAction,
       required this.onRemove,
+      this.inline = false,
+      this.rail,
       super.key});
 
+  /// Shown in the deck: a rail beside large transport buttons.
+  final DeckRail? rail;
+
+  /// Shown in the deck rather than its own window: nothing to close.
+  final bool inline;
   final String mode;
   final int bpm;
   final int bars;
@@ -6320,12 +5545,13 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final rail = widget.rail;
     Future<void> choose(String action) async {
       try {
         await widget.onAction(action,
             bpm: action == 'record' ? _bpm : null,
             bars: action == 'record' ? _bars : null);
-        if (context.mounted) {
+        if (context.mounted && !widget.inline) {
           Navigator.pop(context);
         }
       } catch (error) {
@@ -6336,6 +5562,112 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
       }
     }
 
+    if (rail != null) {
+      Widget transport(String action, IconData icon, String label,
+              {bool primary = false}) =>
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: SizedBox.expand(
+                child: FilledButton(
+                  key: ValueKey('looper-$action'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primary ? null : const Color(0xff0d2c5e),
+                    foregroundColor: primary ? null : LostChrome.ice,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () => choose(action),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(icon, size: 34),
+                          const SizedBox(height: 4),
+                          Text(label,
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w900)),
+                        ]),
+                  ),
+                ),
+              ),
+            ),
+          );
+      return DeckRailLayout(
+        rail: rail,
+        railItems: [
+          Row(children: [
+            Expanded(
+              child: Text('NOW: ${widget.mode.toUpperCase()}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: LostChrome.lime)),
+            ),
+            const HelpButton(looperHelp),
+          ]),
+          Row(children: [
+            const Text('BPM',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+            const Spacer(),
+            IconButton(
+                tooltip: 'Decrease looper BPM',
+                visualDensity: VisualDensity.compact,
+                style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(26, 26)),
+                constraints:
+                    const BoxConstraints.tightFor(width: 26, height: 26),
+                padding: EdgeInsets.zero,
+                onPressed: _bpm > 30 ? () => setState(() => _bpm -= 5) : null,
+                icon: const Icon(Icons.remove_circle_outline, size: 18)),
+            Text('$_bpm',
+                style:
+                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+            IconButton(
+                tooltip: 'Increase looper BPM',
+                visualDensity: VisualDensity.compact,
+                style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(26, 26)),
+                constraints:
+                    const BoxConstraints.tightFor(width: 26, height: 26),
+                padding: EdgeInsets.zero,
+                onPressed: _bpm < 300 ? () => setState(() => _bpm += 5) : null,
+                icon: const Icon(Icons.add_circle_outline, size: 18)),
+          ]),
+          Row(children: [
+            for (final bars in [1, 2, 4, 8])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 3),
+                  child: RailChip(
+                      label: '${bars}B',
+                      selected: _bars == bars,
+                      onTap: () => setState(() => _bars = bars)),
+                ),
+              ),
+          ]),
+        ],
+        railFooter: RailChip(
+          label: 'REMOVE',
+          icon: Icons.remove_circle_outline,
+          onTap: () async {
+            await widget.onRemove();
+          },
+        ),
+        body: Row(children: [
+          transport('record', Icons.fiber_manual_record, 'COUNT IN + RECORD',
+              primary: true),
+          transport('play', Icons.play_arrow, 'PLAY'),
+          transport('overdub', Icons.add, 'OVERDUB'),
+          transport('stop', Icons.stop, 'STOP'),
+        ]),
+      );
+    }
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -6347,21 +5679,19 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
               Row(children: [
                 const Icon(Icons.loop, color: LostChrome.lime),
                 const SizedBox(width: 8),
-                const Text('30 SECOND LOOPER',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w900, fontSize: 19)),
+                const Expanded(
+                  child: Text('30 SECOND LOOPER',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w900, fontSize: 19)),
+                ),
+                const HelpButton(looperHelp),
               ]),
-              Text(
-                  'Now: ${widget.mode.toUpperCase()}  •  loop audio clears after a restart',
+              Text('Now: ${widget.mode.toUpperCase()}',
                   style: const TextStyle(color: Color(0xffa2d5f5))),
               const SizedBox(height: 12),
               const Text('QUANTIZED RECORD',
                   style: TextStyle(
                       fontWeight: FontWeight.w900, letterSpacing: 1.1)),
-              const SizedBox(height: 4),
-              const Text(
-                  'Four ticks, then record exactly on beat one. It stops and plays back on the selected bar boundary.',
-                  style: TextStyle(color: Color(0xffa2d5f5))),
               const SizedBox(height: 7),
               Wrap(
                 spacing: 4,
@@ -6421,7 +5751,9 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
               OutlinedButton.icon(
                 onPressed: () async {
                   final removed = await widget.onRemove();
-                  if (removed && context.mounted) Navigator.pop(context);
+                  if (removed && context.mounted && !widget.inline) {
+                    Navigator.pop(context);
+                  }
                 },
                 icon: const Icon(Icons.remove_circle_outline),
                 label: const Text('REMOVE FROM BOARD'),
@@ -6455,6 +5787,20 @@ class DailyLesson {
   final List<DailyLessonEvent> events;
   final double? lengthBeats;
   final List<String> stringLabels;
+
+  /// The same lesson at another tempo (its notes are placed in beats).
+  DailyLesson withBpm(int value) => value == bpm
+      ? this
+      : DailyLesson(
+          title: title,
+          subtitle: subtitle,
+          coaching: coaching,
+          bpm: value,
+          events: events,
+          lengthBeats: lengthBeats,
+          stringLabels: stringLabels,
+        );
+
   double beatAt(int index) => events[index].beat ?? index * .5;
   int timeAt(int index) => (beatAt(index) * 60000 / bpm).round();
   int indexAt(int milliseconds) {
@@ -6661,6 +6007,8 @@ class DailyLessonSheet extends StatefulWidget {
     this.repeatCount = 2,
     this.customPractice = false,
     this.now = DateTime.now,
+    this.onTempoChanged,
+    this.onRepeatsChanged,
     super.key,
   })  : assert(lesson != null || lessons != null),
         lessons = lessons ?? [lesson!],
@@ -6673,6 +6021,11 @@ class DailyLessonSheet extends StatefulWidget {
   final bool customPractice;
   final DateTime Function() now;
   final Future<void> Function(bool enabled, int bpm)? onMetronomeChanged;
+
+  /// Called with the new BPM when the player changes tempo, so it can be
+  /// remembered for next time.
+  final ValueChanged<int>? onTempoChanged;
+  final ValueChanged<int>? onRepeatsChanged;
 
   @override
   State<DailyLessonSheet> createState() => _DailyLessonSheetState();
@@ -6698,7 +6051,63 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
   int _sessionNoteCount = 0;
   final List<int> _sessionTimingOffsets = [];
 
-  DailyLesson get _lesson => widget.lessons[_lessonIndex];
+  /// Tempo change from each lesson's own BPM, set with the ± buttons.
+  int _bpmDelta = 0;
+  late int _repeats = widget.repeatCount;
+
+  void _cycleRepeats() {
+    if (_running) return;
+    const choices = [1, 2, 3, 4, 6, 8];
+    final next = choices.firstWhere((n) => n > _repeats, orElse: () => 1);
+    setState(() => _repeats = next);
+    widget.onRepeatsChanged?.call(next);
+  }
+
+  DailyLesson get _lesson {
+    final lesson = widget.lessons[_lessonIndex];
+    return lesson.withBpm((lesson.bpm + _bpmDelta).clamp(30, 300));
+  }
+
+  void _nudgeTempo(int by) {
+    if (_running) return;
+    final base = widget.lessons[_lessonIndex].bpm;
+    setState(() => _bpmDelta = (base + _bpmDelta + by).clamp(30, 300) - base);
+    widget.onTempoChanged?.call(_lesson.bpm);
+  }
+
+  /// Runs it all again, optionally faster: the speed-building loop.
+  void _again({int faster = 0}) {
+    if (faster != 0) _nudgeTempo(faster);
+    _restartSession();
+  }
+
+  void _stopPractice() {
+    _clock?.cancel();
+    setState(() {
+      // Earlier exercises keep their results; only this pass is dropped.
+      _running = false;
+      _round = 1;
+      _elapsedMilliseconds = 0;
+      _passCountInMilliseconds = 0;
+      _eventStates =
+          List.filled(_lesson.events.length, _LessonEventState.pending);
+    });
+    unawaited(
+        widget.onMetronomeChanged?.call(false, _lesson.bpm).catchError((_) {}));
+  }
+
+  /// Space: start, stop, next or again, whichever the big button says.
+  void _primaryAction() {
+    if (_running) {
+      _stopPractice();
+    } else if (_awaitingNextLesson) {
+      _nextLesson();
+    } else if (_finished) {
+      _again();
+    } else {
+      _startCurrentLesson();
+    }
+  }
 
   @override
   void initState() {
@@ -6706,6 +6115,9 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
     _eventStates =
         List.filled(_lesson.events.length, _LessonEventState.pending);
     _meterSubscription = widget.meters.listen(_receiveMeter);
+    // Every way into a scored run (Daily Drill, SCALES, practice tabs) needs
+    // the pitch analyzer; without it every note scores as missed.
+    unawaited(PitchAnalyzer.instance.hold().catchError((_) {}));
   }
 
   @override
@@ -6713,7 +6125,11 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
     _meterSubscription?.cancel();
     _clock?.cancel();
     final metronome = widget.onMetronomeChanged;
-    if (metronome != null) unawaited(metronome(false, _lesson.bpm));
+    // The engine may already be gone; closing the sheet must not throw.
+    if (metronome != null) {
+      unawaited(metronome(false, _lesson.bpm).catchError((_) {}));
+    }
+    unawaited(PitchAnalyzer.instance.release().catchError((_) {}));
     super.dispose();
   }
 
@@ -6834,7 +6250,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
     _sessionHitCount += _hitCount;
     _sessionNoteCount += _lesson.events.length;
     _sessionTimingOffsets.addAll(_timingOffsets);
-    final anotherRound = _round < widget.repeatCount;
+    final anotherRound = _round < _repeats;
     final anotherLesson = _lessonIndex < widget.lessons.length - 1;
     if (anotherRound) {
       // The second pass is intentionally immediate: the click continues and
@@ -6870,6 +6286,8 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
       _timingOffsets.clear();
       _awaitingNextLesson = false;
     });
+    // One click: NEXT starts the next exercise's count-in straight away.
+    unawaited(_beginPass());
   }
 
   Future<void> _saveSession() async {
@@ -6939,7 +6357,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
       return '$_sessionHitCount / $_sessionNoteCount notes • ${_averageTiming(_sessionTimingOffsets)} ms average timing';
     }
     if (_awaitingNextLesson) {
-      return '${widget.repeatCount} passes complete. Choose NEXT when you are ready for exercise ${_lessonIndex + 2}.';
+      return '$_repeats passes complete. Choose NEXT when you are ready for exercise ${_lessonIndex + 2}.';
     }
     if (!_running) {
       return 'Scores clean pitch + timing. Fret position is your choice.';
@@ -6986,167 +6404,222 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
         : _finished
             ? 1.0
             : 0.0;
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(18, 11, 18, 18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final scrolling = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                const Icon(Icons.school_outlined, color: LostChrome.lime),
-                const SizedBox(width: 8),
-                Text(widget.customPractice ? 'CUSTOM PRACTICE' : 'DAILY DRILL',
-                    style:
-                        TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                const Spacer(),
-                if (!widget.customPractice)
-                  IconButton(
-                    tooltip: 'My practice tabs',
-                    onPressed: _running ? null : _showCustomTabs,
-                    icon: const Icon(Icons.library_music),
-                  ),
-                if (!widget.customPractice)
-                  IconButton(
-                    tooltip: 'Practice history',
-                    onPressed: _showHistory,
-                    icon: const Icon(Icons.history),
-                  ),
-              ],
-            ),
-            Text(_lesson.subtitle,
-                style: const TextStyle(
-                    color: LostChrome.lime,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.1)),
-            const SizedBox(height: 3),
-            Text(_lesson.title,
-                style:
-                    const TextStyle(fontSize: 25, fontWeight: FontWeight.w900)),
-            const SizedBox(height: 4),
-            Text(_lesson.coaching,
-                style: const TextStyle(color: Color(0xffa2d5f5))),
-            const SizedBox(height: 13),
-            Container(
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                    colors: [Color(0xee1659a5), Color(0xee081a43)]),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: LostChrome.ice, width: 1.2),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x5539bfff), blurRadius: 15)
-                ],
+            const Icon(Icons.school_outlined, color: LostChrome.lime),
+            const SizedBox(width: 8),
+            Text(widget.customPractice ? 'CUSTOM PRACTICE' : 'DAILY DRILL',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+            const Spacer(),
+            if (!widget.customPractice)
+              IconButton(
+                tooltip: 'My practice tabs',
+                onPressed: _running ? null : _showCustomTabs,
+                icon: const Icon(Icons.library_music),
               ),
-              child: Column(
-                children: [
-                  Text(_headline,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          color: LostChrome.pearl,
-                          fontSize: 25,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: .5)),
-                  const SizedBox(height: 4),
-                  Text(_subheadline,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          color: LostChrome.ice, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 11),
-                  LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 7,
-                    borderRadius: BorderRadius.circular(6),
-                    color: LostChrome.lime,
-                    backgroundColor: const Color(0xff164276),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                      '${_lesson.bpm} BPM  •  EXERCISE ${_lessonIndex + 1}/${widget.lessons.length}  •  PASS $_round/${widget.repeatCount}',
-                      style: const TextStyle(
-                          color: Color(0xffa2d5f5),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: .8)),
-                ],
+            if (!widget.customPractice)
+              IconButton(
+                tooltip: 'Practice history',
+                onPressed: _showHistory,
+                icon: const Icon(Icons.history),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Text('TABLATURE',
-                style:
-                    TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2)),
-            const SizedBox(height: 6),
-            _TablatureDisplay(
-              events: _lesson.events,
-              stringLabels: _lesson.stringLabels,
-              states: _eventStates,
-              activeIndex: _activeIndex,
-              playheadPosition: _playheadPosition,
-              active:
-                  _running && _elapsedMilliseconds >= _passCountInMilliseconds,
-            ),
-            const SizedBox(height: 13),
-            if (widget.customPractice && !_finished)
-              Text(
-                  '${_sessionHitCount + _hitCount} HIT • ${_sessionNoteCount - _sessionHitCount + _eventStates.where((s) => s == _LessonEventState.missed).length} MISSED',
-                  textAlign: TextAlign.center),
-            if (_finished && !widget.customPractice)
-              _DailyDrillResult(
-                accuracyPercent: _sessionAccuracyPercent,
-                hitCount: _sessionHitCount,
-                totalCount: _sessionNoteCount,
-                averageTimingMilliseconds:
-                    _averageTiming(_sessionTimingOffsets),
-              ),
-            const SizedBox(height: 10),
-            if (_running)
-              OutlinedButton.icon(
-                  onPressed: () {
-                    _clock?.cancel();
-                    setState(() {
-                      _running = false;
-                      _round = 1;
-                      _sessionHitCount = 0;
-                      _sessionNoteCount = 0;
-                      _sessionTimingOffsets.clear();
-                      _elapsedMilliseconds = 0;
-                      _passCountInMilliseconds = 0;
-                      _eventStates = List.filled(
-                          _lesson.events.length, _LessonEventState.pending);
-                    });
-                    unawaited(
-                        widget.onMetronomeChanged?.call(false, _lesson.bpm));
-                  },
-                  icon: const Icon(Icons.stop),
-                  label: const Text('STOP PRACTICE')),
-            if (_awaitingNextLesson)
-              FilledButton.icon(
-                onPressed: _nextLesson,
-                icon: const Icon(Icons.navigate_next),
-                label: Text(
-                    'NEXT EXERCISE ${_lessonIndex + 2}/${widget.lessons.length}'),
-              )
-            else
-              FilledButton.icon(
-                onPressed: _running
-                    ? null
-                    : _finished
-                        ? _restartSession
-                        : _startCurrentLesson,
-                icon: Icon(_finished ? Icons.replay : Icons.play_arrow),
-                label: Text(_finished
-                    ? 'RUN SESSION AGAIN'
-                    : 'START EXERCISE ${_lessonIndex + 1}/${widget.lessons.length}'),
-              ),
-            const SizedBox(height: 8),
-            const Text(
-              'Uses clean guitar pitch within each note’s timing window—not a particular string or fret. Repeated sustained pitches may count as hits.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Color(0xff8bc5e8), fontSize: 11),
-            ),
           ],
         ),
+        Text(_lesson.subtitle,
+            style: const TextStyle(
+                color: LostChrome.lime,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 1.1)),
+        const SizedBox(height: 3),
+        Text(_lesson.title,
+            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 4),
+        Text(_lesson.coaching,
+            style: const TextStyle(color: Color(0xffa2d5f5))),
+        const SizedBox(height: 13),
+        Container(
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+                colors: [Color(0xee1659a5), Color(0xee081a43)]),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: LostChrome.ice, width: 1.2),
+            boxShadow: const [
+              BoxShadow(color: Color(0x5539bfff), blurRadius: 15)
+            ],
+          ),
+          child: Column(
+            children: [
+              Text(_headline,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: LostChrome.pearl,
+                      fontSize: 25,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: .5)),
+              const SizedBox(height: 4),
+              Text(_subheadline,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: LostChrome.ice, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 11),
+              LinearProgressIndicator(
+                value: progress,
+                minHeight: 7,
+                borderRadius: BorderRadius.circular(6),
+                color: LostChrome.lime,
+                backgroundColor: const Color(0xff164276),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                  '${_lesson.bpm} BPM  •  EXERCISE ${_lessonIndex + 1}/${widget.lessons.length}  •  PASS $_round/$_repeats',
+                  style: const TextStyle(
+                      color: Color(0xffa2d5f5),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: .8)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Text('TABLATURE',
+            style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2)),
+        const SizedBox(height: 6),
+        _TablatureDisplay(
+          events: _lesson.events,
+          stringLabels: _lesson.stringLabels,
+          states: _eventStates,
+          activeIndex: _activeIndex,
+          playheadPosition: _playheadPosition,
+          active: _running && _elapsedMilliseconds >= _passCountInMilliseconds,
+        ),
+        const SizedBox(height: 13),
+        if (widget.customPractice && !_finished)
+          Text(
+              '${_sessionHitCount + _hitCount} HIT • ${_sessionNoteCount - _sessionHitCount + _eventStates.where((s) => s == _LessonEventState.missed).length} MISSED',
+              textAlign: TextAlign.center),
+        if (_finished && !widget.customPractice)
+          _DailyDrillResult(
+            accuracyPercent: _sessionAccuracyPercent,
+            hitCount: _sessionHitCount,
+            totalCount: _sessionNoteCount,
+            averageTimingMilliseconds: _averageTiming(_sessionTimingOffsets),
+          ),
+        const SizedBox(height: 8),
+        const Text(
+          'Uses clean guitar pitch within each note’s timing window—not a particular string or fret. Repeated sustained pitches may count as hits.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xff8bc5e8), fontSize: 11),
+        ),
+      ],
+    );
+    // The main button stays pinned below the scrolling lesson, so it is
+    // always on screen; Space presses it and +/- change tempo.
+    return SafeArea(
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.space): _primaryAction,
+          const SingleActivator(LogicalKeyboardKey.equal): () => _nudgeTempo(5),
+          const SingleActivator(LogicalKeyboardKey.equal, shift: true): () =>
+              _nudgeTempo(5),
+          const SingleActivator(LogicalKeyboardKey.minus): () =>
+              _nudgeTempo(-5),
+        },
+        child: Focus(
+          autofocus: true,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 11, 18, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: SingleChildScrollView(child: scrolling)),
+                const SizedBox(height: 8),
+                _controls(),
+              ],
+            ),
+          ),
+        ),
       ),
+    );
+  }
+
+  Widget _controls() {
+    final total = widget.lessons.length;
+    final (IconData icon, String label) = _running
+        ? (Icons.stop, 'STOP PRACTICE')
+        : _awaitingNextLesson
+            ? (Icons.navigate_next, 'NEXT EXERCISE ${_lessonIndex + 2}/$total')
+            : _finished
+                ? (
+                    Icons.replay,
+                    widget.customPractice ? 'AGAIN' : 'RUN SESSION AGAIN'
+                  )
+                : (
+                    Icons.play_arrow,
+                    'START EXERCISE ${_lessonIndex + 1}/$total'
+                  );
+    Widget tempo(int by) => TextButton(
+          key: ValueKey('tempo-$by'),
+          onPressed: _running ? null : () => _nudgeTempo(by),
+          style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              minimumSize: const Size(40, 36)),
+          child: Text(by > 0 ? '+$by' : '−${-by}'),
+        );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              tempo(-5),
+              tempo(-1),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text('${_lesson.bpm} BPM',
+                    key: const ValueKey('practice-bpm'),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w900, letterSpacing: .6)),
+              ),
+              tempo(1),
+              tempo(5),
+              const SizedBox(width: 12),
+              TextButton(
+                key: const ValueKey('practice-repeats'),
+                onPressed: _running ? null : _cycleRepeats,
+                child: Text('×$_repeats PASSES'),
+              ),
+            ])),
+        const SizedBox(height: 4),
+        Row(children: [
+          Expanded(
+            child: _running
+                ? OutlinedButton.icon(
+                    onPressed: _primaryAction,
+                    icon: Icon(icon),
+                    label: Text(label))
+                : FilledButton.icon(
+                    onPressed: _primaryAction,
+                    icon: Icon(icon),
+                    label: Text(label)),
+          ),
+          if (_finished) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('practice-again-faster'),
+                onPressed: () => _again(faster: 5),
+                icon: const Icon(Icons.speed),
+                label: const Text('AGAIN +5 BPM'),
+              ),
+            ),
+          ],
+        ]),
+      ],
     );
   }
 }
@@ -7841,6 +7314,7 @@ class TrackProject {
     this.tempoConfidence,
     this.tempoCandidates = const [],
     this.tempoConfirmed = false,
+    this.openedAt,
   });
 
   factory TrackProject.fromJson(Map<String, dynamic> json) => TrackProject(
@@ -7865,11 +7339,19 @@ class TrackProject {
                 .map(TempoCandidate.fromJson)
                 .toList(growable: false),
         tempoConfirmed: json['tempo_confirmed'] as bool? ?? false,
+        openedAt: json['opened_at_ms'] is int
+            ? DateTime.fromMillisecondsSinceEpoch(json['opened_at_ms'] as int)
+            : null,
       );
 
   final String id;
   final String name;
   final DateTime createdAt;
+
+  /// When the project was last selected; the Studio reopens the most recent.
+  final DateTime? openedAt;
+
+  DateTime get lastUsed => openedAt ?? createdAt;
   final List<TrackLane> tracks;
   final int bpm;
   final String timeSignature;
@@ -7891,11 +7373,13 @@ class TrackProject {
     double? tempoConfidence,
     List<TempoCandidate>? tempoCandidates,
     bool? tempoConfirmed,
+    DateTime? openedAt,
   }) =>
       TrackProject(
         id: id,
         name: name ?? this.name,
         createdAt: createdAt,
+        openedAt: openedAt ?? this.openedAt,
         tracks: tracks ?? this.tracks,
         bpm: bpm ?? this.bpm,
         timeSignature: timeSignature ?? this.timeSignature,
@@ -7923,6 +7407,7 @@ class TrackProject {
           'tempo_candidates':
               tempoCandidates.map((candidate) => candidate.toJson()).toList(),
         'tempo_confirmed': tempoConfirmed,
+        if (openedAt != null) 'opened_at_ms': openedAt!.millisecondsSinceEpoch,
       };
 }
 
@@ -7972,8 +7457,12 @@ class TrackManagerSheet extends StatefulWidget {
     required this.catalog,
     required this.toneSnapshot,
     TrackProjectStore? store,
+    this.active = true,
     super.key,
   }) : store = store ?? TrackProjectStore();
+
+  /// False while another workspace is showing: live meters are not drawn.
+  final bool active;
 
   final ControlClient client;
   final CatalogClient catalog;
@@ -7999,13 +7488,17 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
   var _stoppingTransport = false;
   Timer? _playheadTimer;
   var _transportPlaying = false;
+
+  /// The backing track being previewed through the transport, if any.
+  final _backingPreview = ValueNotifier<String?>(null);
   var _transportLooping = false;
   var _transportGeneration = 0;
   var _transportPositionSeconds = 0.0;
   StreamSubscription<MeterSnapshot>? _meterSubscription;
   String? _armedTrackId;
   String? _countingInTrackId;
-  var _liveInputLevel = 0.0;
+  final _liveInputLevel = ValueNotifier<double>(0);
+  bool _visualActive = true;
   String? _selectedTimelineTrackId;
   String? _selectedTimelineClipId;
   TimelineClip? _clipClipboard;
@@ -8025,13 +7518,28 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     _load();
     _meterSubscription = widget.client.meters.listen((meter) {
       final normalized = ((meter.inputDb + 60) / 60).clamp(0.0, 1.0);
-      if (mounted) setState(() => _liveInputLevel = normalized);
+      // Hidden, or no visible change: don't rebuild the whole Studio.
+      if (!mounted ||
+          !widget.active ||
+          !_visualActive ||
+          (normalized - _liveInputLevel.value).abs() < .01) {
+        return;
+      }
+      _liveInputLevel.value = normalized;
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visualActive = TickerMode.valuesOf(context).enabled;
   }
 
   @override
   void dispose() {
     _stopTransport(repaint: false);
+    _backingPreview.dispose();
+    _liveInputLevel.dispose();
     _timelineScroll.dispose();
     _timelineSaveTimer?.cancel();
     _meterSubscription?.cancel();
@@ -8109,6 +7617,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     if (repaint && mounted) {
       setState(() {
         _transportPlaying = false;
+        _backingPreview.value = null;
         _nativeCountInSeconds = 0;
       });
     }
@@ -8187,20 +7696,32 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
           if (!mounted || generation != _transportGeneration) return;
           final rate = (status['sample_rate'] as num?)?.toDouble() ?? 48000;
           final playing = status['playing'] == true;
-          setState(() {
+          void updateStatus() {
             _transportPositionSeconds =
                 (status['position_frames'] as num).toDouble() / rate;
             _transportPlaying = playing;
+            if (!playing) _backingPreview.value = null;
             _nativeCountInSeconds =
                 ((status['count_in_frames'] as num? ?? 0).toDouble() / rate)
                     .ceil();
-          });
+          }
+          if (widget.active && _visualActive) {
+            setState(updateStatus);
+          } else {
+            updateStatus();
+          }
           if (!playing) {
             _playheadTimer?.cancel();
             await _stopTransport();
           }
         } catch (error) {
-          if (mounted) setState(() => _error = 'Transport status: $error');
+          if (mounted) {
+            if (widget.active && _visualActive) {
+              setState(() => _error = 'Transport status: $error');
+            } else {
+              _error = 'Transport status: $error';
+            }
+          }
         } finally {
           polling = false;
         }
@@ -8212,9 +7733,48 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         setState(() {
           _error = 'Could not start timeline: $error';
           _transportPlaying = false;
+          _backingPreview.value = null;
         });
       }
     }
+  }
+
+  Future<void> _toggleLoop() async {
+    if (_recordingTrackId != null) return;
+    final looping = !_transportLooping;
+    try {
+      if (_transportPlaying) {
+        await widget.client
+            .timelineCommand('timeline_loop', {'enabled': looping});
+      }
+      if (mounted) setState(() => _transportLooping = looping);
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Loop: $error');
+    }
+  }
+
+  /// Keyboard shortcuts, routed here by the main screen while the Studio is
+  /// showing (see `_shortcuts` there).
+  Map<ShortcutActivator, VoidCallback> get keyBindings {
+    final project = _project;
+    return {
+      const SingleActivator(LogicalKeyboardKey.space): () => unawaited(
+          _transportPlaying || _recordingTrackId != null
+              ? _stopTransport()
+              : _playTracks(project?.tracks ?? const [])),
+      const SingleActivator(LogicalKeyboardKey.keyR): () =>
+          unawaited(_recordTimeline()),
+      const SingleActivator(LogicalKeyboardKey.keyL): () =>
+          unawaited(_toggleLoop()),
+      const SingleActivator(LogicalKeyboardKey.keyS): _splitSelectedClip,
+      const SingleActivator(LogicalKeyboardKey.delete): _deleteSelectedClip,
+      const SingleActivator(LogicalKeyboardKey.backspace): _deleteSelectedClip,
+      const SingleActivator(LogicalKeyboardKey.keyC, control: true):
+          _copySelectedClip,
+      const SingleActivator(LogicalKeyboardKey.keyX, control: true):
+          _cutSelectedClip,
+      const SingleActivator(LogicalKeyboardKey.keyV, control: true): _pasteClip,
+    };
   }
 
   Future<void> _recordTimeline() async {
@@ -8284,7 +7844,12 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     if (!mounted) return;
     setState(() {
       _projects = projects;
-      _selectedProjectId = projects.isEmpty ? null : projects.first.id;
+      // Reopen the project used last (or the newest), not the oldest.
+      _selectedProjectId = projects.isEmpty
+          ? null
+          : projects
+              .reduce((a, b) => b.lastUsed.isAfter(a.lastUsed) ? b : a)
+              .id;
       _loading = false;
     });
   }
@@ -8844,18 +8409,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         return;
       }
       if (selected == null || !mounted) return;
-      final lane = TrackLane(
-        id: 'track-${DateTime.now().microsecondsSinceEpoch}',
-        name:
-            'Backing ${project.tracks.where((track) => track.input == TrackInput.backing).length + 1}',
-        input: TrackInput.backing,
-        takePath: selected.path,
-        durationSeconds: selected.durationSeconds.toDouble(),
-        toneSnapshot:
-            '${selected.genre} • ${selected.bpm} BPM • ${selected.style}',
-      );
-      await _replaceProject(
-          project.copyWith(tracks: [...project.tracks, lane]));
+      await _addBackingLane(selected);
     } catch (error) {
       if (mounted) {
         setState(() => _error = 'Could not attach backing track: $error');
@@ -8863,6 +8417,22 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     } finally {
       if (mounted) setState(() => _busyTrackId = null);
     }
+  }
+
+  /// A backing track as a new lane of the open project.
+  Future<void> _addBackingLane(BackingTrack backing) async {
+    final project = _project;
+    if (project == null) return;
+    final lane = TrackLane(
+      id: 'track-${DateTime.now().microsecondsSinceEpoch}',
+      name:
+          'Backing ${project.tracks.where((track) => track.input == TrackInput.backing).length + 1}',
+      input: TrackInput.backing,
+      takePath: backing.path,
+      durationSeconds: backing.durationSeconds.toDouble(),
+      toneSnapshot: '${backing.genre} • ${backing.bpm} BPM • ${backing.style}',
+    );
+    await _replaceProject(project.copyWith(tracks: [...project.tracks, lane]));
   }
 
   Future<void> _showStudioBackingGenerator(
@@ -8887,14 +8457,23 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
           preset: source.toneSnapshot ?? widget.toneSnapshot,
         ),
         initialBpm: project.bpm,
-        onPlay: (path) => _playTracks([
-          TrackLane(
-            id: 'preview-backing',
-            name: 'Preview backing',
-            input: TrackInput.backing,
-            takePath: path,
-          ),
-        ]),
+        onAdd: (backing) async {
+          await _addBackingLane(backing);
+          if (mounted) Navigator.pop(context);
+        },
+        playing: _backingPreview,
+        onStop: () => unawaited(_stopTransport()),
+        onPlay: (path) async {
+          await _playTracks([
+            TrackLane(
+              id: 'preview-backing',
+              name: 'Preview backing',
+              input: TrackInput.backing,
+              takePath: path,
+            ),
+          ]);
+          if (_transportPlaying) _backingPreview.value = path;
+        },
       ),
     );
   }
@@ -9017,8 +8596,11 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
   Future<void> _duplicateTrack(TrackLane track) async {
     final project = _project;
     if (project == null) return;
+    // An exact copy of the arrangement: every clip with its splits, trims and
+    // position (each with a new id), not just the lane's original take.
+    final stamp = DateTime.now().microsecondsSinceEpoch;
     final duplicate = TrackLane(
-      id: 'track-${DateTime.now().microsecondsSinceEpoch}',
+      id: 'track-$stamp',
       name: '${track.name} copy',
       input: track.input,
       takePath: track.takePath,
@@ -9028,9 +8610,13 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
       playbackSource: track.playbackSource,
       volume: track.volume,
       pan: track.pan,
-      clipStartSeconds: math.min(30, track.clipStartSeconds + 1),
+      clipStartSeconds: track.clipStartSeconds,
       toneSnapshot: track.toneSnapshot,
       riffId: track.riffId,
+      clips: [
+        for (final (i, clip) in track.timelineClips.indexed)
+          clip.copyWith(id: 'clip-$stamp-$i'),
+      ],
     );
     await _replaceProject(
         project.copyWith(tracks: [...project.tracks, duplicate]));
@@ -9165,12 +8751,23 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     });
     try {
       final take = snapshot;
+      // A new take goes after what is already on the lane; it never replaces
+      // earlier takes.
+      final existing = track.timelineClips;
+      final startMilliseconds = existing.isEmpty
+          ? (track.clipStartSeconds * 1000).round()
+          : existing
+              .map((c) =>
+                  c.timelineStartMilliseconds +
+                  c.sourceEndMilliseconds -
+                  c.sourceStartMilliseconds)
+              .reduce(math.max);
       final clip = TimelineClip(
           id: 'clip-${DateTime.now().microsecondsSinceEpoch}',
           takePath: take.processedPath,
           cleanTakePath: take.cleanPath,
           sourceDurationMilliseconds: (take.durationSeconds * 1000).round(),
-          timelineStartMilliseconds: (track.clipStartSeconds * 1000).round(),
+          timelineStartMilliseconds: startMilliseconds,
           sourceStartMilliseconds: (selection.start * 1000).round(),
           sourceEndMilliseconds: (selection.end * 1000).round(),
           riffId: take.id,
@@ -9186,7 +8783,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   takePath: take.processedPath,
                   cleanTakePath: take.cleanPath,
                   durationSeconds: take.durationSeconds,
-                  clips: [clip]).copyWith(
+                  clips: [...existing, clip]).copyWith(
                   playbackSource: item.recordMode == TrackRecordMode.diOnly
                       ? TrackPlaybackSource.di
                       : TrackPlaybackSource.rig,
@@ -9628,7 +9225,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
             const SizedBox(width: 3),
             IconButton(
               tooltip:
-                  'Timeline Record/Stop — hold for recording alignment (3 minute max)',
+                  'Record/Stop (R) — hold for recording alignment (3 minute max)',
               onPressed: _recordTimeline,
               onLongPress: _recordingSettings,
               icon: Icon(
@@ -9638,7 +9235,9 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   color: const Color(0xffff7892)),
             ),
             IconButton(
-              tooltip: _transportPlaying ? 'Stop project' : 'Play project',
+              tooltip: _transportPlaying
+                  ? 'Stop project (Space)'
+                  : 'Play project (Space)',
               onPressed: _transportPlaying
                   ? _stopTransport
                   : () => _playTracks(project?.tracks ?? const []),
@@ -9651,24 +9250,10 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                       : LostChrome.lime),
             ),
             IconButton(
-              tooltip:
-                  _transportLooping ? 'Turn project loop off' : 'Loop project',
-              onPressed: _recordingTrackId != null
-                  ? null
-                  : () async {
-                      final looping = !_transportLooping;
-                      try {
-                        if (_transportPlaying) {
-                          await widget.client.timelineCommand(
-                              'timeline_loop', {'enabled': looping});
-                        }
-                        if (mounted) {
-                          setState(() => _transportLooping = looping);
-                        }
-                      } catch (error) {
-                        if (mounted) setState(() => _error = 'Loop: $error');
-                      }
-                    },
+              tooltip: _transportLooping
+                  ? 'Turn project loop off (L)'
+                  : 'Loop project (L)',
+              onPressed: _recordingTrackId != null ? null : _toggleLoop,
               icon: Icon(Icons.repeat_rounded,
                   color: _transportLooping ? LostChrome.lime : LostChrome.ice),
             ),
@@ -9687,11 +9272,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 icon: const Icon(Icons.create_new_folder_outlined)),
           ]),
         ),
-        const SizedBox(height: 7),
-        const Text(
-            'Record to the timeline or recover a recent take. Stereo playback shares the guitar output. Hold Record for delay compensation; takes are limited to 3 minutes.',
-            style: TextStyle(color: Color(0xffa2d5f5), fontSize: 11)),
-        const SizedBox(height: 10),
+        // (How recording works is in the Record button's tooltip.)
+        const SizedBox(height: 8),
         if (project == null)
           Expanded(child: _TrackEmpty(onNewProject: _newProject))
         else ...[
@@ -9703,7 +9285,11 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 await _stopTransport();
                 if (_recordingTrackId != null) return;
               }
-              if (mounted) setState(() => _selectedProjectId = id);
+              if (!mounted) return;
+              await _persist([
+                for (final p in _projects)
+                  p.id == id ? p.copyWith(openedAt: DateTime.now()) : p
+              ], selected: id);
             },
           ),
           const SizedBox(height: 8),
@@ -9750,56 +9336,65 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
             child: ListView.separated(
               itemCount: project.tracks.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, index) => _TrackLaneCard(
-                key: ValueKey(project.tracks[index].id),
-                track: project.tracks[index],
-                busy: _busyTrackId == project.tracks[index].id,
-                armed: _armedTrackId == project.tracks[index].id,
-                countingIn: _countingInTrackId == project.tracks[index].id,
-                liveLevel: project.tracks[index].input == TrackInput.guitar
-                    ? _liveInputLevel
-                    : 0,
-                playheadSeconds: _transportPositionSeconds,
-                loadWaveform: widget.client.riffWaveform,
-                onInputChanged: (input) =>
-                    _changeInput(project.tracks[index], input),
-                onRecord: () => _record(project.tracks[index]),
-                onPlay: () => _playTracks([project.tracks[index]]),
-                onSettings: () => _openTrackControls(project.tracks[index]),
-                onReamp: () => _reampTrack(project.tracks[index]),
-                onTabs: () async {
-                  if (_recordingTrackId != null) {
-                    setState(() => _error =
-                        'Stop and save the recording before opening tabs.');
-                    return;
-                  }
-                  await _stopTransport();
-                  if (!mounted || !context.mounted) return;
-                  await showAeroControlBay<void>(
-                    context,
-                    title: 'Guitar Tabs',
-                    icon: Icons.queue_music_rounded,
-                    child: GuitarTranscriptionSheet(
-                      catalog: widget.catalog,
-                      clips: project.tracks[index].timelineClips,
-                      bpm: project.bpm,
-                      client: widget.client,
-                    ),
-                  );
-                },
-                onTrim: () => _trimExistingTrack(project.tracks[index]),
-                onBacking: () => _attachBackingTrack(project.tracks[index]),
-                onDuplicate: () => _duplicateTrack(project.tracks[index]),
-                onMute: () => _updateTrack(
-                    project.tracks[index],
-                    project.tracks[index]
-                        .copyWith(muted: !project.tracks[index].muted)),
-                onSolo: () => _updateTrack(
-                    project.tracks[index],
-                    project.tracks[index]
-                        .copyWith(solo: !project.tracks[index].solo)),
-                onRemove: () => _removeTrack(project.tracks[index]),
-              ),
+              itemBuilder: (_, index) {
+                Widget card(double liveLevel) => _TrackLaneCard(
+                  key: ValueKey(project.tracks[index].id),
+                  track: project.tracks[index],
+                  busy: _busyTrackId == project.tracks[index].id,
+                  armed: _armedTrackId == project.tracks[index].id,
+                  countingIn: _countingInTrackId == project.tracks[index].id,
+                  liveLevel: liveLevel,
+                  playheadSeconds: _transportPositionSeconds,
+                  loadWaveform: widget.client.riffWaveform,
+                  onInputChanged: (input) =>
+                      _changeInput(project.tracks[index], input),
+                  onRecord: () => _record(project.tracks[index]),
+                  onPlay: () => _playTracks([project.tracks[index]]),
+                  playing: _transportPlaying && _recordingTrackId == null,
+                  onStop: () => unawaited(_stopTransport()),
+                  onSettings: () => _openTrackControls(project.tracks[index]),
+                  onReamp: () => _reampTrack(project.tracks[index]),
+                  onTabs: () async {
+                    if (_recordingTrackId != null) {
+                      setState(() => _error =
+                          'Stop and save the recording before opening tabs.');
+                      return;
+                    }
+                    await _stopTransport();
+                    if (!mounted || !context.mounted) return;
+                    await showAeroControlBay<void>(
+                      context,
+                      title: 'Guitar Tabs',
+                      icon: Icons.queue_music_rounded,
+                      child: GuitarTranscriptionSheet(
+                        catalog: widget.catalog,
+                        clips: project.tracks[index].timelineClips,
+                        bpm: project.bpm,
+                        client: widget.client,
+                      ),
+                    );
+                  },
+                  onTrim: () => _trimExistingTrack(project.tracks[index]),
+                  onBacking: () => _attachBackingTrack(project.tracks[index]),
+                  onDuplicate: () => _duplicateTrack(project.tracks[index]),
+                  onMute: () => _updateTrack(
+                      project.tracks[index],
+                      project.tracks[index]
+                          .copyWith(muted: !project.tracks[index].muted)),
+                  onSolo: () => _updateTrack(
+                      project.tracks[index],
+                      project.tracks[index]
+                          .copyWith(solo: !project.tracks[index].solo)),
+                  onRemove: () => _removeTrack(project.tracks[index]),
+                );
+                return project.tracks[index].input == TrackInput.guitar
+                    ? ValueListenableBuilder<double>(
+                        key: ValueKey(project.tracks[index].id),
+                        valueListenable: _liveInputLevel,
+                        builder: (_, level, __) => card(level),
+                      )
+                    : card(0);
+              },
             ),
           ),
           const SizedBox(height: 9),
@@ -9868,17 +9463,134 @@ class _TrackControlValues {
   final double pan;
 }
 
-Future<Process> _startLocalAudioPlayback(String path) async {
-  try {
-    return await Process.start('pw-play', [path]);
-  } on ProcessException {
+/// Plays one local audio file at a time: starting a clip stops the one
+/// before it, so clips never pile up on top of each other. [playing] names
+/// what is playing (an owner key, or the path), so any play button can turn
+/// into a stop button while its own clip plays.
+class LocalPlayback {
+  LocalPlayback._();
+  static final instance = LocalPlayback._();
+
+  final playing = ValueNotifier<String?>(null);
+  Process? _process;
+  var _generation = 0;
+
+  bool isPlaying(String owner) => playing.value == owner;
+
+  /// Starts [path] and returns its process; the clip is stopped with [stop]
+  /// or by the next [start].
+  Future<Process> start(String path, {String? owner}) async {
+    stop();
+    final generation = ++_generation;
+    final process = await _spawn(path);
+    if (generation != _generation) {
+      // Another clip was started or stopped while this one was launching.
+      process.kill();
+      return process;
+    }
+    _process = process;
+    playing.value = owner ?? path;
+    unawaited(process.exitCode.then((_) {
+      if (identical(_process, process)) {
+        _process = null;
+        playing.value = null;
+      }
+    }));
+    return process;
+  }
+
+  /// Starts [path] for a play button keyed [owner]; output is discarded.
+  Future<void> play(String path, {String? owner}) async {
+    final process = await start(path, owner: owner);
+    unawaited(process.stdout.drain());
+    unawaited(process.stderr.drain());
+  }
+
+  void stop() {
+    _generation++;
+    _process?.kill();
+    _process = null;
+    playing.value = null;
+  }
+
+  static Future<Process> _spawn(String path) async {
     try {
-      return await Process.start('aplay', [path]);
+      return await Process.start('pw-play', [path]);
     } on ProcessException {
-      throw const EngineException(
-          'Install PipeWire tools (pw-play) or ALSA utilities (aplay)');
+      try {
+        return await Process.start('aplay', [path]);
+      } on ProcessException {
+        throw const EngineException(
+            'Install PipeWire tools (pw-play) or ALSA utilities (aplay)');
+      }
     }
   }
+}
+
+Future<Process> _startLocalAudioPlayback(String path) =>
+    LocalPlayback.instance.start(path);
+
+/// A play button that shows STOP while its own clip ([owner]) is playing.
+class PlayStopButton extends StatelessWidget {
+  const PlayStopButton({
+    required this.owner,
+    required this.tooltip,
+    required this.onPlay,
+    this.icon = Icons.play_arrow,
+    this.color,
+    this.playing,
+    this.onStop,
+    super.key,
+  });
+
+  final String owner;
+  final String tooltip;
+  final VoidCallback? onPlay;
+  final IconData icon;
+  final Color? color;
+
+  /// What is playing; defaults to [LocalPlayback].
+  final ValueListenable<String?>? playing;
+  final VoidCallback? onStop;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String?>(
+        valueListenable: playing ?? LocalPlayback.instance.playing,
+        builder: (context, now, _) {
+          final mine = now == owner;
+          return IconButton(
+            tooltip: mine ? 'Stop' : tooltip,
+            onPressed: mine ? (onStop ?? LocalPlayback.instance.stop) : onPlay,
+            icon: Icon(mine ? Icons.stop : icon,
+                color: mine ? const Color(0xffff7892) : color),
+          );
+        },
+      );
+}
+
+/// The most recent playing in a take, from its waveform peaks: back from the
+/// last loud point to the last pause of four seconds or more, with half a
+/// second either side. Null if the take is silent.
+RangeValues? latestPlaying(List<double> peaks, double seconds) {
+  if (peaks.isEmpty || seconds <= 0) return null;
+  final loudest = peaks.reduce(math.max);
+  if (loudest <= .01) return null;
+  final threshold = loudest * .08;
+  final perPoint = seconds / peaks.length;
+  final last = peaks.lastIndexWhere((p) => p > threshold);
+  var first = last;
+  var quiet = 0.0;
+  for (var i = last - 1; i >= 0; i--) {
+    if (peaks[i] > threshold) {
+      first = i;
+      quiet = 0;
+    } else {
+      quiet += perPoint;
+      if (quiet >= 4) break;
+    }
+  }
+  return RangeValues(math.max(0, first * perPoint - .5),
+      math.min(seconds, (last + 1) * perPoint + .5));
 }
 
 class _GuitarTakeTrimDialog extends StatefulWidget {
@@ -9923,7 +9635,16 @@ class _GuitarTakeTrimDialogState extends State<_GuitarTakeTrimDialog> {
     if (load == null) return;
     try {
       final waveform = await load();
-      if (mounted) setState(() => _waveform = waveform);
+      if (!mounted) return;
+      setState(() {
+        _waveform = waveform;
+        // With no range given, start on the most recent playing rather than
+        // the whole buffer, so a short riff needs no dragging.
+        if (widget.initialRange == null) {
+          final region = latestPlaying(waveform, widget.availableSeconds);
+          if (region != null) _range = region;
+        }
+      });
     } catch (_) {
       // A waveform is helpful context, not a reason to block trimming.
     }
@@ -10943,6 +10664,8 @@ class _TrackLaneCard extends StatelessWidget {
     required this.onInputChanged,
     required this.onRecord,
     required this.onPlay,
+    this.playing = false,
+    this.onStop,
     required this.onSettings,
     required this.onReamp,
     required this.onTabs,
@@ -10963,6 +10686,10 @@ class _TrackLaneCard extends StatelessWidget {
   final ValueChanged<TrackInput> onInputChanged;
   final VoidCallback onRecord;
   final VoidCallback onPlay;
+
+  /// The transport is playing; the play button stops it.
+  final bool playing;
+  final VoidCallback? onStop;
   final VoidCallback onSettings;
   final VoidCallback onReamp;
   final VoidCallback onTabs;
@@ -11051,7 +10778,9 @@ class _TrackLaneCard extends StatelessWidget {
                   top: 5,
                   child: Text(
                       track.hasTake
-                          ? '${track.durationSeconds?.toStringAsFixed(1)} SEC TAKE'
+                          // What is on the timeline, not the length of the
+                          // recording it was cut from.
+                          ? '${track.timelineClips.length} CLIP${track.timelineClips.length == 1 ? '' : 'S'} • ${shortDuration(track.timelineClips.fold<int>(0, (sum, c) => sum + c.sourceEndMilliseconds - c.sourceStartMilliseconds) / 1000).toUpperCase()}'
                           : 'EMPTY TIMELINE',
                       style: TextStyle(
                           color: track.hasTake
@@ -11105,9 +10834,12 @@ class _TrackLaneCard extends StatelessWidget {
                               : LostChrome.ice.withValues(alpha: .45)),
                 ),
                 IconButton(
-                  tooltip: 'Play this track',
-                  onPressed: track.hasTake ? onPlay : null,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                  tooltip: playing ? 'Stop' : 'Play this track',
+                  onPressed: playing ? onStop : (track.hasTake ? onPlay : null),
+                  icon: Icon(
+                      playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                      size: 19,
+                      color: playing ? const Color(0xffff7892) : null),
                 ),
                 IconButton(
                   tooltip: 'Track controls',
@@ -11144,7 +10876,7 @@ class _TrackLaneCard extends StatelessWidget {
                         size: 18, color: LostChrome.lime),
                   ),
                 IconButton(
-                  tooltip: 'Duplicate this clip',
+                  tooltip: 'Duplicate this track',
                   onPressed: onDuplicate,
                   icon: const Icon(Icons.copy_rounded, size: 17),
                 ),
@@ -11355,6 +11087,84 @@ class RiffVaultSheet extends StatefulWidget {
 class _RiffVaultSheetState extends State<RiffVaultSheet> {
   late Future<List<RiffCapture>> _riffs;
   final _name = TextEditingController();
+  final _search = TextEditingController();
+
+  /// Riffs saved here, or takes the Studio saved for its tracks.
+  bool _studioTakes = false;
+
+  static bool _isStudioTake(RiffCapture riff) =>
+      riff.id.startsWith('riff-timeline-') || riff.name.contains(' • ');
+
+  Future<void> _rename(RiffCapture riff) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) =>
+          _NameDialog(title: 'Rename riff', initial: riff.name),
+    );
+    if (name == null || name.trim().isEmpty || name.trim() == riff.name) {
+      return;
+    }
+    try {
+      final riffs =
+          await widget.client.updateRiff('rename_riff', riff.id, name: name);
+      if (mounted) {
+        setState(() {
+          _riffs = Future.value(riffs);
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  /// Copies the rig recording (and the clean DI beside it) into
+  /// ~/Music/Aero DSP, where other apps can use them.
+  Future<void> _export(RiffCapture riff) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final folder = await exportRiff(riff);
+      messenger.showSnackBar(SnackBar(
+        content: Text('Exported “${riff.name}” to $folder'),
+        action: SnackBarAction(
+          label: 'SHOW',
+          onPressed: () => unawaited(Process.run('xdg-open', [folder])
+              .catchError((_) => ProcessResult(0, 1, '', ''))),
+        ),
+      ));
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Could not export: $error');
+    }
+  }
+
+  /// No confirmation: UNDO puts it back. Studio clips keep their audio.
+  Future<void> _remove(RiffCapture riff) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final riffs = await widget.client.updateRiff('remove_riff', riff.id);
+      if (!mounted) return;
+      setState(() {
+        _riffs = Future.value(riffs);
+      });
+      messenger.showSnackBar(SnackBar(
+        content: Text('Removed “${riff.name}”'),
+        action: SnackBarAction(
+          label: 'UNDO',
+          onPressed: () async {
+            final restored =
+                await widget.client.updateRiff('restore_riff', riff.id);
+            if (mounted) {
+              setState(() {
+                _riffs = Future.value(restored);
+              });
+            }
+          },
+        ),
+      ));
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
   bool _saving = false;
   String? _error;
 
@@ -11367,6 +11177,7 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
   @override
   void dispose() {
     _name.dispose();
+    _search.dispose();
     super.dispose();
   }
 
@@ -11376,13 +11187,19 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
       _error = null;
     });
     try {
-      await widget.client.saveRiff(_name.text);
+      final typed = _name.text.trim();
+      final riff = await widget.client.saveRiff(
+          typed.isEmpty ? 'Riff ${timestampName(DateTime.now())}' : typed,
+          autoTrim: true);
       _name.clear();
       if (mounted) {
         setState(() {
           _saving = false;
           _riffs = widget.client.listRiffs();
         });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'Saved “${riff.name}” (${shortDuration(riff.durationSeconds)})')));
       }
     } catch (error) {
       if (mounted) {
@@ -11396,17 +11213,9 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
 
   Future<void> _play(String path) async {
     try {
-      final player = await Process.start('pw-play', [path]);
-      unawaited(player.stdout.drain());
-      unawaited(player.stderr.drain());
-    } on ProcessException {
-      try {
-        final player = await Process.start('aplay', [path]);
-        unawaited(player.stdout.drain());
-        unawaited(player.stderr.drain());
-      } on ProcessException {
-        if (mounted) setState(() => _error = 'No audio player is available');
-      }
+      await LocalPlayback.instance.play(path);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
     }
   }
 
@@ -11418,27 +11227,14 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(children: [
-                const Icon(Icons.bookmark_added_outlined,
-                    color: LostChrome.lime),
-                const SizedBox(width: 8),
-                const Text('RIFF VAULT',
-                    style:
-                        TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                const Spacer(),
-              ]),
-              const Text(
-                  'Save up to the most recent 3 minutes as clean DI and your current rig.',
-                  style: TextStyle(color: Color(0xffa2d5f5))),
-              const SizedBox(height: 8),
-              Row(children: [
                 Expanded(
                     child: TextField(
                         controller: _name,
                         maxLength: 64,
                         decoration: const InputDecoration(
                             counterText: '',
-                            labelText: 'Riff name (optional)',
-                            hintText: 'Untitled Riff'))),
+                            labelText: 'Name (optional)',
+                            hintText: 'Saves what you just played'))),
                 const SizedBox(width: 8),
                 FilledButton.icon(
                     onPressed: _saving ? null : _save,
@@ -11454,9 +11250,32 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                     style:
                         TextStyle(color: Theme.of(context).colorScheme.error)),
               const SizedBox(height: 6),
-              const Text('SAVED RIFFS',
-                  style: TextStyle(
-                      fontWeight: FontWeight.w900, letterSpacing: 1.1)),
+              Row(children: [
+                SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  style:
+                      const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('RIFFS')),
+                    ButtonSegment(value: true, label: Text('STUDIO TAKES')),
+                  ],
+                  selected: {_studioTakes},
+                  onSelectionChanged: (v) =>
+                      setState(() => _studioTakes = v.single),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('riff-search'),
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search, size: 18),
+                        hintText: 'Find a riff'),
+                  ),
+                ),
+              ]),
               Expanded(
                   child: FutureBuilder<List<RiffCapture>>(
                 future: _riffs,
@@ -11464,11 +11283,29 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(child: CircularProgressIndicator());
                   }
-                  final riffs = snapshot.data ?? const [];
+                  final query = _search.text.trim().toLowerCase();
+                  final riffs = [
+                    for (final riff in snapshot.data ?? const <RiffCapture>[])
+                      if (_isStudioTake(riff) == _studioTakes &&
+                          (query.isEmpty ||
+                              riff.name.toLowerCase().contains(query) ||
+                              riff.preset.toLowerCase().contains(query)))
+                        riff
+                  ];
+                  if (riffs.isEmpty && (snapshot.data?.isNotEmpty ?? false)) {
+                    return Center(
+                        child: Text(
+                            query.isEmpty
+                                ? (_studioTakes
+                                    ? 'No Studio takes yet.'
+                                    : 'No riffs saved here yet.')
+                                : 'Nothing matches “$query”.',
+                            style: const TextStyle(color: Color(0xffa2d5f5))));
+                  }
                   if (riffs.isEmpty) {
                     return const Center(
                         child: Text(
-                            'Play a riff, then tap SAVE to preserve the last 30 seconds.',
+                            'Play a riff, then tap SAVE to keep what you just played.',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Color(0xffa2d5f5))));
                   }
@@ -11483,23 +11320,48 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                         title: Text(riff.name,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
-                            '${riff.durationSeconds.toStringAsFixed(1)} sec • ${riff.preset}',
+                            '${relativeDate(riff.createdAt)} • ${shortDuration(riff.durationSeconds)} • ${riff.preset}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis),
                         trailing: Wrap(children: [
-                          IconButton(
+                          PlayStopButton(
+                              owner: riff.cleanPath,
                               tooltip: 'Play clean DI',
-                              onPressed: () => _play(riff.cleanPath),
-                              icon: const Icon(Icons.hearing)),
-                          IconButton(
+                              onPlay: () => _play(riff.cleanPath),
+                              icon: Icons.hearing),
+                          PlayStopButton(
+                              owner: riff.processedPath,
                               tooltip: 'Play processed rig',
-                              onPressed: () => _play(riff.processedPath),
-                              icon: const Icon(Icons.graphic_eq)),
+                              onPlay: () => _play(riff.processedPath),
+                              icon: Icons.graphic_eq),
                           IconButton(
                               tooltip: 'Make backing track',
                               onPressed: () => _showBackingTracks(riff),
                               icon: const Icon(Icons.auto_awesome,
                                   color: LostChrome.lime)),
+                          IconButton(
+                              tooltip: 'Open in Tone Lab',
+                              onPressed: () => _showToneLab(riff),
+                              icon: const Icon(Icons.science_outlined,
+                                  color: LostChrome.lime)),
+                          PopupMenuButton<String>(
+                            tooltip: 'More',
+                            onSelected: (action) => switch (action) {
+                              'rename' => _rename(riff),
+                              'export' => _export(riff),
+                              _ => _remove(riff),
+                            },
+                            itemBuilder: (context) => const [
+                              PopupMenuItem(
+                                  value: 'rename', child: Text('Rename')),
+                              PopupMenuItem(
+                                  value: 'export',
+                                  child: Text('Export WAV to Music')),
+                              PopupMenuItem(
+                                  value: 'remove',
+                                  child: Text('Remove from vault')),
+                            ],
+                          ),
                         ]),
                       );
                     },
@@ -11511,6 +11373,19 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
         ),
       );
 
+  void _showToneLab(RiffCapture riff) {
+    showAeroControlBay<void>(
+      context,
+      title: 'Tone Lab',
+      icon: Icons.science_outlined,
+      heightFactor: .92,
+      child: ToneLabSheet(
+        backend: EngineToneLab(widget.client),
+        source: ToneLabSource.take(riff.cleanPath, riff.name),
+      ),
+    );
+  }
+
   void _showBackingTracks(RiffCapture riff) {
     showModalBottomSheet<void>(
       context: context,
@@ -11520,6 +11395,7 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
         child: BackingTrackSheet(
           catalog: widget.catalog,
           riff: riff,
+          estimateTempo: widget.client.estimateRiffTempo,
           onPlay: _play,
         ),
       ),
@@ -11533,13 +11409,27 @@ class BackingTrackSheet extends StatefulWidget {
     required this.riff,
     required this.onPlay,
     this.initialBpm,
+    this.playing,
+    this.onStop,
+    this.onAdd,
+    this.estimateTempo,
     super.key,
   });
+
+  /// Without [initialBpm], the riff's tempo is estimated with this.
+  final Future<TempoEstimate> Function(String cleanPath)? estimateTempo;
+
+  /// From the Studio: adds a finished backing to the project as a lane.
+  final Future<void> Function(BackingTrack backing)? onAdd;
 
   final CatalogClient catalog;
   final RiffCapture riff;
   final Future<void> Function(String path) onPlay;
   final int? initialBpm;
+
+  /// The path playing now, when [onPlay] does not use [LocalPlayback].
+  final ValueListenable<String?>? playing;
+  final VoidCallback? onStop;
 
   @override
   State<BackingTrackSheet> createState() => _BackingTrackSheetState();
@@ -11563,6 +11453,14 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
     _status = widget.catalog.backingTrackStatus();
     _tracks = widget.catalog.listBackingTracks(widget.riff.id);
     _bpm = widget.initialBpm ?? 120;
+    // From the Riff Vault there is no project tempo: use the riff's own.
+    if (widget.initialBpm == null && widget.estimateTempo != null) {
+      widget.estimateTempo!(widget.riff.cleanPath).then((estimate) {
+        if (mounted && estimate.confidence >= .3) {
+          setState(() => _bpm = estimate.bpm);
+        }
+      }).catchError((_) {});
+    }
     _poller = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
@@ -11758,10 +11656,20 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
                         subtitle: Text(status,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         trailing: isReady
-                            ? IconButton(
-                                tooltip: 'Play backing track',
-                                onPressed: () => widget.onPlay(track.path!),
-                                icon: const Icon(Icons.play_arrow))
+                            ? Wrap(children: [
+                                PlayStopButton(
+                                    owner: track.path!,
+                                    tooltip: 'Play backing track',
+                                    onPlay: () => widget.onPlay(track.path!),
+                                    playing: widget.playing,
+                                    onStop: widget.onStop),
+                                if (widget.onAdd != null)
+                                  TextButton(
+                                    key: ValueKey('add-backing-${track.path}'),
+                                    onPressed: () => widget.onAdd!(track),
+                                    child: const Text('ADD TO PROJECT'),
+                                  ),
+                              ])
                             : null,
                       );
                     },
@@ -12014,13 +11922,24 @@ class ToneMakerSheet extends StatefulWidget {
   State<ToneMakerSheet> createState() => _ToneMakerSheetState();
 }
 
+/// The last prompt and its rigs, so reopening the Tone Maker to try another
+/// rig needs no retyping or rescanning.
+String _toneMakerPrompt = '';
+AiToneRecommendation? _toneMakerResult;
+
 class _ToneMakerSheetState extends State<ToneMakerSheet> {
-  final _prompt = TextEditingController();
+  late final _prompt = TextEditingController(text: _toneMakerPrompt);
   ToneMakerStatus? _status;
-  AiToneRecommendation? _recommendation;
+  AiToneRecommendation? _recommendation = _toneMakerResult;
   int _selectedRig = 0;
   String? _error;
   bool _busy = true;
+  final _resultsKey = GlobalKey();
+
+  /// The rig tried last (applied, sheet still open), and what applying it
+  /// returned, for KEEP.
+  int? _triedRig;
+  AiToneApplication? _tried;
 
   @override
   void initState() {
@@ -12030,8 +11949,35 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
 
   @override
   void dispose() {
+    _toneMakerPrompt = _prompt.text;
     _prompt.dispose();
     super.dispose();
+  }
+
+  /// Applies the selected rig and stays open, so the next one is one click
+  /// away; UNDO goes back to the tone from before.
+  Future<void> _try() async {
+    final recommendation = _recommendation;
+    if (recommendation == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final application =
+          await widget.catalog.applyAiTone(recommendation.id, _selectedRig);
+      await widget.onApply(application);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _tried = application;
+        _triedRig = _selectedRig;
+      });
+      showUndoSnackBar(
+          context, 'Trying rig ${_selectedRig + 1}: play to hear it');
+    } catch (error) {
+      if (mounted) setState(() => _setError(error));
+    }
   }
 
   Future<void> _loadStatus() async {
@@ -12061,11 +12007,23 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
     });
     try {
       final recommendation = await widget.catalog.requestAiTone(prompt);
+      _toneMakerPrompt = prompt;
+      _toneMakerResult = recommendation;
       if (mounted) {
         setState(() {
           _recommendation = recommendation;
           _selectedRig = 0;
+          _triedRig = null;
+          _tried = null;
           _busy = false;
+        });
+        // Bring the rigs into view; the prompt fills the top of the sheet.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final results = _resultsKey.currentContext;
+          if (results != null && results.mounted) {
+            Scrollable.ensureVisible(results,
+                duration: const Duration(milliseconds: 250));
+          }
         });
       }
     } catch (error) {
@@ -12076,6 +12034,11 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
   Future<void> _apply() async {
     final recommendation = _recommendation;
     if (recommendation == null) return;
+    // Already applied by TRY: keep it without loading it again.
+    if (_tried != null && _triedRig == _selectedRig) {
+      Navigator.pop(context, _tried);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -12096,10 +12059,12 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
     _busy = false;
   }
 
+  /// An example fills the prompt and scans straight away.
   void _useExample(String value) {
     _prompt.text = value;
     _prompt.selection = TextSelection.collapsed(offset: value.length);
     setState(() => _error = null);
+    unawaited(_recommend());
   }
 
   @override
@@ -12168,6 +12133,7 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
                     ),
                     if (recommendation != null) ...[
                       const SizedBox(height: 14),
+                      SizedBox(key: _resultsKey, height: 0),
                       _AiPlanCard(
                         recommendation: recommendation,
                         selectedRig: _selectedRig,
@@ -12175,12 +12141,29 @@ class _ToneMakerSheetState extends State<ToneMakerSheet> {
                             setState(() => _selectedRig = index),
                       ),
                       const SizedBox(height: 10),
-                      FilledButton.icon(
-                        onPressed:
-                            _busy || !widget.engineConnected ? null : _apply,
-                        icon: const Icon(Icons.download_done),
-                        label: const Text('DOWNLOAD + APPLY SELECTED RIG'),
-                      ),
+                      Row(children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('tone-maker-try'),
+                            onPressed:
+                                _busy || !widget.engineConnected ? null : _try,
+                            icon: const Icon(Icons.hearing),
+                            label: Text(_triedRig == _selectedRig
+                                ? 'TRYING RIG ${_selectedRig + 1}'
+                                : 'TRY RIG ${_selectedRig + 1}'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _busy || !widget.engineConnected
+                                ? null
+                                : _apply,
+                            icon: const Icon(Icons.download_done),
+                            label: const Text('KEEP & CLOSE'),
+                          ),
+                        ),
+                      ]),
                       if (!widget.engineConnected)
                         const Padding(
                           padding: EdgeInsets.only(top: 6),
@@ -12529,7 +12512,10 @@ class _AquaTonePrompt extends StatelessWidget {
               controller: controller,
               minLines: 2,
               maxLines: 3,
-              textInputAction: TextInputAction.newline,
+              // Enter scans; the text still wraps.
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.search,
+              onSubmitted: busy ? null : (_) => onPlan(),
               style: const TextStyle(
                   color: LostChrome.pearl, fontWeight: FontWeight.w700),
               decoration: InputDecoration(
@@ -13105,10 +13091,30 @@ class _StatusDot extends StatelessWidget {
 }
 
 class _UtilityDeck extends StatefulWidget {
-  const _UtilityDeck({required this.snapshot, required this.onOpenRiffVault});
+  const _UtilityDeck({
+    required this.meters,
+    required this.onOpenRiffVault,
+    this.controls,
+    this.onCloseControls,
+    this.controlsFraction,
+    this.onControlsDrag,
+    this.onControlsDragEnd,
+  });
 
-  final MeterSnapshot snapshot;
+  final ValueListenable<MeterSnapshot> meters;
   final VoidCallback onOpenRiffVault;
+
+  /// The selected pedal's (title, icon, controls): shown where the input
+  /// scope is; null shows the scope.
+  /// The 4th field: the panel draws its own rail layout (no window chrome).
+  final (String, IconData, Widget, bool)? controls;
+  final VoidCallback? onCloseControls;
+
+  /// Share of the width for the left panel, set with the grab bar; null
+  /// makes the fish tank square.
+  final double? controlsFraction;
+  final ValueChanged<double?>? onControlsDrag;
+  final VoidCallback? onControlsDragEnd;
 
   @override
   State<_UtilityDeck> createState() => _UtilityDeckState();
@@ -13121,23 +13127,47 @@ class _UtilityDeckState extends State<_UtilityDeck> {
   late double _lastInputDb;
   late double _lastOutputDb;
   var _historyRevision = 0;
+  bool _visualsActive = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visualsActive = TickerMode.valuesOf(context).enabled;
+  }
 
   @override
   void initState() {
     super.initState();
     _inputHistory = List<double>.filled(_historyLength, 0, growable: true);
     _outputHistory = List<double>.filled(_historyLength, 0, growable: true);
-    _lastInputDb = widget.snapshot.inputDb;
-    _lastOutputDb = widget.snapshot.outputDb;
-    _appendSnapshot(widget.snapshot);
+    _lastInputDb = widget.meters.value.inputDb;
+    _lastOutputDb = widget.meters.value.outputDb;
+    _appendSnapshot(widget.meters.value);
+    widget.meters.addListener(_onMeters);
   }
 
   @override
   void didUpdateWidget(covariant _UtilityDeck oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.snapshot.inputDb != _lastInputDb ||
-        widget.snapshot.outputDb != _lastOutputDb) {
-      _appendSnapshot(widget.snapshot);
+    if (oldWidget.meters != widget.meters) {
+      oldWidget.meters.removeListener(_onMeters);
+      widget.meters.addListener(_onMeters);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.meters.removeListener(_onMeters);
+    super.dispose();
+  }
+
+  // The scope's painter listens for itself; nothing else rebuilds.
+  void _onMeters() {
+    if (!_visualsActive) return;
+    final snapshot = widget.meters.value;
+    if (snapshot.inputDb != _lastInputDb ||
+        snapshot.outputDb != _lastOutputDb) {
+      _appendSnapshot(snapshot);
     }
   }
 
@@ -13157,41 +13187,103 @@ class _UtilityDeckState extends State<_UtilityDeck> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _ChromeUtilityPanel(
-            title: 'INPUT SCOPE',
-            detail: 'LIVE // PRE NAM',
-            icon: Icons.graphic_eq,
-            accent: LostChrome.electric,
-            action: IconButton(
-              tooltip: 'Riff Vault',
-              onPressed: widget.onOpenRiffVault,
-              constraints: const BoxConstraints.tightFor(width: 25, height: 25),
-              padding: EdgeInsets.zero,
-              icon: const Icon(Icons.bookmark_added_outlined, size: 16),
+    return LayoutBuilder(builder: (context, box) {
+      final fraction = widget.controlsFraction ??
+          // Square, but never narrower than its labels need.
+          ((box.maxWidth - 14 - math.max(box.maxHeight, 240.0)) /
+                  (box.maxWidth - 14))
+              .clamp(.3, .8)
+              .toDouble();
+      final left = (box.maxWidth - 14) * fraction;
+      final controls = widget.controls;
+      return Row(
+        children: [
+          SizedBox(
+            width: left,
+            child: controls == null
+                ? _scope()
+                : controls.$4
+                    ? controls.$3
+                    : _ChromeUtilityPanel(
+                        key: const ValueKey('deck-controls'),
+                        title: controls.$1,
+                        detail: 'CONTROLS',
+                        icon: controls.$2,
+                        accent: LostChrome.electric,
+                        action: IconButton(
+                          tooltip: 'Close (show the input scope)',
+                          onPressed: widget.onCloseControls,
+                          constraints: const BoxConstraints.tightFor(
+                              width: 25, height: 25),
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.close, size: 16),
+                        ),
+                        // Pedal panels were laid out for a window; in a short
+                        // deck they keep that height and scroll.
+                        child: LayoutBuilder(
+                          builder: (context, panel) => panel.maxHeight >= 330
+                              ? controls.$3
+                              : SingleChildScrollView(
+                                  child:
+                                      SizedBox(height: 330, child: controls.$3),
+                                ),
+                        ),
+                      ),
+          ),
+          GrabBar(
+            key: const ValueKey('deck-grab'),
+            vertical: true,
+            fraction: fraction,
+            extent: box.maxWidth - 14,
+            onChanged: (value) => widget.onControlsDrag?.call(value),
+            onEnd: () => widget.onControlsDragEnd?.call(),
+            onReset: () {
+              widget.onControlsDrag?.call(null);
+              widget.onControlsDragEnd?.call();
+            },
+          ),
+          const Expanded(
+              child: KeyedSubtree(
+                  key: ValueKey('deck-tank'), child: _AeroLagoonTank())),
+        ],
+      );
+    });
+  }
+
+  Widget _scope() {
+    return _ChromeUtilityPanel(
+      title: 'INPUT SCOPE',
+      detail: 'LIVE // PRE NAM',
+      icon: Icons.graphic_eq,
+      accent: LostChrome.electric,
+      action: IconButton(
+        tooltip: 'Riff Vault',
+        onPressed: widget.onOpenRiffVault,
+        constraints: const BoxConstraints.tightFor(width: 25, height: 25),
+        padding: EdgeInsets.zero,
+        icon: const Icon(Icons.bookmark_added_outlined, size: 16),
+      ),
+      child: RepaintBoundary(
+        child: VisualValueListenableBuilder(
+          valueListenable: widget.meters,
+          builder: (context, meters, _) => CustomPaint(
+            painter: _AudioScopePainter(
+              inputHistory: _inputHistory,
+              outputHistory: _outputHistory,
+              clipped: meters.clipped,
+              revision: _historyRevision,
             ),
-            child: CustomPaint(
-              painter: _AudioScopePainter(
-                inputHistory: _inputHistory,
-                outputHistory: _outputHistory,
-                clipped: widget.snapshot.clipped,
-                revision: _historyRevision,
-              ),
-              child: const SizedBox.expand(),
-            ),
+            child: const SizedBox.expand(),
           ),
         ),
-        const SizedBox(width: 8),
-        const Expanded(child: _AeroLagoonTank()),
-      ],
+      ),
     );
   }
 }
 
 class _ChromeUtilityPanel extends StatelessWidget {
   const _ChromeUtilityPanel({
+    super.key,
     required this.title,
     required this.detail,
     required this.icon,
@@ -13274,6 +13366,18 @@ class _ChromeUtilityPanel extends StatelessWidget {
 
 enum _CyberFishShape { glider, prism, byte }
 
+/// Test-only access to the decorative tank and its raster request counts.
+@visibleForTesting
+@visibleForTesting
+class LagoonTestHarness extends StatelessWidget {
+  const LagoonTestHarness({super.key});
+
+  static ValueChanged<String>? onRasterEvent;
+
+  @override
+  Widget build(BuildContext context) => const _AeroLagoonTank();
+}
+
 enum _FishPace { steady, coast, dart, pulse }
 
 class _LagoonFish {
@@ -13314,44 +13418,72 @@ class _AeroLagoonTank extends StatefulWidget {
 }
 
 class _AeroLagoonTankState extends State<_AeroLagoonTank>
-    with SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver {
   static const _pixelWidth = 6.0;
   static const _pixelHeight = 3.0;
   static const _refreshInterval = Duration(milliseconds: 83);
 
   final _random = math.Random();
-  late final AnimationController _controller;
+  final Stopwatch _clock = Stopwatch();
   late List<_LagoonFish> _fish;
   ui.Image? _pixelFrame;
+  ui.Image? _background;
+  Size? _backgroundSize;
   Size? _rasterSize;
-  DateTime? _lastRasterizedAt;
   Timer? _rasterTimer;
   bool _isRasterizing = false;
+  bool _tickerEnabled = false;
+  bool _animationsDisabled = false;
+  bool _appResumed = true;
+  int _generation = 0;
+  int _fishCycle = 0;
+
+  bool get _visible => _tickerEnabled && _appResumed;
+  bool get _animated => _visible && !_animationsDisabled;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _fish = _spawnFish();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 12),
-    )
-      ..addStatusListener((status) {
-        if (status == AnimationStatus.completed) {
-          setState(() => _fish = _spawnFish());
-          _controller.forward(from: 0);
-        }
-      })
-      ..addListener(_schedulePixelFrame);
-    _controller.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tickerEnabled = TickerMode.valuesOf(context).enabled;
+    final animationsDisabled = MediaQuery.disableAnimationsOf(context);
+    if (_tickerEnabled != tickerEnabled ||
+        _animationsDisabled != animationsDisabled) {
+      _tickerEnabled = tickerEnabled;
+      _animationsDisabled = animationsDisabled;
+      _updateActivity();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _updateActivity();
+  }
+
+  void _updateActivity() {
+    _generation++;
+    _rasterTimer?.cancel();
+    _rasterTimer = null;
+    if (_animated) {
+      _clock.start();
+    } else {
+      _clock.stop();
+    }
+    if (_visible) _schedulePixelFrame();
   }
 
   List<_LagoonFish> _spawnFish() {
-    const colors = [
-      Color(0xff2bbdff),
-      Color(0xffff5c70),
-      Color(0xffff963d),
-    ];
+    const colors = [Color(0xff2bbdff), Color(0xffff5c70), Color(0xffff963d)];
     final count = 1 + _random.nextInt(2);
     final paceOffset = _random.nextInt(_FishPace.values.length);
     return List.generate(
@@ -13383,9 +13515,11 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _generation++;
     _rasterTimer?.cancel();
     _pixelFrame?.dispose();
-    _controller.dispose();
+    _background?.dispose();
     super.dispose();
   }
 
@@ -13393,57 +13527,110 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
     if (!size.width.isFinite || !size.height.isFinite || size.isEmpty) return;
     if (_rasterSize == size) return;
     _rasterSize = size;
+    _generation++;
     WidgetsBinding.instance.addPostFrameCallback((_) => _schedulePixelFrame());
   }
 
   void _schedulePixelFrame() {
-    if (!mounted || _isRasterizing || _rasterSize == null) return;
-    final now = DateTime.now();
-    final last = _lastRasterizedAt;
-    final remaining =
-        last == null ? Duration.zero : _refreshInterval - now.difference(last);
-    if (remaining > Duration.zero) {
-      _rasterTimer ??= Timer(remaining, () {
-        _rasterTimer = null;
-        _rasterizeLagoon();
-      });
+    if (!mounted ||
+        !_visible ||
+        _isRasterizing ||
+        _rasterSize == null ||
+        _rasterTimer != null) {
       return;
     }
-    _rasterizeLagoon();
+    _rasterTimer = Timer(Duration.zero, () {
+      _rasterTimer = null;
+      _rasterizeLagoon();
+    });
   }
 
   Future<void> _rasterizeLagoon() async {
     final size = _rasterSize;
-    if (!mounted || _isRasterizing || size == null) return;
+    if (!mounted || !_visible || _isRasterizing || size == null) return;
     _isRasterizing = true;
-    _lastRasterizedAt = DateTime.now();
+    LagoonTestHarness.onRasterEvent?.call('frame');
+    final generation = _generation;
+    final started = Stopwatch()..start();
+    var failed = false;
     final sampleWidth = math.max(1, (size.width / _pixelWidth).ceil());
     final sampleHeight = math.max(1, (size.height / _pixelHeight).ceil());
-    final recorder = ui.PictureRecorder();
-    final sampleCanvas = Canvas(recorder);
-    // Paint the full illustration onto a tiny bitmap, then let the frame
-    // painter enlarge it with nearest-neighbour sampling. This is actual
-    // raster pixelation rather than a decorative grid over vector artwork.
-    sampleCanvas.scale(1 / _pixelWidth, 1 / _pixelHeight);
-    _AeroLagoonPainter(
-      progress: AlwaysStoppedAnimation(_controller.value),
-      fish: _fish,
-    ).paint(sampleCanvas, size);
-    final picture = recorder.endRecording();
     try {
-      final nextFrame = await picture.toImage(sampleWidth, sampleHeight);
-      if (!mounted) {
+      if (_background == null || _backgroundSize != size) {
+        LagoonTestHarness.onRasterEvent?.call('background');
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)
+          ..scale(1 / _pixelWidth, 1 / _pixelHeight);
+        _AeroLagoonPainter.paintBackground(canvas, size);
+        final picture = recorder.endRecording();
+        ui.Image background;
+        try {
+          background = await picture.toImage(sampleWidth, sampleHeight);
+        } finally {
+          picture.dispose();
+        }
+        if (!mounted || !_visible || generation != _generation) {
+          background.dispose();
+          return;
+        }
+        _background?.dispose();
+        _background = background;
+        _backgroundSize = size;
+      }
+      final elapsed = _clock.elapsedMilliseconds;
+      final cycle = elapsed ~/ 12000;
+      if (cycle != _fishCycle) {
+        _fishCycle = cycle;
+        _fish = _spawnFish();
+      }
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawImage(_background!, Offset.zero, Paint());
+      canvas.scale(1 / _pixelWidth, 1 / _pixelHeight);
+      _AeroLagoonPainter(
+        progress: AlwaysStoppedAnimation((elapsed % 12000) / 12000),
+        fish: _fish,
+      ).paintForeground(canvas, size);
+      final picture = recorder.endRecording();
+      ui.Image nextFrame;
+      try {
+        nextFrame = await picture.toImage(sampleWidth, sampleHeight);
+      } finally {
+        picture.dispose();
+      }
+      if (!mounted || !_visible || generation != _generation) {
         nextFrame.dispose();
         return;
       }
       final previousFrame = _pixelFrame;
       setState(() => _pixelFrame = nextFrame);
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => previousFrame?.dispose());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => previousFrame?.dispose(),
+      );
+    } catch (error, stack) {
+      failed = true;
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'aero lagoon',
+        ),
+      );
+      return;
     } finally {
-      picture.dispose();
       _isRasterizing = false;
-      _schedulePixelFrame();
+      if (mounted && _visible && generation != _generation) {
+        _schedulePixelFrame();
+      } else if (!failed && mounted && _animated && generation == _generation) {
+        final remaining = _refreshInterval - started.elapsed;
+        _rasterTimer = Timer(
+          remaining > Duration.zero ? remaining : Duration.zero,
+          () {
+            _rasterTimer = null;
+            _rasterizeLagoon();
+          },
+        );
+      }
     }
   }
 
@@ -13452,66 +13639,75 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
     return LayoutBuilder(
       builder: (context, constraints) {
         _setRasterSize(constraints.biggest);
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              border: Border.all(color: LostChrome.ice.withValues(alpha: .9)),
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: const [
-                BoxShadow(color: Color(0x8029b9ff), blurRadius: 15),
-              ],
-            ),
-            child: Stack(
-              children: [
-                RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _pixelFrame == null
-                        ? _AeroLagoonPainter(
-                            progress: _controller,
-                            fish: _fish,
-                          )
-                        : _PixelatedLagoonFramePainter(_pixelFrame!),
-                    child: const SizedBox.expand(),
+        return RepaintBoundary(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: LostChrome.ice.withValues(alpha: .9)),
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x8029b9ff), blurRadius: 15),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _pixelFrame == null
+                          ? _AeroLagoonPainter(
+                              progress: const AlwaysStoppedAnimation(0),
+                              fish: _fish,
+                            )
+                          : _PixelatedLagoonFramePainter(_pixelFrame!),
+                      child: const SizedBox.expand(),
+                    ),
                   ),
-                ),
-                IgnorePointer(
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xaa073b7e),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(color: LostChrome.ice),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.waves,
-                                  size: 11, color: LostChrome.pearl),
-                              SizedBox(width: 4),
-                              Text('AERO LAGOON',
+                  IgnorePointer(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xaa073b7e),
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(color: LostChrome.ice),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.waves,
+                                  size: 11,
+                                  color: LostChrome.pearl,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'AERO LAGOON',
                                   style: TextStyle(
                                     color: LostChrome.pearl,
                                     fontSize: 9,
                                     fontWeight: FontWeight.w900,
                                     letterSpacing: .9,
-                                  )),
-                            ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const Spacer(),
-                        const _LagoonStatus(),
-                      ],
+                          const Spacer(),
+                          const _LagoonStatus(),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -13582,6 +13778,17 @@ class _AeroLagoonPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    _paintBackground(canvas, size);
+    paintForeground(canvas, size);
+  }
+
+  static void paintBackground(Canvas canvas, Size size) {
+    const _AeroLagoonPainter(
+      progress: AlwaysStoppedAnimation(0), fish: [],
+    )._paintBackground(canvas, size);
+  }
+
+  void _paintBackground(Canvas canvas, Size size) {
     // Keep almost the entire window usable as water, with only a thin sky
     // band above the waterline.
     final waterTop = size.height * .10;
@@ -13609,6 +13816,10 @@ class _AeroLagoonPainter extends CustomPainter {
         size.height);
     _plants(canvas, size);
     _waterLines(canvas, size, waterTop);
+  }
+
+  void paintForeground(Canvas canvas, Size size) {
+    final waterTop = size.height * .10;
     _bubbles(canvas, size, waterTop, progress.value);
     for (final swimmer in fish) {
       _drawFish(canvas, size, waterTop, swimmer, progress.value);
@@ -14368,6 +14579,8 @@ class EngineSnapshot {
     this.gateRangeDb = 80,
     this.dehissEnabled = false,
     this.dehissVisible = false,
+    this.gateVisible = true,
+    this.compressorVisible = true,
     this.dehissThresholdDb = -70,
     this.dehissFrequencyHz = 3000,
     this.dehissRangeDb = 24,
@@ -14473,6 +14686,8 @@ class EngineSnapshot {
         gateRangeDb = 80,
         dehissEnabled = false,
         dehissVisible = false,
+        gateVisible = true,
+        compressorVisible = true,
         dehissThresholdDb = -70,
         dehissFrequencyHz = 3000,
         dehissRangeDb = 24,
@@ -14580,6 +14795,9 @@ class EngineSnapshot {
       gateRangeDb: (json['gate_range_db'] as num?)?.toDouble() ?? 80,
       dehissEnabled: json['dehiss_enabled'] as bool? ?? false,
       dehissVisible: json['dehiss_visible'] as bool? ?? false,
+      // Older engines always showed the gate and compressor.
+      gateVisible: json['gate_visible'] as bool? ?? true,
+      compressorVisible: json['compressor_visible'] as bool? ?? true,
       dehissThresholdDb:
           (json['dehiss_threshold_db'] as num?)?.toDouble() ?? -70,
       dehissFrequencyHz:
@@ -14695,6 +14913,8 @@ class EngineSnapshot {
   final double gateRangeDb;
   final bool dehissEnabled;
   final bool dehissVisible;
+  final bool gateVisible;
+  final bool compressorVisible;
   final double dehissThresholdDb;
   final double dehissFrequencyHz;
   final double dehissRangeDb;
@@ -14780,6 +15000,8 @@ class EngineSnapshot {
       };
 
   bool pedalVisible(OptionalPedal pedal) => switch (pedal) {
+        OptionalPedal.gate => gateVisible,
+        OptionalPedal.compressor => compressorVisible,
         OptionalPedal.dehiss => dehissVisible,
         OptionalPedal.demud => demudVisible,
         OptionalPedal.eq => eqVisible,
@@ -15102,9 +15324,26 @@ class ControlClient {
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
 
   Stream<EngineSnapshot> get snapshots => _snapshots.stream;
+  String? _lastState;
   Stream<MeterSnapshot> get meters => _meters.stream;
 
+  /// Automatic reconnection after the engine goes away: 1 s, 2 s, then
+  /// every 5 s, until it is back or the client is disposed.
+  Timer? _retry;
+  int _retryStep = 0;
+  bool _closed = false;
+
+  void _scheduleReconnect() {
+    if (_closed) return;
+    _retry?.cancel();
+    final seconds = const [1, 2, 5][math.min(_retryStep, 2)];
+    _retryStep++;
+    _retry = Timer(Duration(seconds: seconds), connect);
+  }
+
   Future<void> connect() async {
+    _retry?.cancel();
+    if (_closed) return;
     _meterTimer?.cancel();
     await _lines?.cancel();
     _socket?.destroy();
@@ -15119,6 +15358,7 @@ class ControlClient {
           .transform(const LineSplitter())
           .listen(_handleLine,
               onDone: _disconnected, onError: (_) => _disconnected());
+      _retryStep = 0;
       _send('get_state', const {});
       _send('get_meters', const {});
       _meterTimer = Timer.periodic(
@@ -15183,6 +15423,22 @@ class ControlClient {
         timeoutMessage: 'Metronome change timed out',
       );
 
+  /// Renames, removes (out of the list, audio kept) or restores a riff;
+  /// returns the vault's list afterwards.
+  Future<List<RiffCapture>> updateRiff(String type, String id,
+      {String? name}) async {
+    final response = await _requestRaw(
+      type,
+      {'id': id, if (name != null) 'name': name},
+      timeoutMessage: 'Updating the Riff Vault timed out',
+    );
+    final payload = response['payload'] as Map<String, dynamic>;
+    return (payload['riffs'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(RiffCapture.fromJson)
+        .toList(growable: false);
+  }
+
   Future<List<RiffCapture>> listRiffs() async {
     final response = await _requestRaw(
       'list_riffs',
@@ -15214,15 +15470,19 @@ class ControlClient {
         response['payload'] as Map<String, dynamic>);
   }
 
+  /// Saves from the rolling buffer. With [autoTrim] and no explicit trim,
+  /// the engine keeps only the most recent playing, not the whole buffer.
   Future<RiffCapture> saveRiff(
     String name, {
     double? trimStartSeconds,
     double? trimEndSeconds,
+    bool autoTrim = false,
   }) async {
     final response = await _requestRaw(
       'save_riff',
       {
         'name': name,
+        if (autoTrim) 'auto_trim': true,
         if (trimStartSeconds != null) 'trim_start_seconds': trimStartSeconds,
         if (trimEndSeconds != null) 'trim_end_seconds': trimEndSeconds,
       },
@@ -15421,6 +15681,28 @@ class ControlClient {
         timeoutMessage: 'Saving the preset timed out',
       );
 
+  /// Everything a preset stores, plus the preset name, id and dirty flag:
+  /// what [restoreRig] needs to undo a change.
+  Future<Map<String, dynamic>> rigSnapshot() async =>
+      (await _requestRaw('rig_snapshot', const {},
+              timeoutMessage: 'Reading the rig timed out'))['payload']
+          as Map<String, dynamic>;
+
+  Future<void> restoreRig(Map<String, dynamic> snapshot) => _request(
+        'restore_rig',
+        snapshot,
+        timeout: const Duration(seconds: 15),
+        timeoutMessage: 'Restoring the rig timed out',
+      );
+
+  /// Saves the current rig over a saved preset (the loaded one by default),
+  /// keeping its name.
+  Future<void> updatePreset([String? id]) => _request(
+        'update_preset',
+        {if (id != null) 'id': id},
+        timeoutMessage: 'Saving the preset timed out',
+      );
+
   Future<void> newPreset() => _request(
         'new_preset',
         const {},
@@ -15503,10 +15785,17 @@ class ControlClient {
     final id = message['id'] as String?;
     final pending = id == null ? null : _pending.remove(id);
     if (message['type'] == 'state') {
-      _snapshots.add(
-          EngineSnapshot.fromJson(message['payload'] as Map<String, dynamic>));
+      // The UI polls state twice a second; an unchanged state would rebuild
+      // the whole screen for nothing.
+      final raw = jsonEncode(message['payload']);
+      if (raw != _lastState) {
+        _lastState = raw;
+        _snapshots.add(EngineSnapshot.fromJson(
+            message['payload'] as Map<String, dynamic>));
+      }
       pending?.complete(message);
-    } else if (message['type'] == 'presets') {
+    } else if (message['type'] == 'presets' ||
+        message['type'] == 'rig_snapshot') {
       pending?.complete(message);
     } else if (message['type'] == 'preview') {
       pending?.complete(message);
@@ -15535,20 +15824,60 @@ class ControlClient {
     }
     _pending.clear();
     if (!_snapshots.isClosed) {
+      _lastState = null;
       _snapshots.add(const EngineSnapshot.disconnected());
     }
     if (!_meters.isClosed) {
       _meters.add(const MeterSnapshot.silent());
     }
+    _scheduleReconnect();
   }
 
   Future<void> dispose() async {
+    _closed = true;
+    _retry?.cancel();
     await _lines?.cancel();
     _meterTimer?.cancel();
     _socket?.destroy();
     await _snapshots.close();
     await _meters.close();
   }
+}
+
+/// Shown across the top of every workspace while the engine is offline: the
+/// app keeps retrying on its own, and this says so.
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner({required this.onReconnect});
+
+  final VoidCallback onReconnect;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('offline-banner'),
+        margin: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0x33ff8a7a),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xffff8a7a)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.cloud_off, size: 16, color: Color(0xffff8a7a)),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'Audio engine offline: reconnecting automatically. Start it with tools/dev.sh if it is not running.',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+          TextButton(
+            onPressed: onReconnect,
+            child: const Text('RECONNECT NOW'),
+          ),
+        ]),
+      );
 }
 
 class EngineException implements Exception {

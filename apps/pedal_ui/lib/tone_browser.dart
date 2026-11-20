@@ -99,6 +99,7 @@ class ToneBrowser extends StatefulWidget {
     this.initialSource,
     this.onBrowseFiles,
     this.onBrowseFolder,
+    this.onPlayTest,
     super.key,
   });
 
@@ -108,6 +109,10 @@ class ToneBrowser extends StatefulWidget {
   final ToneSource? initialSource;
   final Future<void> Function(CatalogModel, ModelSlot) onSelectModel;
   final Future<void> Function(String path) onSelectCabinet;
+
+  /// Plays the test riff through the rig as it is now, so stepping through
+  /// tones with ←/→ and this button is a hands-free audition loop.
+  final Future<void> Function()? onPlayTest;
 
   /// Fallback file picker for IRs that are not indexed yet (cabinet only).
   final Future<void> Function()? onBrowseFiles;
@@ -174,8 +179,21 @@ class _ToneBrowserState extends State<ToneBrowser> {
 
   @override
   void dispose() {
+    _searchDelay?.cancel();
     _search.dispose();
     super.dispose();
+  }
+
+  /// TONE3000 searches as you type, after a short pause.
+  Timer? _searchDelay;
+
+  void _typed() {
+    setState(() {});
+    if (!_onlineSource) return;
+    _searchDelay?.cancel();
+    _searchDelay = Timer(const Duration(milliseconds: 600), () {
+      if (mounted && _search.text.trim() != _query) _commitQuery();
+    });
   }
 
   void _remember() => _toneBrowserMemory[widget.target] = _BrowserMemory(
@@ -491,6 +509,27 @@ class _ToneBrowserState extends State<ToneBrowser> {
         !_trending &&
         !_needsSignIn &&
         (_page > 1 || _hasMore || (_totalPages ?? 1) > 1);
+    // ←/→ step through tones, Space plays the test riff, Esc closes; the
+    // search field keeps these keys while it has focus.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _step(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => _step(1),
+        if (widget.onPlayTest != null)
+          const SingleActivator(LogicalKeyboardKey.space): () =>
+              unawaited(widget.onPlayTest!()),
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.maybePop(context),
+      },
+      child: Focus(
+        autofocus: true,
+        child: _scaffold(context, gears, paged),
+      ),
+    );
+  }
+
+  Widget _scaffold(
+      BuildContext context, List<(String, String)> gears, bool paged) {
     return Scaffold(
       backgroundColor: LostChrome.midnight,
       body: DecoratedBox(
@@ -522,7 +561,7 @@ class _ToneBrowserState extends State<ToneBrowser> {
                         child: TextField(
                           controller: _search,
                           textInputAction: TextInputAction.search,
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (_) => _typed(),
                           onSubmitted: (_) => _commitQuery(),
                           decoration: InputDecoration(
                             hintText: switch (widget.target) {
@@ -544,15 +583,22 @@ class _ToneBrowserState extends State<ToneBrowser> {
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Previous tone',
+                      tooltip: 'Previous tone (←)',
                       onPressed: () => _step(-1),
                       icon: const Icon(Icons.skip_previous),
                     ),
                     IconButton(
-                      tooltip: 'Next tone',
+                      tooltip: 'Next tone (→)',
                       onPressed: () => _step(1),
                       icon: const Icon(Icons.skip_next),
                     ),
+                    if (widget.onPlayTest != null)
+                      IconButton(
+                        key: const ValueKey('browser-play-test'),
+                        tooltip: 'Hear the test riff through this tone (Space)',
+                        onPressed: () => unawaited(widget.onPlayTest!()),
+                        icon: const Icon(Icons.play_circle_outline),
+                      ),
                   ],
                 ),
               ),

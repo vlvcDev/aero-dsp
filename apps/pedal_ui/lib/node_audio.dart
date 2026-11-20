@@ -363,15 +363,33 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
                             'Choose the folder containing your NAM and IR files. Node asset paths are relative to this folder.'),
                         TextField(
                             controller: root,
-                            decoration: const InputDecoration(
-                                labelText: 'Asset folder • absolute path')),
+                            decoration: InputDecoration(
+                                labelText: 'Asset folder • absolute path',
+                                suffixIcon: IconButton(
+                                    tooltip: 'Choose a folder',
+                                    icon: const Icon(Icons.folder_open),
+                                    onPressed: () async {
+                                      final chosen = await pickSystemFile(
+                                          title: 'Choose the asset folder',
+                                          directory: true);
+                                      if (chosen != null) root.text = chosen;
+                                    }))),
                         const SizedBox(height: 16),
                         TextField(
                             controller: wav,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                                 labelText: 'Preview WAV • absolute path',
                                 helperText:
-                                    'Leave blank for the bundled guitar clip')),
+                                    'Leave blank for the bundled guitar clip',
+                                suffixIcon: IconButton(
+                                    tooltip: 'Choose a WAV',
+                                    icon: const Icon(Icons.audio_file),
+                                    onPressed: () async {
+                                      final chosen = await pickSystemFile(
+                                          title: 'Choose a preview WAV',
+                                          filter: 'Wave audio | *.wav *.WAV');
+                                      if (chosen != null) wav.text = chosen;
+                                    }))),
                         const SizedBox(height: 12),
                         const Text(
                             'Preview plays through the system audio output. Live patches use the engine’s selected audio interface. NAMs must match the patch sample rate.'),
