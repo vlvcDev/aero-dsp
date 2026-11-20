@@ -93,6 +93,39 @@ class PatchLiveController extends ChangeNotifier {
     }
   }
 
+  /// Applies the current draft to the guitar. Shared by the audio bay button
+  /// and the editor's LIVE auto-apply.
+  Future<Map<String, dynamic>> applyToGuitar() async {
+    // Snapshot the draft before awaiting; later edits never change an in-flight request.
+    final payload = <String, Object?>{
+      'document': jsonDecode(document.encode()),
+      'directory': document.assetDirectory,
+      if (document.previewPath.trim().isNotEmpty)
+        'path': document.previewPath.trim(),
+    };
+    beginApply();
+    final requestGeneration = generation;
+    try {
+      final response = await client.patchRequest('apply_patch', payload);
+      // Activation belongs to this controller, which outlives the audio panel.
+      if (!disposed &&
+          generation == requestGeneration &&
+          response['revision'] is String) {
+        applied(
+            response['revision'] as String,
+            const JsonEncoder.withIndent('  ').convert(payload['document']),
+            payload['directory'] as String);
+      }
+      return response;
+    } catch (e) {
+      if (!disposed && generation == requestGeneration) {
+        error = e.toString();
+        changed();
+      }
+      rethrow;
+    }
+  }
+
   void beginApply() {
     generation++;
     revision = null;
@@ -288,23 +321,14 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
       if (widget.document.previewPath.trim().isNotEmpty)
         'path': widget.document.previewPath.trim(),
     };
-    if (command == 'apply_patch' || command == 'deactivate_patch') {
-      live.beginApply();
-    }
+    if (command == 'deactivate_patch') live.beginApply();
     final requestGeneration = live.generation;
     try {
-      final response = await widget.client.patchRequest(command, payload);
       // Activation belongs to the editor controller, which outlives this panel.
       // Dismissing the panel while models load must not lose live-control ownership.
-      if (!live.disposed &&
-          live.generation == requestGeneration &&
-          command == 'apply_patch' &&
-          response['revision'] is String) {
-        live.applied(
-            response['revision'] as String,
-            const JsonEncoder.withIndent('  ').convert(payload['document']),
-            payload['directory'] as String);
-      }
+      final response = command == 'apply_patch'
+          ? await live.applyToGuitar()
+          : await widget.client.patchRequest(command, payload);
       if (!mounted) return;
       if (command == 'render_patch') {
         final player =

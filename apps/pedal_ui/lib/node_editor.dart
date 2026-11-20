@@ -453,8 +453,54 @@ class _PatchEditorState extends State<PatchEditor> {
   late final _live = widget.client == null
       ? null
       : PatchLiveController(widget.document, widget.client!);
+  bool _liveOn = false;
+  Timer? _liveTimer;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.client != null) {
+      widget.document.addListener(_onLiveEdit);
+      // Usually loaded at startup already; otherwise once it arrives.
+      void restore() {
+        final on = PracticeMemory.instance.get<bool>('patch:live') == true;
+        if (mounted && on && !_liveOn) _setLive(true, persist: false);
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) => restore());
+      PracticeMemory.instance.load().then((_) => restore());
+    }
+  }
+
+  void _onLiveEdit() {
+    if (!_liveOn) return;
+    _liveTimer?.cancel();
+    _liveTimer = Timer(const Duration(milliseconds: 300), () {
+      _liveTimer = null;
+      _liveApply();
+    });
+  }
+
+  void _liveApply() {
+    final live = _live;
+    if (!mounted || !_liveOn || live == null || doc.validate() != null) return;
+    // Knob tweaks already reach the engine instantly; a full re-apply on top
+    // would only risk a glitch. Re-apply for structural changes only.
+    if (live.revision != null && (!live.dirty || live.compatible())) return;
+    unawaited(live.applyToGuitar().then((_) {}, onError: (_) {}));
+  }
+
+  void _setLive(bool on, {bool persist = true}) {
+    setState(() => _liveOn = on);
+    _liveTimer?.cancel();
+    _liveTimer = null;
+    if (persist) PracticeMemory.instance.set('patch:live', on);
+    if (on) _liveApply();
+  }
+
   @override
   void dispose() {
+    _liveTimer?.cancel();
+    if (widget.client != null) widget.document.removeListener(_onLiveEdit);
     _live?.dispose();
     _toolbarScroll.dispose();
     super.dispose();
@@ -1248,7 +1294,7 @@ class _PatchEditorState extends State<PatchEditor> {
               child: Text(
                   widget.client == null
                       ? 'OFFLINE PATCH LAB — export JSON to keep your draft.'
-                      : 'Apply to guitar to hear this draft. After that, knob changes are heard live; adding, removing or rewiring nodes needs Apply again. Your draft is saved automatically.',
+                      : 'Apply to guitar to hear this draft. Knob changes are heard live after that; turn on LIVE to hear every edit, including added or rewired nodes. Your draft is saved automatically.',
                   style: const TextStyle(color: LostChrome.ice))),
         Scrollbar(
             controller: _toolbarScroll,
@@ -1320,6 +1366,15 @@ class _PatchEditorState extends State<PatchEditor> {
                                   client: widget.client!,
                                   live: _live!))),
                     ),
+                  if (widget.client != null)
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: FilterChip(
+                            key: const Key('patch-live-toggle'),
+                            label: const Text('LIVE'),
+                            tooltip: 'Re-apply to the guitar after every edit',
+                            selected: _liveOn,
+                            onSelected: (on) => _setLive(on))),
                   IconButton(
                       tooltip: 'Undo',
                       onPressed:
