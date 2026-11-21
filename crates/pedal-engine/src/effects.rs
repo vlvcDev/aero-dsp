@@ -80,7 +80,7 @@ pub struct EffectsParameters {
     demud_frequency_hz: AtomicFloat,
     demud_range_db: AtomicFloat,
     /// Deepest DE-MUD cut (dB, f32 bits) since the meter last read it.
-    demud_reduction_db: AtomicU32,
+    pub(crate) demud_reduction_db: AtomicU32,
     dehiss_enabled: AtomicBool,
     dehiss_threshold_db: AtomicFloat,
     dehiss_frequency_hz: AtomicFloat,
@@ -104,7 +104,7 @@ pub struct EffectsParameters {
     compressor_auto_makeup: AtomicBool,
     compressor_mix: AtomicFloat,
     /// Largest gain reduction (dB, f32 bits) since the meter last read it.
-    compressor_reduction_db: AtomicU32,
+    pub(crate) compressor_reduction_db: AtomicU32,
     eq_enabled: AtomicBool,
     eq_low_db: AtomicFloat,
     eq_mid_db: AtomicFloat,
@@ -424,7 +424,7 @@ impl EffectsParameters {
         (was_measuring && peak > 0.0).then(|| crate::dehiss::HissMeter::learned_threshold_db(peak))
     }
 
-    fn dehiss_settings(&self) -> crate::dehiss::DehissSettings {
+    pub(crate) fn dehiss_settings(&self) -> crate::dehiss::DehissSettings {
         crate::dehiss::DehissSettings {
             enabled: self.dehiss_enabled.load(Ordering::Relaxed),
             threshold_db: self.dehiss_threshold_db.load(),

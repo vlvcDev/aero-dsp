@@ -80,6 +80,8 @@ pub struct CalibratedChain<P, A> {
     input_gain: f32,
     interstage_gain: f32,
     smoothing: f32,
+    /// The first block starts at the gains instead of gliding to them.
+    started: bool,
 }
 impl<P, A> CalibratedChain<P, A> {
     pub fn new(pre: P, amp: A, parameters: Arc<CalibrationParameters>, rate: u32) -> Self {
@@ -90,65 +92,123 @@ impl<P, A> CalibratedChain<P, A> {
             input_gain: 1.0,
             interstage_gain: 1.0,
             smoothing: 1.0 - (-1.0 / (0.01 * rate as f32)).exp(),
+            started: false,
         }
     }
 }
+/// What calibration does to a NAM chain: the gain into the first capture,
+/// the gain between a drive and an amp, and whether the drive's level
+/// matching is switched off for the hand-off. Shared by the pedalboard's
+/// `CalibratedChain` and prepared graphs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalibrationGains {
+    /// Input gain in dB, trim included (before the ±24 dB clamp).
+    pub input_db: f32,
+    pub between_db: f32,
+    pub suppress_pedal_normalize: bool,
+}
+
+/// `enabled` is calibration on with a reference level set; `pre`/`amp` are
+/// the drive's and amp's capture data (None for an empty or bypassed slot).
+pub fn calibration_gains(
+    enabled: bool,
+    reference_dbu: f32,
+    trim_db: f32,
+    pedal_mix: f32,
+    pre: Option<nam_bridge::ModelMetadata>,
+    amp: Option<nam_bridge::ModelMetadata>,
+) -> CalibrationGains {
+    // Parallel dry/pedal mixing does not have a single output calibration.
+    // Keep manual gain staging rather than pretending the chain is calibrated.
+    let calibrated = enabled && (pre.is_none() || pedal_mix >= 0.999);
+    let reference = reference_dbu as f64;
+    // Each NAM is calibrated on its own, as in Tone3000: the first model
+    // in the chain receives `reference - its input level`. A pedal that
+    // feeds an amp model hands off at its true output level (`output -
+    // reference`, back in the user's reference frame), and the amp then
+    // applies `reference - its input level`. With both levels known the
+    // reference cancels to `pedal output - amp input`; when only one
+    // side is known, that side is still honoured instead of dropping
+    // the amp's calibration altogether.
+    let level = |metadata: Option<nam_bridge::ModelMetadata>,
+                 pick: fn(&nam_bridge::ModelMetadata) -> Option<f64>| {
+        if calibrated {
+            valid_level(metadata.as_ref().and_then(pick))
+        } else {
+            None
+        }
+    };
+    let first = if pre.is_some() { pre } else { amp };
+    let input_db = level(first, |m| m.input_level_dbu)
+        .map(|db| reference - db)
+        .unwrap_or(0.0);
+    // Hand-off only applies when another model follows the pedal; a lone
+    // pedal is the last NAM and keeps loudness normalization.
+    let pedal_handoff = if amp.is_some() {
+        level(pre, |m| m.output_level_dbu).map(|db| db - reference)
+    } else {
+        None
+    };
+    let amp_input = if pre.is_some() {
+        level(amp, |m| m.input_level_dbu).map(|db| reference - db)
+    } else {
+        None // already applied as the chain's input calibration
+    };
+    let between_db = pedal_handoff.unwrap_or(0.0) + amp_input.unwrap_or(0.0);
+    CalibrationGains {
+        input_db: input_db as f32 + trim_db,
+        between_db: between_db as f32,
+        // Calibrated hand-off and normalization have contradictory goals:
+        // a pedal that hands off at its true level must not also normalize.
+        suppress_pedal_normalize: pedal_handoff.is_some(),
+    }
+}
+
+/// One step of exponential smoothing that lands exactly on its target. In
+/// f32 the plain step stalls about 1e-4 short (once the remaining gap times
+/// the coefficient rounds away), leaving a set trim slightly off forever.
+fn smooth(current: f32, target: f32, coefficient: f32) -> f32 {
+    let next = current + (target - current) * coefficient;
+    if (target - next).abs() <= target.abs() * 1e-4 {
+        target
+    } else {
+        next
+    }
+}
+
+/// Linear gain for a calibration dB value (clamped to ±24 dB).
+pub fn calibration_gain(db: f32) -> f32 {
+    gain(db)
+}
+
 impl<P: MonoProcessor, A: MonoProcessor> MonoProcessor for CalibratedChain<P, A> {
     fn process(&mut self, samples: &mut [f32]) {
         let p = &self.parameters;
-        let pre = self.pre.model_metadata();
-        let amp = self.amp.model_metadata();
-        let enabled = p.enabled.load(Ordering::Relaxed);
-        // Parallel dry/pedal mixing does not have a single output calibration.
-        // Keep manual gain staging rather than pretending the chain is calibrated.
-        let calibrated = enabled && (pre.is_none() || value(&p.pedal_mix) >= 0.999);
-        let reference = value(&p.reference) as f64;
-        // Each NAM is calibrated on its own, as in Tone3000: the first model
-        // in the chain receives `reference - its input level`. A pedal that
-        // feeds an amp model hands off at its true output level (`output -
-        // reference`, back in the user's reference frame), and the amp then
-        // applies `reference - its input level`. With both levels known the
-        // reference cancels to `pedal output - amp input`; when only one
-        // side is known, that side is still honoured instead of dropping
-        // the amp's calibration altogether.
-        let level = |metadata: Option<nam_bridge::ModelMetadata>,
-                     pick: fn(&nam_bridge::ModelMetadata) -> Option<f64>| {
-            if calibrated {
-                valid_level(metadata.as_ref().and_then(pick))
-            } else {
-                None
-            }
-        };
-        let first = if pre.is_some() { pre } else { amp };
-        let input_db = level(first, |m| m.input_level_dbu)
-            .map(|db| reference - db)
-            .unwrap_or(0.0);
-        // Hand-off only applies when another model follows the pedal; a lone
-        // pedal is the last NAM and keeps loudness normalization.
-        let pedal_handoff = if amp.is_some() {
-            level(pre, |m| m.output_level_dbu).map(|db| db - reference)
-        } else {
-            None
-        };
-        let amp_input = if pre.is_some() {
-            level(amp, |m| m.input_level_dbu).map(|db| reference - db)
-        } else {
-            None // already applied as the chain's input calibration
-        };
-        let between_db = pedal_handoff.unwrap_or(0.0) + amp_input.unwrap_or(0.0);
-        // Calibrated hand-off and normalization have contradictory goals:
-        // a pedal that hands off at its true level must not also normalize.
+        let g = calibration_gains(
+            p.enabled.load(Ordering::Relaxed),
+            value(&p.reference),
+            value(&p.trim),
+            value(&p.pedal_mix),
+            self.pre.model_metadata(),
+            self.amp.model_metadata(),
+        );
         p.suppress_pedal_normalize
-            .store(pedal_handoff.is_some(), Ordering::Relaxed);
-        let input_target = gain(input_db as f32 + value(&p.trim));
-        let between_target = gain(between_db as f32);
+            .store(g.suppress_pedal_normalize, Ordering::Relaxed);
+        let input_target = gain(g.input_db);
+        let between_target = gain(g.between_db);
+        if !self.started {
+            // A rig starts at its trim; only changes glide.
+            self.started = true;
+            self.input_gain = input_target;
+            self.interstage_gain = between_target;
+        }
         for sample in samples.iter_mut() {
-            self.input_gain += (input_target - self.input_gain) * self.smoothing;
+            self.input_gain = smooth(self.input_gain, input_target, self.smoothing);
             *sample *= self.input_gain;
         }
         self.pre.process(samples);
         for sample in samples.iter_mut() {
-            self.interstage_gain += (between_target - self.interstage_gain) * self.smoothing;
+            self.interstage_gain = smooth(self.interstage_gain, between_target, self.smoothing);
             *sample *= self.interstage_gain;
         }
         self.amp.process(samples);

@@ -91,8 +91,30 @@ pub fn build<P: MonoProcessor, A: MonoProcessor>(
         controls.cabinet_mailbox,
         rate,
     );
-    let chain = EffectChainProcessor::new(chain, controls.effects, rate, 30);
-    let chain = crate::calibration::RigLevel::new(chain, controls.calibration, rate);
-    let chain = BypassProcessor::new(chain, controls.bypass, rate);
+    // The looper is an outer stage (see `finish`).
+    let chain = EffectChainProcessor::new(chain, Arc::clone(&controls.effects), rate, 0);
+    finish(
+        chain,
+        controls.effects,
+        controls.calibration,
+        controls.bypass,
+        rate,
+        telemetry,
+    )
+}
+
+/// The rig-level stages around whatever plays the pedalboard (the classic
+/// chain or its graph): looper, rig level, master bypass, safety limiter.
+pub fn finish<P: MonoProcessor>(
+    chain: P,
+    effects: Arc<EffectsParameters>,
+    calibration: Arc<crate::calibration::CalibrationParameters>,
+    bypass: Arc<AtomicBool>,
+    rate: u32,
+    telemetry: Arc<RealtimeTelemetry>,
+) -> impl MonoProcessor {
+    let chain = crate::looper::LooperProcessor::new(chain, effects, rate, 30);
+    let chain = crate::calibration::RigLevel::new(chain, calibration, rate);
+    let chain = BypassProcessor::new(chain, bypass, rate);
     SafetyProcessor::new(chain, telemetry, rate)
 }

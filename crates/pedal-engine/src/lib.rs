@@ -34,6 +34,7 @@ pub mod octaver;
 pub mod overdrive;
 pub mod oversampling;
 pub mod patch_comparison;
+pub mod pedalboard;
 pub mod presets;
 pub mod preview;
 pub mod quality;

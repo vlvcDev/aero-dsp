@@ -23,6 +23,85 @@ pub struct RigDocument {
     /// Entries only for External nodes. Paths are relative to the document.
     #[serde(deserialize_with = "deserialize_processors")]
     pub processors: BTreeMap<u32, NativeProcessor>,
+    /// Input calibration for a drive -> amp NAM chain, as the pedalboard
+    /// does it. Its settings are live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<GraphCalibration>,
+}
+
+/// Calibration names two graph gain nodes it drives (the gain into the
+/// first capture, and the drive-to-amp hand-off) and the NAM nodes whose
+/// level data it uses. The gains come from `calibration_gains`, the same
+/// function the pedalboard's chain uses, once the captures are loaded.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCalibration {
+    /// Calibration on with a reference level set.
+    pub enabled: bool,
+    pub reference_dbu: f32,
+    pub trim_db: f32,
+    pub input_gain: u32,
+    pub handoff_gain: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amp: Option<u32>,
+}
+
+/// A NAM node's capture data and level-matching switches, kept so
+/// calibration can be recomputed live.
+#[derive(Clone)]
+pub(crate) struct NamInfo {
+    metadata: nam_bridge::ModelMetadata,
+    switch: Option<Arc<crate::calibration::CalibrationParameters>>,
+}
+
+/// Prepared calibration: the gain nodes' live handles and the NAM data.
+#[derive(Clone)]
+pub(crate) struct CalibrationBinding {
+    input: crate::node_rig::GainControl,
+    handoff: crate::node_rig::GainControl,
+    drive: Option<(u32, NamInfo)>,
+    amp: Option<(u32, NamInfo)>,
+}
+
+impl CalibrationBinding {
+    /// Sets the gains for `document`'s calibration and its drive/amp
+    /// switches and mix (call after any change to them).
+    pub(crate) fn apply(&self, document: &RigDocument) -> Result<(), String> {
+        let Some(c) = &document.calibration else {
+            return Ok(());
+        };
+        let playing = |id: u32| document.processors.get(&id).is_some_and(|p| p.enabled());
+        let drive = self.drive.as_ref().filter(|(id, _)| playing(*id));
+        let amp = self.amp.as_ref().filter(|(id, _)| playing(*id));
+        let mix = drive
+            .and_then(|(id, _)| match document.processors.get(id) {
+                Some(NativeProcessor::Nam { drive: Some(d), .. }) => Some(d.mix),
+                _ => None,
+            })
+            .unwrap_or(1.0);
+        let g = crate::calibration::calibration_gains(
+            c.enabled,
+            c.reference_dbu,
+            c.trim_db,
+            mix,
+            drive.map(|(_, n)| n.metadata),
+            amp.map(|(_, n)| n.metadata),
+        );
+        self.input.set_db(g.input_db.clamp(-24.0, 24.0))?;
+        self.handoff.set_db(g.between_db.clamp(-24.0, 24.0))?;
+        if let Some((
+            _,
+            NamInfo {
+                switch: Some(s), ..
+            },
+        )) = &self.drive
+        {
+            s.suppress_pedal_normalize(g.suppress_pedal_normalize);
+        }
+        Ok(())
+    }
 }
 
 // Internally tagged Custom descriptors deserialize their embedded document via
@@ -128,6 +207,10 @@ pub enum NativeProcessor {
         hold_ms: f32,
         release_ms: f32,
         range_db: f32,
+        /// Extra hold in frames for a voice that lags the key (the
+        /// pedalboard's clean octaver); 0 for none.
+        #[serde(default, skip_serializing_if = "is_zero_frames")]
+        extra_hold_frames: u32,
         /// Off: bypassed the way the pedalboard bypasses it (live).
         #[serde(default = "on")]
         enabled: bool,
@@ -329,6 +412,10 @@ impl NativeProcessor {
     }
 }
 
+fn is_zero_frames(value: &u32) -> bool {
+    *value == 0
+}
+
 fn full_mix() -> f32 {
     1.0
 }
@@ -367,6 +454,7 @@ fn resolve_asset(directory: &Path, path: &str) -> Result<std::path::PathBuf, Str
 }
 pub struct PreparedRig {
     pub graph: PreparedGraph,
+    pub(crate) calibration: Option<CalibrationBinding>,
     faults: Vec<Arc<AtomicBool>>,
     pub(crate) controls: crate::live_parameters::LiveControls,
     pub(crate) structure: serde_json::Value,
@@ -386,6 +474,15 @@ impl RigDocument {
         controls: &crate::live_parameters::LiveControls,
     ) -> Result<(serde_json::Value, Vec<f32>), String> {
         let mut structure = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        // Calibration's settings are live; the binding applies them.
+        if let Some(c) = structure
+            .get_mut("calibration")
+            .and_then(|c| c.as_object_mut())
+        {
+            for key in ["enabled", "reference_dbu", "trim_db"] {
+                c.insert(key.into(), serde_json::Value::Null);
+            }
+        }
         let mut values = Vec::with_capacity(controls.len());
         for (pointer, control) in controls {
             let field = structure
@@ -402,7 +499,7 @@ impl RigDocument {
     pub fn prepare(&self, directory: &Path) -> Result<PreparedRig, String> {
         let mut budget = Budget::default();
         self.validate_nested(self.sample_rate, 0, &mut budget)?;
-        self.prepare_nested(directory, &mut budget)
+        self.prepare_nested(directory, &mut budget, None)
     }
 
     fn validate_nested(&self, rate: u32, depth: usize, budget: &mut Budget) -> Result<(), String> {
@@ -443,7 +540,25 @@ impl RigDocument {
         Ok(())
     }
 
-    fn prepare_nested(&self, directory: &Path, budget: &mut Budget) -> Result<PreparedRig, String> {
+    /// Like `prepare`, reporting the pedalboard's meters (comp GR, de-mud
+    /// cut, gate floor, dehiss learn) to the engine's `telemetry`.
+    pub fn prepare_with_telemetry(
+        &self,
+        directory: &Path,
+        telemetry: &Arc<crate::effects::EffectsParameters>,
+    ) -> Result<PreparedRig, String> {
+        let mut budget = Budget::default();
+        self.validate_nested(self.sample_rate, 0, &mut budget)?;
+        self.prepare_nested(directory, &mut budget, Some(telemetry))
+    }
+
+    fn prepare_nested(
+        &self,
+        directory: &Path,
+        budget: &mut Budget,
+        telemetry: Option<&Arc<crate::effects::EffectsParameters>>,
+    ) -> Result<PreparedRig, String> {
+        let mut nam_info: BTreeMap<u32, NamInfo> = BTreeMap::new();
         // Validate structural graph before opening any assets, using latency-zero stubs.
         struct Stub;
         impl StereoNode for Stub {
@@ -472,7 +587,7 @@ impl RigDocument {
                     gain_db,
                     low_cut_hz,
                     high_cut_hz,
-                    ..
+                    enabled,
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("Cabinet node {id}: {e}"))?;
@@ -483,6 +598,7 @@ impl RigDocument {
                         *gain_db,
                         *low_cut_hz,
                         *high_cut_hz,
+                        *enabled,
                     )?)
                 }
                 NativeProcessor::Nam {
@@ -494,7 +610,7 @@ impl RigDocument {
                     eq,
                     normalize,
                     lite,
-                    ..
+                    enabled,
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("NAM node {id}: {e}"))?;
@@ -508,9 +624,17 @@ impl RigDocument {
                         *eq,
                         *normalize,
                         *lite,
+                        *enabled,
                     )
                     .map_err(|e| format!("NAM node {id}: {e}"))?;
                     faults.push(model.fault_flag());
+                    nam_info.insert(
+                        *id,
+                        NamInfo {
+                            metadata: model.metadata(),
+                            switch: model.normalization_switch(),
+                        },
+                    );
                     Box::new(model)
                 }
                 NativeProcessor::Reverb {
@@ -548,9 +672,19 @@ impl RigDocument {
                         return Err("Invalid compressor configuration".into());
                     }
                     let rate = self.sample_rate;
-                    Box::new(crate::units::StereoUnits::new(|ch| {
+                    let node = crate::units::StereoUnits::new(|ch| {
                         crate::units::Compressor::new(rate, ch, settings)
-                    }))
+                    });
+                    match telemetry {
+                        Some(p) => {
+                            let p = Arc::clone(p);
+                            Box::new(node.with_meter(Box::new(move |reduction: f32| {
+                                p.compressor_reduction_db
+                                    .fetch_max(reduction.max(0.0).to_bits(), Ordering::Relaxed);
+                            })))
+                        }
+                        None => Box::new(node),
+                    }
                 }
                 NativeProcessor::Eq {
                     low_db,
@@ -573,10 +707,13 @@ impl RigDocument {
                     hold_ms,
                     release_ms,
                     range_db,
-                    ..
+                    extra_hold_frames,
+                    enabled,
                 } => {
+                    // Built in its real state: a gate switched on later
+                    // starts closed, one built off starts open.
                     let settings = crate::units::GateSettings {
-                        enabled: true,
+                        enabled: *enabled,
                         threshold_db: *threshold_db,
                         hysteresis_db: *hysteresis_db,
                         hold_ms: *hold_ms,
@@ -586,32 +723,55 @@ impl RigDocument {
                     if !crate::units::Gate::valid(settings) {
                         return Err("Invalid gate configuration".into());
                     }
-                    let mut gate = crate::units::StereoGate::new(self.sample_rate, settings);
+                    let mut gate = crate::units::StereoGate::new(self.sample_rate, settings)
+                        .with_extra_hold(*extra_hold_frames as usize);
                     gate.reset();
-                    Box::new(gate)
+                    match telemetry {
+                        Some(p) => {
+                            let p = Arc::clone(p);
+                            Box::new(gate.with_meter(Box::new(move |loudest: f32| {
+                                p.gate_floor_meter.record(loudest)
+                            })))
+                        }
+                        None => Box::new(gate),
+                    }
                 }
                 NativeProcessor::Dehiss {
                     threshold_db,
                     frequency_hz,
                     range_db,
                     ..
-                } => Box::new(crate::units::DehissNode::new(
-                    self.sample_rate,
-                    *threshold_db,
-                    *frequency_hz,
-                    *range_db,
-                )?),
+                } => {
+                    let mut node = crate::units::DehissNode::new(
+                        self.sample_rate,
+                        *threshold_db,
+                        *frequency_hz,
+                        *range_db,
+                    )?;
+                    node.telemetry = telemetry.cloned();
+                    Box::new(node)
+                }
                 NativeProcessor::Demud {
                     threshold_db,
                     frequency_hz,
                     range_db,
                     ..
-                } => Box::new(crate::units::DemudNode::new(
-                    self.sample_rate,
-                    *threshold_db,
-                    *frequency_hz,
-                    *range_db,
-                )?),
+                } => {
+                    let mut node = crate::units::DemudNode::new(
+                        self.sample_rate,
+                        *threshold_db,
+                        *frequency_hz,
+                        *range_db,
+                    )?;
+                    if let Some(p) = telemetry {
+                        let p = Arc::clone(p);
+                        node.meter = Some(Box::new(move |cut: f32| {
+                            p.demud_reduction_db
+                                .fetch_max(cut.to_bits(), Ordering::Relaxed);
+                        }));
+                    }
+                    Box::new(node)
+                }
                 NativeProcessor::Harmony {
                     key,
                     scale,
@@ -782,7 +942,7 @@ impl RigDocument {
                     ..
                 } => {
                     let nested = document
-                        .prepare_nested(Path::new(asset_directory), budget)
+                        .prepare_nested(Path::new(asset_directory), budget, None)
                         .map_err(|e| format!("Custom node {id}: {e}"))?;
                     faults.extend(nested.faults);
                     for (path, control) in nested.controls {
@@ -836,8 +996,47 @@ impl RigDocument {
                 .unwrap_or(0);
             arrivals.insert(node.id, arrival.checked_add(own).ok_or("Latency overflow")?);
         }
-        let graph = self.graph.prepare_at_rate(bindings, self.sample_rate)?;
+        let mut graph = self.graph.prepare_at_rate(bindings, self.sample_rate)?;
+        // Calibration drives its two gain nodes; they aren't knobs.
+        let calibrated = |id: u32| {
+            self.calibration
+                .as_ref()
+                .is_some_and(|c| c.input_gain == id || c.handoff_gain == id)
+        };
+        let calibration = match &self.calibration {
+            Some(c) => {
+                let control = |id: u32| {
+                    graph
+                        .gain_control(id)
+                        .ok_or_else(|| format!("Calibration gain {id} must be a gain node"))
+                };
+                let nam = |id: Option<u32>| -> Result<Option<(u32, NamInfo)>, String> {
+                    id.map(|id| {
+                        nam_info
+                            .get(&id)
+                            .cloned()
+                            .map(|info| (id, info))
+                            .ok_or_else(|| format!("Calibration NAM {id} must be a NAM node"))
+                    })
+                    .transpose()
+                };
+                let binding = CalibrationBinding {
+                    input: control(c.input_gain)?,
+                    handoff: control(c.handoff_gain)?,
+                    drive: nam(c.drive)?,
+                    amp: nam(c.amp)?,
+                };
+                binding.apply(self)?;
+                graph.settle_gain(c.input_gain);
+                graph.settle_gain(c.handoff_gain);
+                Some(binding)
+            }
+            None => None,
+        };
         for (index, node) in self.graph.nodes.iter().enumerate() {
+            if calibrated(node.id) {
+                continue;
+            }
             if let Some(gain) = graph.gain_control(node.id) {
                 controls.insert(
                     format!("/graph/nodes/{index}/processor/db"),
@@ -848,6 +1047,7 @@ impl RigDocument {
         let (structure, _) = self.live_snapshot(&controls)?;
         Ok(PreparedRig {
             graph,
+            calibration,
             faults,
             controls,
             structure,
@@ -908,6 +1108,7 @@ mod tests {
             sample_rate: 48_000,
             graph: crate::node_runtime::passthrough_graph(),
             processors: BTreeMap::new(),
+            calibration: None,
         }
     }
     #[test]

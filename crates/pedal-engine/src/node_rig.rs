@@ -410,6 +410,18 @@ impl PreparedGraph {
     pub fn latency_samples(&self) -> usize {
         self.latency
     }
+    /// Jumps a gain node to its control's value without a ramp (before the
+    /// graph plays: a rig starts at its gains; only changes glide).
+    pub fn settle_gain(&mut self, id: u32) {
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id)
+            && let Some(control) = &node.gain_control
+        {
+            let value = f32::from_bits(control.0.load(Ordering::Relaxed));
+            node.gain = value;
+            node.target_gain = value;
+            node.ramp_remaining = 0;
+        }
+    }
     pub fn reset(&mut self) {
         self.values.fill([[0.0; 2]; BLOCK]);
         for node in &mut self.nodes {

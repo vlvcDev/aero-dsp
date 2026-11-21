@@ -12,6 +12,7 @@ use std::sync::{
 struct LiveSession {
     revision: u64,
     controls: crate::live_parameters::LiveControls,
+    calibration: Option<crate::node_document::CalibrationBinding>,
     structure: serde_json::Value,
     directory: std::path::PathBuf,
 }
@@ -73,6 +74,7 @@ impl PatchControl {
             LiveSession {
                 revision,
                 controls: r.controls.clone(),
+                calibration: r.calibration.clone(),
                 structure: r.structure.clone(),
                 directory: r.directory.clone(),
             }
@@ -127,6 +129,10 @@ impl PatchControl {
         // bounded numeric targets; running DSP history is never replaced.
         for (control, value) in session.controls.values().zip(values) {
             control.set(value)?;
+        }
+        // Trim, calibration and the drive/amp switches move these gains.
+        if let Some(binding) = &session.calibration {
+            binding.apply(document)?;
         }
         Ok(())
     }

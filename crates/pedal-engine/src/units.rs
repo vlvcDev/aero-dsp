@@ -26,7 +26,16 @@ pub trait Unit: Send {
     fn set_enabled(&mut self, _on: bool) -> bool {
         false
     }
+    /// What this unit reports to the pedalboard's meters (GR for a
+    /// compressor), if anything.
+    fn meter_value(&self) -> f32 {
+        0.0
+    }
 }
+
+/// Where a node reports a meter reading (the engine's meters for the
+/// pedalboard's graph; nowhere for a Patch Lab draft).
+pub type MeterSink = Box<dyn Fn(f32) + Send>;
 
 fn in_range(value: f32, range: std::ops::RangeInclusive<f32>) -> bool {
     value.is_finite() && range.contains(&value)
@@ -524,6 +533,9 @@ impl Unit for Compressor {
         self.settings.enabled = on;
         true
     }
+    fn meter_value(&self) -> f32 {
+        self.last_reduction_db
+    }
     fn set(&mut self, parameter: &str, value: f32) -> bool {
         let s = &mut self.settings;
         match parameter {
@@ -714,6 +726,8 @@ fn interleave(frames: &mut [[f32; 2]], left: &[f32], right: &[f32]) {
 pub struct DehissNode {
     dehiss: crate::dehiss::Dehiss,
     meter: crate::dehiss::HissMeter,
+    /// The pedalboard's learn flag and hiss meter, when this is its dehiss.
+    pub telemetry: Option<std::sync::Arc<crate::effects::EffectsParameters>>,
     sample_rate: u32,
     pub settings: crate::dehiss::DehissSettings,
 }
@@ -737,6 +751,7 @@ impl DehissNode {
         Ok(Self {
             dehiss: crate::dehiss::Dehiss::new(rate),
             meter: crate::dehiss::HissMeter::default(),
+            telemetry: None,
             sample_rate: rate,
             settings: crate::dehiss::DehissSettings {
                 enabled: true,
@@ -780,8 +795,25 @@ impl StereoNode for DehissNode {
             let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
             let n = chunk.len();
             deinterleave(chunk, &mut l, &mut r);
-            self.dehiss
-                .process(self.settings, &self.meter, &mut l[..n], Some(&mut r[..n]));
+            match &self.telemetry {
+                Some(params) => {
+                    // LEARN measures through the pedalboard's meter.
+                    let settings = crate::dehiss::DehissSettings {
+                        measure: params.dehiss_settings().measure,
+                        ..self.settings
+                    };
+                    self.dehiss.process(
+                        settings,
+                        &params.dehiss_meter,
+                        &mut l[..n],
+                        Some(&mut r[..n]),
+                    );
+                }
+                None => {
+                    self.dehiss
+                        .process(self.settings, &self.meter, &mut l[..n], Some(&mut r[..n]))
+                }
+            }
             interleave(chunk, &l, &r);
         }
     }
@@ -790,6 +822,8 @@ impl StereoNode for DehissNode {
 /// Patch Lab DE-MUD: `demud::Demud`, as on the pedalboard.
 pub struct DemudNode {
     demud: crate::demud::Demud,
+    /// The cut in dB per block (the pedalboard's DE-MUD readout).
+    pub meter: Option<MeterSink>,
     sample_rate: u32,
     pub settings: crate::demud::DemudSettings,
 }
@@ -810,6 +844,7 @@ impl DemudNode {
         }
         Ok(Self {
             demud: crate::demud::Demud::new(rate),
+            meter: None,
             sample_rate: rate,
             settings: crate::demud::DemudSettings {
                 enabled: true,
@@ -850,8 +885,12 @@ impl StereoNode for DemudNode {
             let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
             let n = chunk.len();
             deinterleave(chunk, &mut l, &mut r);
-            self.demud
+            let cut = self
+                .demud
                 .process(self.settings, &mut l[..n], Some(&mut r[..n]));
+            if let Some(sink) = &self.meter {
+                sink(cut);
+            }
             interleave(chunk, &l, &r);
         }
     }
@@ -955,6 +994,7 @@ pub struct StereoUnits<U: Unit> {
     channels: [U; 2],
     /// Off and the unit doesn't handle it: skipped, as on the pedalboard.
     skipped: bool,
+    meter: Option<MeterSink>,
 }
 
 impl<U: Unit> StereoUnits<U> {
@@ -963,7 +1003,14 @@ impl<U: Unit> StereoUnits<U> {
         Self {
             channels: [make(0), make(1)],
             skipped: false,
+            meter: None,
         }
+    }
+
+    /// Reports the louder channel's meter reading after every block.
+    pub fn with_meter(mut self, sink: MeterSink) -> Self {
+        self.meter = Some(sink);
+        self
     }
 }
 
@@ -1017,6 +1064,13 @@ impl<U: Unit> StereoNode for StereoUnits<U> {
                 *frame = [left[i], right[i]];
             }
         }
+        if let Some(sink) = &self.meter {
+            sink(
+                self.channels[0]
+                    .meter_value()
+                    .max(self.channels[1].meter_value()),
+            );
+        }
     }
 }
 
@@ -1024,12 +1078,36 @@ impl<U: Unit> StereoNode for StereoUnits<U> {
 /// channels, so the image doesn't wander as it opens and closes.
 pub struct StereoGate {
     gate: Gate,
+    /// Extra hold for a voice that lags the key (the clean octaver's).
+    extra_hold: usize,
+    /// The detector's loudest envelope per block (the pedalboard's gate
+    /// floor meter).
+    meter: Option<MeterSink>,
 }
 
 impl StereoGate {
     pub fn new(rate: u32, settings: GateSettings) -> Self {
         Self {
             gate: Gate::new(rate, 0, settings),
+            extra_hold: 0,
+            meter: None,
+        }
+    }
+
+    pub fn with_extra_hold(mut self, frames: usize) -> Self {
+        self.extra_hold = frames;
+        self.gate.configure(frames);
+        self
+    }
+
+    pub fn with_meter(mut self, sink: MeterSink) -> Self {
+        self.meter = Some(sink);
+        self
+    }
+
+    fn report(&self, loudest: f32) {
+        if let Some(sink) = &self.meter {
+            sink(loudest);
         }
     }
 }
@@ -1044,32 +1122,39 @@ impl StereoNode for StereoGate {
     }
     fn reset(&mut self) {
         self.gate.reset();
-        self.gate.configure(0);
+        self.gate.configure(self.extra_hold);
     }
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
         if parameter == "enabled" && in_range(value, 0.0..=1.0) {
             self.gate.set_enabled(value >= 0.5);
-            self.gate.configure(0);
+            self.gate.configure(self.extra_hold);
             return true;
         }
         let applied = self.gate.set(parameter, value);
         if applied {
-            self.gate.configure(0);
+            self.gate.configure(self.extra_hold);
         }
         applied
     }
     fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        let mut loudest = 0.0_f32;
         for frame in frames {
-            *frame = self.tick(*frame);
+            let gain = self.gate.gain((frame[0] + frame[1]) * 0.5);
+            loudest = loudest.max(self.gate.envelope());
+            *frame = [frame[0] * gain, frame[1] * gain];
         }
+        self.report(loudest);
     }
     /// Listens to the key (the clean guitar, on the pedalboard) and gates
     /// the signal it is given, e.g. an amp's idle hiss.
     fn process_block_keyed(&mut self, frames: &mut [[f32; 2]], key: &[[f32; 2]]) {
+        let mut loudest = 0.0_f32;
         for (frame, key) in frames.iter_mut().zip(key) {
             let gain = self.gate.gain((key[0] + key[1]) * 0.5);
+            loudest = loudest.max(self.gate.envelope());
             *frame = [frame[0] * gain, frame[1] * gain];
         }
+        self.report(loudest);
     }
 }
 
@@ -1280,6 +1365,7 @@ impl NamRigNode {
         eq: Option<crate::nam_eq::NamEqSettings>,
         normalize: bool,
         lite: bool,
+        enabled: bool,
     ) -> Result<Self, String> {
         use std::sync::{Arc, atomic::AtomicBool};
         if amp.is_some() && drive.is_some() {
@@ -1308,7 +1394,8 @@ impl NamRigNode {
         }
         let metadata = model.metadata();
         let failed = Arc::new(AtomicBool::new(false));
-        let bypassed = Arc::new(AtomicBool::new(false));
+        // Built in its real state, so a bypassed slot doesn't fade out.
+        let bypassed = Arc::new(AtomicBool::new(!enabled));
         let bypass = |chain: Box<dyn crate::dsp::MonoProcessor + Send>| {
             crate::dsp::BypassProcessor::new(chain, Arc::clone(&bypassed), rate)
         };
@@ -1391,6 +1478,13 @@ impl NamRigNode {
     /// The capture's level data (input/output level, loudness).
     pub fn metadata(&self) -> nam_bridge::ModelMetadata {
         self.metadata
+    }
+
+    /// Level matching's switches (to suppress a drive's during a hand-off).
+    pub fn normalization_switch(
+        &self,
+    ) -> Option<std::sync::Arc<crate::calibration::CalibrationParameters>> {
+        self.calibration.clone()
     }
 
     /// A drive handing off at its true level to an amp must not also level
@@ -1504,6 +1598,7 @@ impl CabNode {
         gain_db: f32,
         low_cut_hz: f32,
         high_cut_hz: f32,
+        enabled: bool,
     ) -> Result<Self, String> {
         use std::sync::Arc;
         if !(8_000..=192_000).contains(&rate) || !in_range(seconds, 0.02..=1.0) {
@@ -1517,7 +1612,7 @@ impl CabNode {
         }
         let impulse = crate::cabinet::CabinetImpulse::load_with_duration(path, rate, seconds)?;
         let parameters = Arc::new(crate::cabinet::CabinetParameters::new(
-            true,
+            enabled,
             gain_db,
             low_cut_hz,
             high_cut_hz,
@@ -1531,7 +1626,7 @@ impl CabNode {
                 rate,
             ),
             parameters,
-            enabled: true,
+            enabled,
             gain_db,
             low_cut_hz,
             high_cut_hz,
