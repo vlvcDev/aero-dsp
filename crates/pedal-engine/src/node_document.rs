@@ -2,7 +2,7 @@
 use crate::{
     audio_file::AudioFile,
     node_rig::{Frame, Graph, PreparedGraph, Processor, StereoNode},
-    node_runtime::{MonoSource, NamNode},
+    node_runtime::MonoSource,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -50,6 +50,13 @@ pub enum NativeProcessor {
     Cabinet {
         path: String,
         duration_seconds: f32,
+        /// The pedalboard's cab controls; 0 cut is off.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        gain_db: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        low_cut_hz: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        high_cut_hz: f32,
     },
     Nam {
         path: String,
@@ -60,6 +67,18 @@ pub enum NativeProcessor {
             skip_serializing_if = "is_unity_oversampling"
         )]
         oversampling: u8,
+        /// As the pedalboard's amp (tone stack, volume, TIGHT)...
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amp: Option<crate::units::AmpControls>,
+        /// ...or its drive pedal (drive, mix, level). Neither is a raw capture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::units::DriveControls>,
+        /// The pedalboard's 6-band capture EQ.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eq: Option<crate::nam_eq::NamEqSettings>,
+        /// Level matching from the capture's loudness data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        normalize: bool,
     },
     Reverb {
         decay_seconds: f32,
@@ -91,6 +110,24 @@ pub enum NativeProcessor {
         hold_ms: f32,
         release_ms: f32,
         range_db: f32,
+    },
+    Dehiss {
+        threshold_db: f32,
+        frequency_hz: f32,
+        range_db: f32,
+    },
+    Demud {
+        threshold_db: f32,
+        frequency_hz: f32,
+        range_db: f32,
+    },
+    /// HARMONY: a voice in key, `steps` scale degrees away. Give the node a
+    /// `key` input (the clean guitar) when it sits after an amp.
+    Harmony {
+        key: i32,
+        scale: i32,
+        steps: i32,
+        mix: f32,
     },
     /// The pedal DELAY (repeats, feedback, mix, duck). `delay` in a graph is
     /// a plain delay line.
@@ -359,24 +396,43 @@ impl RigDocument {
                 NativeProcessor::Cabinet {
                     path,
                     duration_seconds,
+                    gain_db,
+                    low_cut_hz,
+                    high_cut_hz,
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("Cabinet node {id}: {e}"))?;
-                    Box::new(crate::cabinet::CabinetNode::load(
+                    Box::new(crate::units::CabNode::load(
                         &asset,
                         self.sample_rate,
                         *duration_seconds,
+                        *gain_db,
+                        *low_cut_hz,
+                        *high_cut_hz,
                     )?)
                 }
                 NativeProcessor::Nam {
                     path,
                     input,
                     oversampling,
+                    amp,
+                    drive,
+                    eq,
+                    normalize,
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("NAM node {id}: {e}"))?;
-                    let model = NamNode::load(&asset, self.sample_rate, *input, *oversampling)
-                        .map_err(|e| format!("NAM node {id}: {e}"))?;
+                    let model = crate::units::NamRigNode::load(
+                        &asset,
+                        self.sample_rate,
+                        *input,
+                        *oversampling,
+                        *amp,
+                        *drive,
+                        *eq,
+                        *normalize,
+                    )
+                    .map_err(|e| format!("NAM node {id}: {e}"))?;
                     faults.push(model.fault_flag());
                     Box::new(model)
                 }
@@ -453,6 +509,38 @@ impl RigDocument {
                     gate.reset();
                     Box::new(gate)
                 }
+                NativeProcessor::Dehiss {
+                    threshold_db,
+                    frequency_hz,
+                    range_db,
+                } => Box::new(crate::units::DehissNode::new(
+                    self.sample_rate,
+                    *threshold_db,
+                    *frequency_hz,
+                    *range_db,
+                )?),
+                NativeProcessor::Demud {
+                    threshold_db,
+                    frequency_hz,
+                    range_db,
+                } => Box::new(crate::units::DemudNode::new(
+                    self.sample_rate,
+                    *threshold_db,
+                    *frequency_hz,
+                    *range_db,
+                )?),
+                NativeProcessor::Harmony {
+                    key,
+                    scale,
+                    steps,
+                    mix,
+                } => Box::new(crate::units::HarmonyNode::new(
+                    self.sample_rate,
+                    *key,
+                    *scale,
+                    *steps,
+                    *mix,
+                )?),
                 NativeProcessor::Echo {
                     time_ms,
                     feedback,
@@ -751,6 +839,10 @@ mod tests {
                 path: "../private.nam".into(),
                 input: MonoSource::Left,
                 oversampling: 1,
+                amp: None,
+                drive: None,
+                eq: None,
+                normalize: false,
             },
         );
         assert!(d.prepare(Path::new(".")).is_err());
@@ -758,6 +850,7 @@ mod tests {
         d.graph.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::External,
         });
         assert!(
@@ -797,6 +890,7 @@ mod tests {
             d.graph.nodes.push(Node {
                 id: 3,
                 inputs: vec![1],
+                key: None,
                 processor: Processor::External,
             });
             d.processors
@@ -811,6 +905,7 @@ mod tests {
         d.graph.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::External,
         });
         d.processors.insert(3, bad);
@@ -823,6 +918,7 @@ mod tests {
         d.graph.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::External,
         });
         d.processors.insert(
@@ -846,6 +942,7 @@ mod tests {
         inner.graph.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::Gain { db: -6.0206 },
         });
         let d = wrapped(inner);
@@ -883,6 +980,7 @@ mod tests {
         inner.graph.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::Delay { samples: 100_000 },
         });
         let mut outer = wrapped(inner);
@@ -890,6 +988,7 @@ mod tests {
         outer.graph.nodes.push(Node {
             id: 4,
             inputs: vec![3],
+            key: None,
             processor: Processor::Delay { samples: 100_000 },
         });
         assert!(

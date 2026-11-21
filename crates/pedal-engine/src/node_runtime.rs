@@ -187,11 +187,13 @@ pub fn passthrough_graph() -> Graph {
             Node {
                 id: 1,
                 inputs: vec![],
+                key: None,
                 processor: Processor::Input,
             },
             Node {
                 id: 2,
                 inputs: vec![1],
+                key: None,
                 processor: Processor::Output,
             },
         ],
@@ -208,6 +210,7 @@ mod tests {
         g.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::Gain { db },
         });
         g.prepare().unwrap()
@@ -261,6 +264,7 @@ mod tests {
         g.nodes.push(Node {
             id: 3,
             inputs: vec![1],
+            key: None,
             processor: Processor::External,
         });
         let active = g

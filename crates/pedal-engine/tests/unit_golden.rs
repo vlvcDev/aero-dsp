@@ -215,6 +215,21 @@ fn pedalboard_and_patch_lab_produce_identical_audio() {
             r#"{"type":"reverb","decay_seconds":3.0,"mix":0.45,"duck":0.3}"#.into(),
         ),
         (
+            "dehiss",
+            EngineState { dehiss_enabled: true, dehiss_threshold_db: -50.0, dehiss_frequency_hz: 4000.0, dehiss_range_db: 20.0, ..off.clone() },
+            r#"{"type":"dehiss","threshold_db":-50.0,"frequency_hz":4000.0,"range_db":20.0}"#.into(),
+        ),
+        (
+            "de-mud",
+            EngineState { demud_enabled: true, demud_threshold_db: -6.0, demud_frequency_hz: 250.0, demud_range_db: 6.0, ..off.clone() },
+            r#"{"type":"demud","threshold_db":-6.0,"frequency_hz":250.0,"range_db":6.0}"#.into(),
+        ),
+        (
+            "harmony",
+            EngineState { harmonizer_enabled: true, harmonizer_key: 9.0, harmonizer_scale: 0.0, harmonizer_interval: 2.0, harmonizer_mix: 0.5, ..off.clone() },
+            r#"{"type":"harmony","key":9,"scale":0,"steps":2,"mix":0.5}"#.into(),
+        ),
+        (
             "eq",
             EngineState { eq_enabled: true, eq_low_db: 4.0, eq_mid_db: -3.0, eq_high_db: 2.0, ..off.clone() },
             r#"{"type":"eq","low_db":4.0,"mid_db":-3.0,"high_db":2.0}"#.into(),

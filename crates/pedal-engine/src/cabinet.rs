@@ -419,6 +419,20 @@ pub struct CabinetProcessor<P> {
 }
 
 impl<P> CabinetProcessor<P> {
+    /// Silences the IR and filter history (Patch Lab reset). Settings and
+    /// the loaded IR stay.
+    pub fn clear(&mut self) {
+        if let Some(ir) = &mut self.active {
+            ir.convolution.clear();
+            if let Some(right) = &mut ir.right {
+                right.clear();
+            }
+        }
+        self.outgoing = None;
+        self.crossfade = 1.0;
+        self.cuts = [CutFilters::default(); 2];
+    }
+
     pub fn new(
         source: P,
         active: Option<CabinetImpulse>,

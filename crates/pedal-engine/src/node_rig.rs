@@ -39,6 +39,11 @@ pub struct Graph {
 pub struct Node {
     pub id: u32,
     pub inputs: Vec<u32>,
+    /// A node it listens to without processing (a sidechain): a gate or
+    /// harmony after the amp that follows the clean guitar. Latency-aligned
+    /// with the inputs. Native processors only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u32>,
     pub processor: Processor,
 }
 
@@ -77,6 +82,12 @@ pub trait StereoNode: Send {
         for frame in frames {
             *frame = self.tick(*frame);
         }
+    }
+    /// Like `process_block`, with the node's key signal (same length) for
+    /// nodes that listen to one signal and change another. Nodes that don't
+    /// use a key ignore it.
+    fn process_block_keyed(&mut self, frames: &mut [Frame], _key: &[Frame]) {
+        self.process_block(frames);
     }
 }
 
@@ -121,6 +132,7 @@ struct PreparedNode {
     id: u32,
     inputs: Vec<Edge>,
     external: Option<Box<dyn StereoNode>>,
+    key: Option<Edge>,
     kind: Processor,
     gain: f32,
     gain_control: Option<GainControl>,
@@ -205,6 +217,19 @@ impl Graph {
                     return Err("Output cannot feed another node".into());
                 }
             }
+            if let Some(key) = node.key {
+                let source = self
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == key)
+                    .ok_or("Missing key source node")?;
+                if key == node.id
+                    || matches!(source.processor, Processor::Output)
+                    || !matches!(node.processor, Processor::External)
+                {
+                    return Err("Invalid key connection".into());
+                }
+            }
             match node.processor {
                 Processor::External if !processors.iter().any(|(id, _)| *id == node.id) => {
                     return Err("Missing prepared processor".into());
@@ -235,6 +260,7 @@ impl Graph {
                     && self.nodes[*i]
                         .inputs
                         .iter()
+                        .chain(&self.nodes[*i].key)
                         .all(|id| order.iter().any(|j| self.nodes[*j].id == *id))
             });
             order.push(next.ok_or("Graph contains a cycle")?);
@@ -248,7 +274,8 @@ impl Graph {
         reachable[output] = true;
         for i in (0..order.len()).rev() {
             if reachable[i] {
-                for id in &self.nodes[order[i]].inputs {
+                let node = &self.nodes[order[i]];
+                for id in node.inputs.iter().chain(&node.key) {
                     reachable[order.iter().position(|j| self.nodes[*j].id == *id).unwrap()] = true;
                 }
             }
@@ -265,7 +292,15 @@ impl Graph {
                 .iter()
                 .map(|id| order.iter().position(|j| self.nodes[*j].id == *id).unwrap())
                 .collect();
-            let arrival = sources.iter().map(|i| latency[*i]).max().unwrap_or(0);
+            let key_source = node
+                .key
+                .map(|id| order.iter().position(|j| self.nodes[*j].id == id).unwrap());
+            let arrival = sources
+                .iter()
+                .chain(&key_source)
+                .map(|i| latency[*i])
+                .max()
+                .unwrap_or(0);
             let own = processors
                 .iter()
                 .find(|(id, _)| *id == node.id)
@@ -275,7 +310,12 @@ impl Graph {
             if latency[position] > MAX_DELAY {
                 return Err("Path latency exceeds budget".into());
             }
-            let delays: Vec<_> = sources.iter().map(|i| arrival - latency[*i]).collect();
+            // Inputs first, then the key (if any), each delayed to `arrival`.
+            let delays: Vec<_> = sources
+                .iter()
+                .chain(&key_source)
+                .map(|i| arrival - latency[*i])
+                .collect();
             for delay in &delays {
                 total_delay = total_delay
                     .checked_add(*delay)
@@ -318,6 +358,11 @@ impl Graph {
                             cursor: 0,
                         })
                         .collect(),
+                    key: node.key.map(|id| Edge {
+                        source: order.iter().position(|j| self.nodes[*j].id == id).unwrap(),
+                        delay: vec![[0.0; 2]; compensation[position][node.inputs.len()]],
+                        cursor: 0,
+                    }),
                     external: processors
                         .iter()
                         .position(|(id, _)| *id == node.id)
@@ -368,7 +413,7 @@ impl PreparedGraph {
     pub fn reset(&mut self) {
         self.values.fill([[0.0; 2]; BLOCK]);
         for node in &mut self.nodes {
-            for edge in &mut node.inputs {
+            for edge in node.inputs.iter_mut().chain(&mut node.key) {
                 edge.delay.fill([0.0; 2]);
                 edge.cursor = 0;
             }
@@ -425,7 +470,15 @@ impl PreparedGraph {
                     }
                 }
                 if let Some(p) = &mut node.external {
-                    p.process_block(block);
+                    if let Some(edge) = &mut node.key {
+                        let mut key = [[0.0; 2]; BLOCK];
+                        for (n, value) in key[..block.len()].iter_mut().enumerate() {
+                            *value = edge.tick(self.values[edge.source][n]);
+                        }
+                        p.process_block_keyed(block, &key[..block.len()]);
+                    } else {
+                        p.process_block(block);
+                    }
                 }
                 for value in block.iter_mut() {
                     for v in value {
@@ -539,6 +592,83 @@ mod tests {
             self.cursor = 0;
         }
     }
+    /// Records whether every key frame equaled the frame it processed.
+    struct KeyProbe(Arc<AtomicU32>);
+    impl StereoNode for KeyProbe {
+        fn latency_samples(&self) -> usize {
+            0
+        }
+        fn tick(&mut self, x: Frame) -> Frame {
+            x
+        }
+        fn reset(&mut self) {}
+        fn process_block_keyed(&mut self, frames: &mut [Frame], key: &[Frame]) {
+            for (frame, key) in frames.iter().zip(key) {
+                if frame != key {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_input_arrives_aligned_with_a_latent_main_path() {
+        // Input -> 3-sample-latency node -> probe keyed on Input -> Output.
+        let mismatches = Arc::new(AtomicU32::new(0));
+        let g = Graph {
+            version: 1,
+            nodes: vec![
+                Node {
+                    id: 1,
+                    inputs: vec![],
+                    key: None,
+                    processor: Processor::Input,
+                },
+                Node {
+                    id: 3,
+                    inputs: vec![1],
+                    key: None,
+                    processor: Processor::External,
+                },
+                Node {
+                    id: 4,
+                    inputs: vec![3],
+                    key: Some(1),
+                    processor: Processor::External,
+                },
+                Node {
+                    id: 2,
+                    inputs: vec![4],
+                    key: None,
+                    processor: Processor::Output,
+                },
+            ],
+        };
+        let mut p = g
+            .prepare_with(vec![
+                (3, buffered(3)),
+                (4, Box::new(KeyProbe(Arc::clone(&mismatches)))),
+            ])
+            .unwrap();
+        let mut frames: Vec<Frame> = (0..1000).map(|i| [i as f32, -(i as f32)]).collect();
+        p.process(&mut frames);
+        assert_eq!(mismatches.load(Ordering::Relaxed), 0);
+        assert_eq!(p.latency_samples(), 3);
+        // Keys must point at a real, non-output node and only on natives.
+        let mut bad = g.clone();
+        bad.nodes[2].key = Some(2);
+        assert!(
+            bad.prepare_with(vec![(3, buffered(3)), (4, buffered(0))])
+                .is_err()
+        );
+        let mut bad = g.clone();
+        bad.nodes[1].key = Some(9);
+        assert!(
+            bad.prepare_with(vec![(3, buffered(3)), (4, buffered(0))])
+                .is_err()
+        );
+    }
+
     fn buffered(samples: usize) -> Box<dyn StereoNode> {
         Box::new(Buffered {
             ring: vec![[0.0; 2]; samples],
@@ -573,6 +703,7 @@ mod tests {
         g.nodes.push(Node {
             id: 11,
             inputs: vec![9],
+            key: None,
             processor: Processor::External,
         });
         g.nodes[4].inputs = vec![11];
@@ -606,26 +737,31 @@ mod tests {
                 Node {
                     id: 9,
                     inputs: vec![2, 3],
+                    key: None,
                     processor: Processor::Mixer,
                 },
                 Node {
                     id: 1,
                     inputs: vec![],
+                    key: None,
                     processor: Processor::Input,
                 },
                 Node {
                     id: 2,
                     inputs: vec![1],
+                    key: None,
                     processor: Processor::Gain { db: -6.0206 },
                 },
                 Node {
                     id: 3,
                     inputs: vec![1],
+                    key: None,
                     processor: Processor::Delay { samples: 3 },
                 },
                 Node {
                     id: 10,
                     inputs: vec![9],
+                    key: None,
                     processor: Processor::Output,
                 },
             ],

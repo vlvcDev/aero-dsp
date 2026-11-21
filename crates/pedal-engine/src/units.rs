@@ -665,6 +665,260 @@ impl Unit for Gate {
     }
 }
 
+// -------------------------------------------------- stereo-linked effects
+//
+// DEHISS, DE-MUD and HARMONY treat left and right together (one detector or
+// one pitch for both), so their shared struct is the whole effect: the
+// pedalboard calls it directly, and these nodes wrap the same struct.
+
+fn deinterleave(frames: &[[f32; 2]], left: &mut [f32], right: &mut [f32]) {
+    for (i, frame) in frames.iter().enumerate() {
+        left[i] = frame[0];
+        right[i] = frame[1];
+    }
+}
+
+fn interleave(frames: &mut [[f32; 2]], left: &[f32], right: &[f32]) {
+    for (i, frame) in frames.iter_mut().enumerate() {
+        *frame = [left[i], right[i]];
+    }
+}
+
+/// Patch Lab DEHISS: `dehiss::Dehiss`, as on the pedalboard.
+pub struct DehissNode {
+    dehiss: crate::dehiss::Dehiss,
+    meter: crate::dehiss::HissMeter,
+    sample_rate: u32,
+    pub settings: crate::dehiss::DehissSettings,
+}
+
+impl DehissNode {
+    pub fn new(
+        rate: u32,
+        threshold_db: f32,
+        frequency_hz: f32,
+        range_db: f32,
+    ) -> Result<Self, &'static str> {
+        use crate::dehiss::{
+            FREQUENCY_RANGE_HZ as F, RANGE_RANGE_DB as R, THRESHOLD_RANGE_DB as T,
+        };
+        if !in_range(threshold_db, T.0..=T.1)
+            || !in_range(frequency_hz, F.0..=F.1)
+            || !in_range(range_db, R.0..=R.1)
+        {
+            return Err("Invalid dehiss configuration");
+        }
+        Ok(Self {
+            dehiss: crate::dehiss::Dehiss::new(rate),
+            meter: crate::dehiss::HissMeter::default(),
+            sample_rate: rate,
+            settings: crate::dehiss::DehissSettings {
+                enabled: true,
+                threshold_db,
+                frequency_hz,
+                range_db,
+                measure: false,
+            },
+        })
+    }
+}
+
+impl StereoNode for DehissNode {
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut frame = [input];
+        self.process_block(&mut frame);
+        frame[0]
+    }
+    fn reset(&mut self) {
+        self.dehiss = crate::dehiss::Dehiss::new(self.sample_rate);
+    }
+    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        use crate::dehiss::{
+            FREQUENCY_RANGE_HZ as F, RANGE_RANGE_DB as R, THRESHOLD_RANGE_DB as T,
+        };
+        let s = &mut self.settings;
+        match parameter {
+            "threshold_db" if in_range(value, T.0..=T.1) => s.threshold_db = value,
+            "frequency_hz" if in_range(value, F.0..=F.1) => s.frequency_hz = value,
+            "range_db" if in_range(value, R.0..=R.1) => s.range_db = value,
+            _ => return false,
+        }
+        true
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        for chunk in frames.chunks_mut(128) {
+            let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
+            let n = chunk.len();
+            deinterleave(chunk, &mut l, &mut r);
+            self.dehiss
+                .process(self.settings, &self.meter, &mut l[..n], Some(&mut r[..n]));
+            interleave(chunk, &l, &r);
+        }
+    }
+}
+
+/// Patch Lab DE-MUD: `demud::Demud`, as on the pedalboard.
+pub struct DemudNode {
+    demud: crate::demud::Demud,
+    sample_rate: u32,
+    pub settings: crate::demud::DemudSettings,
+}
+
+impl DemudNode {
+    pub fn new(
+        rate: u32,
+        threshold_db: f32,
+        frequency_hz: f32,
+        range_db: f32,
+    ) -> Result<Self, &'static str> {
+        use crate::demud::{FREQUENCY_RANGE_HZ as F, RANGE_RANGE_DB as R, THRESHOLD_RANGE_DB as T};
+        if !in_range(threshold_db, T.0..=T.1)
+            || !in_range(frequency_hz, F.0..=F.1)
+            || !in_range(range_db, R.0..=R.1)
+        {
+            return Err("Invalid de-mud configuration");
+        }
+        Ok(Self {
+            demud: crate::demud::Demud::new(rate),
+            sample_rate: rate,
+            settings: crate::demud::DemudSettings {
+                enabled: true,
+                threshold_db,
+                frequency_hz,
+                range_db,
+            },
+        })
+    }
+}
+
+impl StereoNode for DemudNode {
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut frame = [input];
+        self.process_block(&mut frame);
+        frame[0]
+    }
+    fn reset(&mut self) {
+        self.demud = crate::demud::Demud::new(self.sample_rate);
+    }
+    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        use crate::demud::{FREQUENCY_RANGE_HZ as F, RANGE_RANGE_DB as R, THRESHOLD_RANGE_DB as T};
+        let s = &mut self.settings;
+        match parameter {
+            "threshold_db" if in_range(value, T.0..=T.1) => s.threshold_db = value,
+            "frequency_hz" if in_range(value, F.0..=F.1) => s.frequency_hz = value,
+            "range_db" if in_range(value, R.0..=R.1) => s.range_db = value,
+            _ => return false,
+        }
+        true
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        for chunk in frames.chunks_mut(128) {
+            let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
+            let n = chunk.len();
+            deinterleave(chunk, &mut l, &mut r);
+            self.demud
+                .process(self.settings, &mut l[..n], Some(&mut r[..n]));
+            interleave(chunk, &l, &r);
+        }
+    }
+}
+
+/// Patch Lab HARMONY: `harmonizer::Harmonizer`, as on the pedalboard. It
+/// follows the pitch of its key input when it has one (the clean guitar, as
+/// the pedalboard does), otherwise of the signal it processes.
+pub struct HarmonyNode {
+    harmonizer: Box<crate::harmonizer::Harmonizer>,
+    sample_rate: u32,
+    pub settings: crate::harmonizer::HarmonizerSettings,
+}
+
+impl HarmonyNode {
+    pub const KEY: std::ops::RangeInclusive<f32> = 0.0..=11.0;
+    pub const SCALE: std::ops::RangeInclusive<f32> = 0.0..=5.0;
+    pub const STEPS: std::ops::RangeInclusive<f32> = -7.0..=7.0;
+
+    pub fn new(
+        rate: u32,
+        key: i32,
+        scale: i32,
+        steps: i32,
+        mix: f32,
+    ) -> Result<Self, &'static str> {
+        if !Self::KEY.contains(&(key as f32))
+            || !Self::SCALE.contains(&(scale as f32))
+            || !Self::STEPS.contains(&(steps as f32))
+            || !in_range(mix, 0.0..=1.0)
+        {
+            return Err("Invalid harmony configuration");
+        }
+        Ok(Self {
+            harmonizer: Box::new(crate::harmonizer::Harmonizer::new(rate)),
+            sample_rate: rate,
+            settings: crate::harmonizer::HarmonizerSettings {
+                enabled: true,
+                key,
+                scale: scale as usize,
+                steps,
+                mix,
+            },
+        })
+    }
+
+    fn run(&mut self, frames: &mut [[f32; 2]], key: Option<&[[f32; 2]]>) {
+        for (index, chunk) in frames.chunks_mut(128).enumerate() {
+            let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
+            let n = chunk.len();
+            deinterleave(chunk, &mut l, &mut r);
+            let mut clean = [0.0; 128];
+            let source = key.map_or(&*chunk, |k| &k[index * 128..index * 128 + n]);
+            for (c, f) in clean.iter_mut().zip(source) {
+                *c = (f[0] + f[1]) * 0.5;
+            }
+            self.harmonizer.track(&clean[..n]);
+            self.harmonizer
+                .process(&mut l[..n], Some(&mut r[..n]), self.settings);
+            interleave(chunk, &l, &r);
+        }
+    }
+}
+
+impl StereoNode for HarmonyNode {
+    fn latency_samples(&self) -> usize {
+        0 // The harmony voice lags by design; the dry signal doesn't.
+    }
+    fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut frame = [input];
+        self.process_block(&mut frame);
+        frame[0]
+    }
+    fn reset(&mut self) {
+        self.harmonizer = Box::new(crate::harmonizer::Harmonizer::new(self.sample_rate));
+    }
+    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        let s = &mut self.settings;
+        match parameter {
+            "key" if in_range(value, Self::KEY) => s.key = value.round() as i32,
+            "scale" if in_range(value, Self::SCALE) => s.scale = value.round() as usize,
+            "steps" if in_range(value, Self::STEPS) => s.steps = value.round() as i32,
+            "mix" if in_range(value, 0.0..=1.0) => s.mix = value,
+            _ => return false,
+        }
+        true
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        self.run(frames, None);
+    }
+    fn process_block_keyed(&mut self, frames: &mut [[f32; 2]], key: &[[f32; 2]]) {
+        self.run(frames, Some(key));
+    }
+}
+
 // ------------------------------------------------------------ Patch Lab glue
 
 /// A unit per channel as a Patch Lab node.
@@ -757,6 +1011,14 @@ impl StereoNode for StereoGate {
     fn process_block(&mut self, frames: &mut [[f32; 2]]) {
         for frame in frames {
             *frame = self.tick(*frame);
+        }
+    }
+    /// Listens to the key (the clean guitar, on the pedalboard) and gates
+    /// the signal it is given, e.g. an amp's idle hiss.
+    fn process_block_keyed(&mut self, frames: &mut [[f32; 2]], key: &[[f32; 2]]) {
+        for (frame, key) in frames.iter_mut().zip(key) {
+            let gain = self.gate.gain((key[0] + key[1]) * 0.5);
+            *frame = [frame[0] * gain, frame[1] * gain];
         }
     }
 }
@@ -854,5 +1116,376 @@ mod tests {
             .collect();
         gate.process_block(&mut loud);
         assert!(loud[2000..].iter().any(|f| f[0].abs() > 0.3));
+    }
+}
+
+// ---------------------------------------------------------- NAM and cab IR
+//
+// The pedalboard's drive and amp are a NAM model inside `NamEqProcessor`
+// (6-band EQ, level matching) inside `PedalControlProcessor` (drive, mix,
+// level, dry/wet alignment) or `AmpControlProcessor` (bass/mid/treble,
+// volume, TIGHT). These nodes build exactly that stack around their model,
+// and the cab node runs the pedalboard's `CabinetProcessor`.
+
+/// The pedalboard's amp controls, for a NAM node used as an amp.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmpControls {
+    pub bass_db: f32,
+    pub mid_db: f32,
+    pub treble_db: f32,
+    pub volume_db: f32,
+    /// 0 is off.
+    #[serde(default)]
+    pub tight_hz: f32,
+}
+
+impl AmpControls {
+    pub fn valid(&self) -> bool {
+        [self.bass_db, self.mid_db, self.treble_db]
+            .iter()
+            .all(|v| in_range(*v, -12.0..=12.0))
+            && in_range(self.volume_db, -24.0..=24.0)
+            && (self.tight_hz == 0.0 || in_range(self.tight_hz, 20.0..=300.0))
+    }
+}
+
+/// The pedalboard's drive controls, for a NAM node used as a drive pedal.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriveControls {
+    pub drive_db: f32,
+    pub mix: f32,
+    pub level_db: f32,
+    /// Line the dry signal up with the capture's latency when mixing.
+    #[serde(default = "yes")]
+    pub align: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl DriveControls {
+    pub fn valid(&self) -> bool {
+        in_range(self.drive_db, -24.0..=24.0)
+            && in_range(self.mix, 0.0..=1.0)
+            && in_range(self.level_db, -24.0..=24.0)
+    }
+}
+
+/// Reports a NAM fault to the graph and fails closed (silence).
+struct FaultWatch {
+    model: crate::nam_oversampling::OversampledNam,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::dsp::MonoProcessor for FaultWatch {
+    fn dry_wet_alignment(&self) -> Option<nam_bridge::alignment::AlignmentEstimate> {
+        self.model.alignment()
+    }
+    fn model_metadata(&self) -> Option<nam_bridge::ModelMetadata> {
+        Some(self.model.metadata())
+    }
+    fn process(&mut self, samples: &mut [f32]) {
+        use std::sync::atomic::Ordering;
+        if self.failed.load(Ordering::Relaxed) || !self.model.process_realtime(samples) {
+            self.failed.store(true, Ordering::Relaxed);
+            samples.fill(0.0);
+        }
+    }
+}
+
+/// What a NAM node's controls drive (kept so live changes can update them).
+enum NamRole {
+    Raw,
+    Amp(std::sync::Arc<crate::dsp::AmpParameters>, AmpControls),
+    Drive(std::sync::Arc<crate::dsp::PedalParameters>, DriveControls),
+}
+
+/// A NAM capture as the pedalboard runs it: raw, or as a drive or an amp
+/// with the pedalboard's controls, EQ and level matching.
+pub struct NamRigNode {
+    chain: Box<dyn crate::dsp::MonoProcessor + Send>,
+    role: NamRole,
+    source: crate::node_runtime::MonoSource,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl NamRigNode {
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
+        path: &std::path::Path,
+        rate: u32,
+        source: crate::node_runtime::MonoSource,
+        oversampling: u8,
+        amp: Option<AmpControls>,
+        drive: Option<DriveControls>,
+        eq: Option<crate::nam_eq::NamEqSettings>,
+        normalize: bool,
+    ) -> Result<Self, String> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        if amp.is_some() && drive.is_some() {
+            return Err("A NAM node is an amp or a drive, not both".into());
+        }
+        if amp.is_some_and(|a| !a.valid()) || drive.is_some_and(|d| !d.valid()) {
+            return Err("Invalid NAM controls".into());
+        }
+        let model = crate::nam_oversampling::OversampledNam::load(
+            path,
+            rate as f64,
+            128,
+            nam_bridge::NamQuality::Full,
+            false,
+            oversampling,
+        )
+        .map_err(|e| e.to_string())?;
+        if model.expected_sample_rate() != rate as f64 {
+            return Err("Node NAM requires its declared native sample rate".into());
+        }
+        let failed = Arc::new(AtomicBool::new(false));
+        let model = FaultWatch {
+            model,
+            failed: Arc::clone(&failed),
+        };
+        if amp.is_none() && drive.is_none() && eq.is_none() && !normalize {
+            return Ok(Self {
+                chain: Box::new(model),
+                role: NamRole::Raw,
+                source,
+                failed,
+            });
+        }
+        // Level matching reads its switch from calibration parameters.
+        let calibration = Arc::new(crate::calibration::CalibrationParameters::new(
+            &crate::EngineState {
+                pedal_normalize_enabled: normalize,
+                amp_normalize_enabled: normalize,
+                ..crate::EngineState::default()
+            },
+        ));
+        let eq = Arc::new(crate::nam_eq::NamEqParameters::new(
+            &eq.unwrap_or(crate::nam_eq::NamEqSettings {
+                enabled: false,
+                ..Default::default()
+            }),
+            rate,
+        ));
+        let pedal = drive.is_some();
+        let shaped = crate::nam_eq::NamEqProcessor::new(model, eq, rate)
+            .with_normalization(calibration, pedal);
+        let (chain, role): (Box<dyn crate::dsp::MonoProcessor + Send>, _) = match (amp, drive) {
+            (Some(a), _) => {
+                let p = Arc::new(
+                    crate::dsp::AmpParameters::new(a.bass_db, a.mid_db, a.treble_db, a.volume_db)
+                        .with_tight(a.tight_hz),
+                );
+                (
+                    Box::new(crate::dsp::AmpControlProcessor::new(
+                        shaped,
+                        Arc::clone(&p),
+                        rate,
+                    )),
+                    NamRole::Amp(p, a),
+                )
+            }
+            (_, Some(d)) => {
+                let p = Arc::new(
+                    crate::dsp::PedalParameters::new(d.drive_db, d.mix, d.level_db)
+                        .with_alignment(d.align),
+                );
+                (
+                    Box::new(crate::dsp::PedalControlProcessor::new(
+                        shaped,
+                        Arc::clone(&p),
+                        128,
+                        rate,
+                    )),
+                    NamRole::Drive(p, d),
+                )
+            }
+            _ => (Box::new(shaped), NamRole::Raw),
+        };
+        Ok(Self {
+            chain,
+            role,
+            source,
+            failed,
+        })
+    }
+
+    pub fn fault_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.failed)
+    }
+}
+
+impl StereoNode for NamRigNode {
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut frame = [input];
+        self.process_block(&mut frame);
+        frame[0]
+    }
+    // NAM Core reset/prewarm is not callback safe. Fail closed until re-prepared.
+    fn reset(&mut self) {
+        self.failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        match &mut self.role {
+            NamRole::Amp(p, a) => {
+                let mut next = *a;
+                match parameter {
+                    "bass_db" => next.bass_db = value,
+                    "mid_db" => next.mid_db = value,
+                    "treble_db" => next.treble_db = value,
+                    "volume_db" => next.volume_db = value,
+                    "tight_hz" => next.tight_hz = value,
+                    _ => return false,
+                }
+                if !next.valid() {
+                    return false;
+                }
+                *a = next;
+                p.update(a.bass_db, a.mid_db, a.treble_db, a.volume_db);
+                p.set_tight(a.tight_hz);
+                true
+            }
+            NamRole::Drive(p, d) => {
+                let mut next = *d;
+                match parameter {
+                    "drive_db" => next.drive_db = value,
+                    "mix" => next.mix = value,
+                    "level_db" => next.level_db = value,
+                    _ => return false,
+                }
+                if !next.valid() {
+                    return false;
+                }
+                *d = next;
+                p.update(d.drive_db, d.mix, d.level_db);
+                true
+            }
+            NamRole::Raw => false,
+        }
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        use crate::node_runtime::MonoSource;
+        for chunk in frames.chunks_mut(128) {
+            let mut mono = [0.0; 128];
+            for (sample, frame) in mono.iter_mut().zip(chunk.iter()) {
+                *sample = match self.source {
+                    MonoSource::Left => frame[0],
+                    MonoSource::Right => frame[1],
+                    MonoSource::Average => frame[0] * 0.5 + frame[1] * 0.5,
+                };
+            }
+            let n = chunk.len();
+            self.chain.process(&mut mono[..n]);
+            for (frame, sample) in chunk.iter_mut().zip(mono) {
+                *frame = [sample; 2];
+            }
+        }
+    }
+}
+
+/// The pedalboard's cab IR stage (`CabinetProcessor`): mono in (the mid of
+/// its input, as a speaker takes an amp's mono output), stereo IR out, with
+/// level and low/high cuts.
+pub struct CabNode {
+    cab: crate::cabinet::CabinetProcessor<crate::dsp::Passthrough>,
+    parameters: std::sync::Arc<crate::cabinet::CabinetParameters>,
+    gain_db: f32,
+    low_cut_hz: f32,
+    high_cut_hz: f32,
+}
+
+impl CabNode {
+    pub fn load(
+        path: &std::path::Path,
+        rate: u32,
+        seconds: f32,
+        gain_db: f32,
+        low_cut_hz: f32,
+        high_cut_hz: f32,
+    ) -> Result<Self, String> {
+        use std::sync::Arc;
+        if !(8_000..=192_000).contains(&rate) || !in_range(seconds, 0.02..=1.0) {
+            return Err("Invalid cabinet rate or duration".into());
+        }
+        if !Self::valid(gain_db, low_cut_hz, high_cut_hz) {
+            return Err("Invalid cabinet controls".into());
+        }
+        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
+            return Err("Cabinet IR exceeds 64 MiB".into());
+        }
+        let impulse = crate::cabinet::CabinetImpulse::load_with_duration(path, rate, seconds)?;
+        let parameters = Arc::new(crate::cabinet::CabinetParameters::new(
+            true,
+            gain_db,
+            low_cut_hz,
+            high_cut_hz,
+        ));
+        Ok(Self {
+            cab: crate::cabinet::CabinetProcessor::new(
+                crate::dsp::Passthrough,
+                Some(impulse),
+                Arc::clone(&parameters),
+                Arc::new(crate::dsp::SwapMailbox::default()),
+                rate,
+            ),
+            parameters,
+            gain_db,
+            low_cut_hz,
+            high_cut_hz,
+        })
+    }
+
+    fn valid(gain_db: f32, low: f32, high: f32) -> bool {
+        in_range(gain_db, -24.0..=12.0)
+            && (low == 0.0 || in_range(low, 20.0..=500.0))
+            && (high == 0.0 || in_range(high, 1_000.0..=20_000.0))
+    }
+}
+
+impl StereoNode for CabNode {
+    fn latency_samples(&self) -> usize {
+        0
+    }
+    fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut frame = [input];
+        self.process_block(&mut frame);
+        frame[0]
+    }
+    fn reset(&mut self) {
+        self.cab.clear();
+    }
+    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        let (mut gain, mut low, mut high) = (self.gain_db, self.low_cut_hz, self.high_cut_hz);
+        match parameter {
+            "gain_db" => gain = value,
+            "low_cut_hz" => low = value,
+            "high_cut_hz" => high = value,
+            _ => return false,
+        }
+        if !Self::valid(gain, low, high) {
+            return false;
+        }
+        (self.gain_db, self.low_cut_hz, self.high_cut_hz) = (gain, low, high);
+        self.parameters.update(true, gain, low, high);
+        true
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        use crate::dsp::MonoProcessor;
+        for chunk in frames.chunks_mut(128) {
+            let mut mono = [0.0; 128];
+            for (sample, frame) in mono.iter_mut().zip(chunk.iter()) {
+                *sample = (frame[0] + frame[1]) * 0.5;
+            }
+            let n = chunk.len();
+            self.cab.process_stereo(&mut mono[..n], chunk);
+        }
     }
 }
