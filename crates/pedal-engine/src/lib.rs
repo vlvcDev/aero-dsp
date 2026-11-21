@@ -49,6 +49,7 @@ pub mod tone_eq;
 pub mod tone_lab;
 pub mod transpose;
 pub mod tuner;
+pub mod units;
 
 pub const API_VERSION: u8 = 1;
 

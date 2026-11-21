@@ -80,46 +80,25 @@ pub trait StereoNode: Send {
     }
 }
 
-/// Existing FDN algorithm exposed as a stereo wet-return node. Use an explicit
-/// mixer/gain branch for dry/wet; predelay/tail is not compensation latency.
-pub struct ReverbNode {
-    left: crate::reverb::Reverb,
-    right: crate::reverb::Reverb,
-}
-impl ReverbNode {
-    pub fn new(rate: u32, decay: f32) -> Result<Self, &'static str> {
-        if !(8_000..=192_000).contains(&rate)
-            || !decay.is_finite()
-            || !(0.3..=12.0).contains(&decay)
-        {
-            return Err("Invalid reverb configuration");
-        }
-        let mut left = crate::reverb::Reverb::new(rate);
-        let mut right = crate::reverb::Reverb::with_spread(rate, 1.071);
-        left.set_decay(decay);
-        right.set_decay(decay);
-        Ok(Self { left, right })
+/// Patch Lab's reverb: the pedalboard's reverb unit per channel (see
+/// `units`). At the default full mix it is a wet return; use a mixer
+/// branch, or `mix`, for dry/wet.
+pub type ReverbNode = crate::units::StereoUnits<crate::units::Reverb>;
+
+/// Builds a reverb node; `mix` 1 and `duck` 0 is the classic wet return.
+pub fn reverb_node(rate: u32, decay: f32, mix: f32, duck: f32) -> Result<ReverbNode, &'static str> {
+    let settings = crate::units::ReverbSettings {
+        enabled: true,
+        decay_seconds: decay,
+        mix,
+        duck,
+    };
+    if !(8_000..=192_000).contains(&rate) || !crate::units::Reverb::valid(settings) {
+        return Err("Invalid reverb configuration");
     }
-}
-impl StereoNode for ReverbNode {
-    fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
-        if parameter != "decay_seconds" || !value.is_finite() || !(0.3..=12.0).contains(&value) {
-            return false;
-        }
-        self.left.set_decay(value);
-        self.right.set_decay(value);
-        true
-    }
-    fn latency_samples(&self) -> usize {
-        0
-    }
-    fn tick(&mut self, input: Frame) -> Frame {
-        [self.left.tick(input[0]), self.right.tick(input[1])]
-    }
-    fn reset(&mut self) {
-        self.left.clear();
-        self.right.clear();
-    }
+    Ok(crate::units::StereoUnits::new(|ch| {
+        crate::units::Reverb::new(rate, ch, settings)
+    }))
 }
 
 struct Edge {
@@ -517,17 +496,28 @@ mod tests {
     }
     #[test]
     fn reverb_adapter_matches_existing_algorithm_and_preserves_channels() {
-        let mut node = ReverbNode::new(48_000, 2.5).unwrap();
+        let mut node = crate::node_rig::reverb_node(48_000, 2.5, 1.0, 0.0).unwrap();
         let mut reference = crate::reverb::Reverb::new(48_000);
-        for i in 0..12_000 {
+        for i in 0..24_000 {
             let input = if i == 0 { 1.0 } else { 0.0 };
-            assert_eq!(node.tick([input, 0.0]), [reference.tick(input), 0.0]);
+            let out = node.tick([input, 0.0]);
+            let expected = reference.tick(input);
+            assert_eq!(out[1], 0.0, "a silent channel stays silent");
+            // Like the pedalboard, the mix fades in over ~10 ms and then sits
+            // a hair under 1 (float smoothing): a wet return within 0.01 %.
+            if i > 9_600 {
+                assert!(
+                    (out[0] - expected).abs() <= expected.abs() * 1e-4 + 1e-9,
+                    "sample {i}: {} vs {expected}",
+                    out[0]
+                );
+            }
         }
         node.reset();
         for _ in 0..12_000 {
             assert_eq!(node.tick([0.0; 2]), [0.0; 2]);
         }
-        assert!(ReverbNode::new(0, 2.5).is_err());
+        assert!(crate::node_rig::reverb_node(0, 2.5, 1.0, 0.0).is_err());
     }
     struct Buffered {
         ring: Vec<Frame>,

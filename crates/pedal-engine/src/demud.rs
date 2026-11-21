@@ -126,8 +126,7 @@ impl Demud {
                 *envelope += (level - *envelope) * coefficient;
             }
             let loud = self.band_envelope.max(self.rest_envelope) > floor;
-            let over = 20.0
-                * (self.band_envelope.max(1e-9) / self.rest_envelope.max(1e-9)).log10()
+            let over = 20.0 * (self.band_envelope.max(1e-9) / self.rest_envelope.max(1e-9)).log10()
                 - threshold_db;
             let target = if settings.enabled && loud && over > 0.0 {
                 (over * (1.0 - 1.0 / RATIO)).min(range_db)

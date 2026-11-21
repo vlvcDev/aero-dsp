@@ -188,7 +188,11 @@ class PatchDocument extends ChangeNotifier {
             'envelope_filter',
             'ring_mod',
             'slicer',
-            'bitcrusher'
+            'bitcrusher',
+            'compressor',
+            'eq',
+            'gate',
+            'echo'
           ].contains(kind)) {
             return 'Unsupported native processor.';
           }
@@ -205,7 +209,25 @@ class PatchDocument extends ChangeNotifier {
             ],
             if (kind == 'nam') 'input',
             if (kind == 'cabinet') 'duration_seconds',
-            if (kind == 'reverb') 'decay_seconds',
+            if (kind == 'reverb') ...['decay_seconds', 'mix', 'duck'],
+            if (kind == 'compressor') ...[
+              'threshold_db',
+              'ratio',
+              'attack_ms',
+              'release_ms',
+              'level_db',
+              'mix',
+              'auto_makeup'
+            ],
+            if (kind == 'eq') ...['low_db', 'mid_db', 'high_db'],
+            if (kind == 'gate') ...[
+              'threshold_db',
+              'hysteresis_db',
+              'hold_ms',
+              'release_ms',
+              'range_db'
+            ],
+            if (kind == 'echo') ...['time_ms', 'feedback', 'mix', 'duck'],
             if (kind == 'fuzz' || kind == 'overdrive') ...[
               'drive_db',
               if (kind == 'fuzz') 'bias',
@@ -257,6 +279,32 @@ class PatchDocument extends ChangeNotifier {
             }
           }
           final effectRanges = <String, Map<String, List<double>>>{
+            'compressor': {
+              'threshold_db': [-48, 0],
+              'ratio': [1, 20],
+              'attack_ms': [.5, 50],
+              'release_ms': [30, 500],
+              'level_db': [-12, 24],
+              'mix': [0, 1]
+            },
+            'eq': {
+              'low_db': [-12, 12],
+              'mid_db': [-12, 12],
+              'high_db': [-12, 12]
+            },
+            'gate': {
+              'threshold_db': [-120, -10],
+              'hysteresis_db': [0, 30],
+              'hold_ms': [0, 500],
+              'release_ms': [5, 1000],
+              'range_db': [0, 90]
+            },
+            'echo': {
+              'time_ms': [20, 1800],
+              'feedback': [0, .92],
+              'mix': [0, 1],
+              'duck': [0, 1]
+            },
             'transpose': {
               'semitones': [-12, 12]
             },
@@ -334,6 +382,18 @@ class PatchDocument extends ChangeNotifier {
                   !['pulse', 'offbeat', 'gallop']
                       .contains(native['pattern']))) {
             return 'Choose a valid slicer division and pattern.';
+          }
+          if (kind == 'reverb') {
+            for (final key in ['mix', 'duck']) {
+              if (!native.containsKey(key)) continue;
+              final value = native[key];
+              if (value is! num || !value.isFinite || value < 0 || value > 1) {
+                return 'reverb $key is outside its supported range.';
+              }
+            }
+          }
+          if (kind == 'compressor' && native['auto_makeup'] is! bool) {
+            return 'Select a compressor makeup mode.';
           }
           if (kind == 'octaver' && native['clean_mode'] is! bool) {
             return 'Select an octaver mode.';
@@ -596,6 +656,7 @@ class _PatchEditorState extends State<PatchEditor> {
         : switch (kind) {
             'ring_mod' => 'Ring modulator',
             'slicer' => 'Rhythmic slicer',
+            'echo' => 'Delay',
             _ => kind.replaceAll('_', ' '),
           };
     return "${n['id']} · $name".toUpperCase();
@@ -647,7 +708,11 @@ class _PatchEditorState extends State<PatchEditor> {
           'envelope_filter',
           'ring_mod',
           'slicer',
-          'bitcrusher'
+          'bitcrusher',
+          'compressor',
+          'eq',
+          'gate',
+          'echo'
         ].contains(type);
         _spliceIn(id, {
           'id': id,
@@ -713,6 +778,29 @@ class _PatchEditorState extends State<PatchEditor> {
             if (type == 'nam') 'input': 'average',
             if (type == 'cabinet') 'duration_seconds': .2,
             if (type == 'reverb') 'decay_seconds': 2.5,
+            if (type == 'compressor') ...{
+              'threshold_db': -24.0,
+              'ratio': 4.0,
+              'attack_ms': 10.0,
+              'release_ms': 150.0,
+              'level_db': 0.0,
+              'mix': 1.0,
+              'auto_makeup': true
+            },
+            if (type == 'eq') ...{'low_db': 0.0, 'mid_db': 0.0, 'high_db': 0.0},
+            if (type == 'gate') ...{
+              'threshold_db': -50.0,
+              'hysteresis_db': 6.0,
+              'hold_ms': 30.0,
+              'release_ms': 200.0,
+              'range_db': 25.0
+            },
+            if (type == 'echo') ...{
+              'time_ms': 375.0,
+              'feedback': .4,
+              'mix': .3,
+              'duck': 0.0
+            },
           };
         }
       });
@@ -1023,8 +1111,8 @@ class _PatchEditorState extends State<PatchEditor> {
   }
 
   Widget number(Map target, String key, String title, double min, double max,
-      {bool integer = false, bool percent = false}) {
-    final value = (target[key] as num).toDouble();
+      {bool integer = false, bool percent = false, double? fallback}) {
+    final value = ((target[key] ?? fallback) as num).toDouble();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(
           '$title: ${percent ? '${(value * 100).round()}%' : integer ? value.round() : value.toStringAsFixed(1)}'),
@@ -1106,8 +1194,46 @@ class _PatchEditorState extends State<PatchEditor> {
               if (type == 'delay')
                 number(p, 'samples', 'Delay · samples', 0, 192000,
                     integer: true),
-              if (native?['type'] == 'reverb')
+              if (native?['type'] == 'reverb') ...[
                 number(native!, 'decay_seconds', 'Decay · seconds', .3, 12),
+                number(native, 'mix', 'Mix · wet', 0, 1,
+                    percent: true, fallback: 1.0),
+                number(native, 'duck', 'Duck · under playing', 0, 1,
+                    percent: true, fallback: 0.0),
+              ],
+              if (native?['type'] == 'compressor') ...[
+                number(native!, 'threshold_db', 'Threshold · dB', -48, 0),
+                number(native, 'ratio', 'Ratio · :1', 1, 20),
+                number(native, 'attack_ms', 'Attack · ms', .5, 50),
+                number(native, 'release_ms', 'Release · ms', 30, 500),
+                number(native, 'level_db', 'Level · dB', -12, 24),
+                number(native, 'mix', 'Mix · wet', 0, 1, percent: true),
+                SwitchListTile(
+                  title: const Text('Auto makeup gain'),
+                  value: native['auto_makeup'] as bool,
+                  onChanged: (value) =>
+                      edit(() => native['auto_makeup'] = value),
+                ),
+              ],
+              if (native?['type'] == 'eq') ...[
+                number(native!, 'low_db', 'Low · dB', -12, 12),
+                number(native, 'mid_db', 'Mid · dB', -12, 12),
+                number(native, 'high_db', 'High · dB', -12, 12),
+              ],
+              if (native?['type'] == 'gate') ...[
+                number(native!, 'threshold_db', 'Threshold · dB', -120, -10),
+                number(native, 'hysteresis_db', 'Hysteresis · dB', 0, 30),
+                number(native, 'hold_ms', 'Hold · ms', 0, 500),
+                number(native, 'release_ms', 'Release · ms', 5, 1000),
+                number(native, 'range_db', 'Range · dB', 0, 90),
+              ],
+              if (native?['type'] == 'echo') ...[
+                number(native!, 'time_ms', 'Time · ms', 20, 1800),
+                number(native, 'feedback', 'Feedback', 0, .92, percent: true),
+                number(native, 'mix', 'Mix · wet', 0, 1, percent: true),
+                number(native, 'duck', 'Duck · under playing', 0, 1,
+                    percent: true),
+              ],
               if (native?['type'] == 'fuzz') ...[
                 number(native!, 'drive_db', 'Drive · dB', 0, 36),
                 number(native, 'bias', 'Bias · asymmetry', -1, 1),
@@ -1309,7 +1435,8 @@ class _PatchEditorState extends State<PatchEditor> {
                           value == 'my_nodes' ? browseCustom() : add(value),
                       itemBuilder: (_) => [
                             for (final category in <String, List<String>>{
-                              'Mixing': ['gain', 'mixer'],
+                              'Mixing': ['gain', 'mixer', 'delay'],
+                              'Dynamics & EQ': ['compressor', 'gate', 'eq'],
                               'Drive': ['overdrive', 'fuzz'],
                               'Modulation': [
                                 'chorus',
@@ -1324,7 +1451,7 @@ class _PatchEditorState extends State<PatchEditor> {
                               ],
                               'Pitch': ['transpose', 'octaver'],
                               'Amp & cabinet': ['edge_amp', 'nam', 'cabinet'],
-                              'Space': ['reverb', 'delay'],
+                              'Space': ['reverb', 'echo'],
                               'Library': ['my_nodes'],
                             }.entries) ...[
                               PopupMenuItem<String>(
@@ -1338,9 +1465,14 @@ class _PatchEditorState extends State<PatchEditor> {
                                             ? 'RHYTHMIC SLICER'
                                             : type == 'ring_mod'
                                                 ? 'RING MODULATOR'
-                                                : type
-                                                    .replaceAll('_', ' ')
-                                                    .toUpperCase())),
+                                                : type == 'echo'
+                                                    ? 'DELAY'
+                                                    : type == 'delay'
+                                                        ? 'DELAY LINE'
+                                                        : type
+                                                            .replaceAll(
+                                                                '_', ' ')
+                                                            .toUpperCase())),
                             ],
                           ],
                       child: const Padding(

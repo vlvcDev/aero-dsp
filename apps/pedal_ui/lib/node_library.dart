@@ -242,7 +242,37 @@ Iterable<_Control> _macroTargets(PatchDocument doc) sync* {
           ('touch', 'Touch compression', 0, 1, true),
           ('master_db', 'Master (dB)', -36, 6, false)
         ],
-      'reverb' => [('decay_seconds', 'Decay (s)', .3, 12, false)],
+      'reverb' => [
+          ('decay_seconds', 'Decay (s)', .3, 12, false),
+          ('mix', 'Mix', 0, 1, true),
+          ('duck', 'Duck', 0, 1, true)
+        ],
+      'compressor' => [
+          ('threshold_db', 'Threshold (dB)', -48, 0, false),
+          ('ratio', 'Ratio', 1, 20, false),
+          ('attack_ms', 'Attack (ms)', .5, 50, false),
+          ('release_ms', 'Release (ms)', 30, 500, false),
+          ('level_db', 'Level (dB)', -12, 24, false),
+          ('mix', 'Mix', 0, 1, true)
+        ],
+      'eq' => [
+          ('low_db', 'Low (dB)', -12, 12, false),
+          ('mid_db', 'Mid (dB)', -12, 12, false),
+          ('high_db', 'High (dB)', -12, 12, false)
+        ],
+      'gate' => [
+          ('threshold_db', 'Threshold (dB)', -120, -10, false),
+          ('hysteresis_db', 'Hysteresis (dB)', 0, 30, false),
+          ('hold_ms', 'Hold (ms)', 0, 500, false),
+          ('release_ms', 'Release (ms)', 5, 1000, false),
+          ('range_db', 'Range (dB)', 0, 90, false)
+        ],
+      'echo' => [
+          ('time_ms', 'Time (ms)', 20, 1800, false),
+          ('feedback', 'Feedback', 0, .92, true),
+          ('mix', 'Mix', 0, 1, true),
+          ('duck', 'Duck', 0, 1, true)
+        ],
       'cabinet' => [('duration_seconds', 'Impulse length (s)', .02, 1, false)],
       'fuzz' => [
           ('drive_db', 'Drive (dB)', 0, 36, false),

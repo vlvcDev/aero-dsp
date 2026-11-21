@@ -9,14 +9,7 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-/// Increasing fractional delay moves toward the OLDER sample, including at
-/// ring wrap and whole-sample boundaries. Shared by chorus and flanger.
-fn delayed_sample(buffer: &[f32], write: usize, delay: f32) -> f32 {
-    let whole = delay as usize;
-    let read = (write + buffer.len() - whole % buffer.len()) % buffer.len();
-    let older = (read + buffer.len() - 1) % buffer.len();
-    buffer[read] + (buffer[older] - buffer[read]) * delay.fract()
-}
+use crate::units::Unit;
 
 struct AtomicFloat(AtomicU32);
 
@@ -334,6 +327,50 @@ impl EffectsParameters {
         }
     }
 
+    fn gate_settings(&self) -> crate::units::GateSettings {
+        crate::units::GateSettings {
+            enabled: self.gate_enabled.load(Ordering::Relaxed),
+            threshold_db: self.gate_threshold_db.load(),
+            hysteresis_db: self.gate_hysteresis_db.load(),
+            hold_ms: self.gate_hold_ms.load(),
+            release_ms: self.gate_release_ms.load(),
+            range_db: self.gate_range_db.load(),
+        }
+    }
+
+    /// The time-based effects' current controls, as their shared units take them.
+    fn unit_settings(&self) -> UnitSettings {
+        UnitSettings {
+            chorus: crate::units::ChorusSettings {
+                rate_hz: self.chorus_rate_hz.load(),
+                depth: self.chorus_depth.load(),
+                mix: self.chorus_mix.load(),
+            },
+            flanger: crate::units::FlangerSettings {
+                rate_hz: self.flanger_rate_hz.load(),
+                depth: self.flanger_depth.load(),
+                feedback: self.flanger_feedback.load(),
+                mix: self.flanger_mix.load(),
+            },
+            tremolo: crate::units::TremoloSettings {
+                rate_hz: self.tremolo_rate_hz.load(),
+                depth: self.tremolo_depth.load(),
+            },
+            delay: crate::units::DelaySettings {
+                time_ms: self.delay_time_ms.load(),
+                feedback: self.delay_feedback.load(),
+                mix: self.delay_mix.load(),
+                duck: self.delay_duck.load(),
+            },
+            reverb: crate::units::ReverbSettings {
+                enabled: self.reverb_enabled.load(Ordering::Relaxed),
+                decay_seconds: self.reverb_decay_seconds.load(),
+                mix: self.reverb_mix.load(),
+                duck: self.reverb_duck.load(),
+            },
+        }
+    }
+
     fn demud_settings(&self) -> crate::demud::DemudSettings {
         crate::demud::DemudSettings {
             enabled: self.demud_enabled.load(Ordering::Relaxed),
@@ -425,36 +462,36 @@ impl EffectsParameters {
     }
 }
 
+struct UnitSettings {
+    chorus: crate::units::ChorusSettings,
+    flanger: crate::units::FlangerSettings,
+    tremolo: crate::units::TremoloSettings,
+    delay: crate::units::DelaySettings,
+    reverb: crate::units::ReverbSettings,
+}
+
 pub struct EffectChainProcessor<P> {
     right: Option<Box<EffectChainProcessor<crate::dsp::Passthrough>>>,
     looper_right: Vec<f32>,
     source: P,
     parameters: Arc<EffectsParameters>,
     sample_rate: f32,
-    gate: crate::gate::Gate,
+    gate: crate::units::Gate,
     gate_gains: Vec<f32>,
     squelch: crate::squelch::Squelch,
     demud: crate::demud::Demud,
     dehiss: crate::dehiss::Dehiss,
-    compressor: crate::compressor::Compressor,
-    eq: crate::tone_eq::ToneEq,
-    chorus_buffer: Vec<f32>,
-    chorus_write: usize,
-    chorus_phase: f32,
-    flanger_buffer: Vec<f32>,
-    flanger_write: usize,
-    flanger_phase: f32,
-    tremolo_phase: f32,
+    // The effects themselves live in `units`, shared with Patch Lab.
+    compressor: crate::units::Compressor,
+    eq: crate::units::Eq,
+    chorus: crate::units::Chorus,
+    flanger: crate::units::Flanger,
+    tremolo: crate::units::Tremolo,
     octaver: crate::octaver::Octaver,
-    delay_buffer: Vec<f32>,
-    delay_write: usize,
-    delay_ducker: crate::duck::Ducker,
-    reverb_ducker: crate::duck::Ducker,
+    delay: crate::units::Delay,
     /// Only on the main (left/mono) channel; it feeds both outputs.
     harmonizer: Option<Box<crate::harmonizer::Harmonizer>>,
-    reverb: crate::reverb::Reverb,
-    reverb_mix: f32,
-    reverb_remaining: usize,
+    reverb: crate::units::Reverb,
     looper_buffer: Vec<f32>,
     looper_position: usize,
     looper_length: usize,
@@ -482,20 +519,20 @@ impl<P> EffectChainProcessor<P> {
         stereo: bool,
     ) -> Self {
         let sample_rate_f32 = sample_rate as f32;
-        let gate =
-            crate::gate::Gate::new(sample_rate, parameters.gate_enabled.load(Ordering::Relaxed));
+        // The right channel's chain is built with no looper and not stereo.
+        let channel = usize::from(!stereo && max_loop_seconds == 0);
+        let gate = crate::units::Gate::new(sample_rate, 0, parameters.gate_settings());
+        let effects = parameters.unit_settings();
+        let compressor_settings = parameters.compressor_settings();
         Self {
             right: if stereo {
-                let mut right = EffectChainProcessor::new_channel(
+                let right = EffectChainProcessor::new_channel(
                     crate::dsp::Passthrough,
                     Arc::clone(&parameters),
                     sample_rate,
                     0,
                     false,
                 );
-                right.chorus_phase = std::f32::consts::FRAC_PI_2;
-                right.flanger_phase = std::f32::consts::FRAC_PI_2;
-                right.reverb = crate::reverb::Reverb::with_spread(sample_rate, 1.071);
                 Some(Box::new(right))
             } else {
                 None
@@ -509,24 +546,15 @@ impl<P> EffectChainProcessor<P> {
             squelch: crate::squelch::Squelch::new(sample_rate),
             demud: crate::demud::Demud::new(sample_rate),
             dehiss: crate::dehiss::Dehiss::new(sample_rate),
-            compressor: crate::compressor::Compressor::new(sample_rate),
-            eq: crate::tone_eq::ToneEq::new(sample_rate, [0.0; 3]),
-            chorus_buffer: vec![0.0; (sample_rate_f32 * 0.04) as usize],
-            chorus_write: 0,
-            chorus_phase: 0.0,
-            flanger_buffer: vec![0.0; (sample_rate_f32 * 0.012) as usize],
-            flanger_write: 0,
-            flanger_phase: 0.0,
-            tremolo_phase: 0.0,
+            compressor: crate::units::Compressor::new(sample_rate, channel, compressor_settings),
+            eq: crate::units::Eq::new(sample_rate, channel, [0.0; 3]),
+            chorus: crate::units::Chorus::new(sample_rate, channel, effects.chorus),
+            flanger: crate::units::Flanger::new(sample_rate, channel, effects.flanger),
+            tremolo: crate::units::Tremolo::new(sample_rate, channel, effects.tremolo),
             octaver: crate::octaver::Octaver::new(sample_rate),
-            delay_buffer: vec![0.0; (sample_rate_f32 * 2.0) as usize],
-            delay_write: 0,
-            delay_ducker: crate::duck::Ducker::new(sample_rate),
-            reverb_ducker: crate::duck::Ducker::new(sample_rate),
+            delay: crate::units::Delay::new(sample_rate, channel, effects.delay),
             harmonizer: stereo.then(|| Box::new(crate::harmonizer::Harmonizer::new(sample_rate))),
-            reverb: crate::reverb::Reverb::new(sample_rate),
-            reverb_mix: 0.0,
-            reverb_remaining: 0,
+            reverb: crate::units::Reverb::new(sample_rate, channel, effects.reverb),
             looper_buffer: vec![0.0; sample_rate as usize * max_loop_seconds],
             looper_position: 0,
             looper_length: 0,
@@ -549,18 +577,11 @@ impl<P> EffectChainProcessor<P> {
         {
             extra_hold = crate::octaver::clean_latency_frames(self.sample_rate as u32);
         }
-        self.gate.configure(
-            self.parameters.gate_enabled.load(Ordering::Relaxed),
-            self.parameters.gate_threshold_db.load(),
-            self.parameters.gate_hysteresis_db.load(),
-            self.parameters.gate_hold_ms.load(),
-            self.parameters.gate_release_ms.load(),
-            self.parameters.gate_range_db.load(),
-            extra_hold,
-        );
+        self.gate.settings = self.parameters.gate_settings();
+        self.gate.configure(extra_hold);
         let mut loudest = 0.0_f32;
         for (index, sample) in samples.iter().enumerate() {
-            self.gate_gains[index] = self.gate.tick(*sample);
+            self.gate_gains[index] = self.gate.gain(*sample);
             loudest = loudest.max(self.gate.envelope());
         }
         self.parameters.gate_floor_meter.record(loudest);
@@ -589,15 +610,16 @@ impl<P> EffectChainProcessor<P> {
     }
 
     fn process_compressor(&mut self, samples: &mut [f32]) {
-        let settings = self.parameters.compressor_settings();
-        let reduction = self.compressor.process(settings, samples);
-        self.parameters
-            .compressor_reduction_db
-            .fetch_max(reduction.max(0.0).to_bits(), Ordering::Relaxed);
+        self.compressor.settings = self.parameters.compressor_settings();
+        self.compressor.process(samples);
+        self.parameters.compressor_reduction_db.fetch_max(
+            self.compressor.last_reduction_db.max(0.0).to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     fn process_eq(&mut self, samples: &mut [f32]) {
-        let gains = if self.parameters.eq_enabled.load(Ordering::Relaxed) {
+        self.eq.gains = if self.parameters.eq_enabled.load(Ordering::Relaxed) {
             [
                 self.parameters.eq_low_db.load(),
                 self.parameters.eq_mid_db.load(),
@@ -606,66 +628,34 @@ impl<P> EffectChainProcessor<P> {
         } else {
             [0.0; 3]
         };
-        self.eq.set_gains(gains);
-        for sample in samples {
-            *sample = self.eq.tick(*sample);
-        }
+        self.eq.process(samples);
     }
 
     fn process_chorus(&mut self, samples: &mut [f32]) {
         if !self.parameters.chorus_enabled.load(Ordering::Relaxed) {
             return;
         }
-        let rate = self.parameters.chorus_rate_hz.load().clamp(0.05, 8.0);
-        let depth = self.parameters.chorus_depth.load().clamp(0.0, 1.0);
-        let mix = self.parameters.chorus_mix.load().clamp(0.0, 1.0);
-        let base_delay = self.sample_rate * 0.014;
-        let depth_samples = self.sample_rate * 0.009 * depth;
-        for sample in samples {
-            let delay = base_delay + depth_samples * (self.chorus_phase.sin() + 1.0) * 0.5;
-            let delayed = delayed_sample(&self.chorus_buffer, self.chorus_write, delay);
-            self.chorus_buffer[self.chorus_write] = *sample;
-            self.chorus_write = (self.chorus_write + 1) % self.chorus_buffer.len();
-            self.chorus_phase = (self.chorus_phase + TAU * rate / self.sample_rate) % TAU;
-            *sample = *sample * (1.0 - mix) + delayed * mix;
-        }
+        self.chorus
+            .configure(self.parameters.unit_settings().chorus);
+        self.chorus.process(samples);
     }
 
-    /// A short modulated delay with feedback for the classic comb-filter
-    /// sweep. Its buffer is preallocated once and never touches the allocator
-    /// from the audio callback.
     fn process_flanger(&mut self, samples: &mut [f32]) {
         if !self.parameters.flanger_enabled.load(Ordering::Relaxed) {
             return;
         }
-        let rate = self.parameters.flanger_rate_hz.load().clamp(0.05, 5.0);
-        let depth = self.parameters.flanger_depth.load().clamp(0.0, 1.0);
-        let feedback = self.parameters.flanger_feedback.load().clamp(-0.85, 0.85);
-        let mix = self.parameters.flanger_mix.load().clamp(0.0, 1.0);
-        let base_delay = self.sample_rate * 0.0015;
-        let depth_samples = self.sample_rate * 0.0045 * depth;
-        for sample in samples {
-            let delay = base_delay + depth_samples * (self.flanger_phase.sin() + 1.0) * 0.5;
-            let delayed = delayed_sample(&self.flanger_buffer, self.flanger_write, delay);
-            self.flanger_buffer[self.flanger_write] = *sample + delayed * feedback;
-            self.flanger_write = (self.flanger_write + 1) % self.flanger_buffer.len();
-            self.flanger_phase = (self.flanger_phase + TAU * rate / self.sample_rate) % TAU;
-            *sample = *sample * (1.0 - mix) + delayed * mix;
-        }
+        self.flanger
+            .configure(self.parameters.unit_settings().flanger);
+        self.flanger.process(samples);
     }
 
     fn process_tremolo(&mut self, samples: &mut [f32]) {
         if !self.parameters.tremolo_enabled.load(Ordering::Relaxed) {
             return;
         }
-        let rate = self.parameters.tremolo_rate_hz.load().clamp(0.1, 18.0);
-        let depth = self.parameters.tremolo_depth.load().clamp(0.0, 1.0);
-        for sample in samples {
-            let lfo = (self.tremolo_phase.sin() + 1.0) * 0.5;
-            let gain = 1.0 - depth + depth * lfo;
-            *sample *= gain;
-            self.tremolo_phase = (self.tremolo_phase + TAU * rate / self.sample_rate) % TAU;
-        }
+        self.tremolo
+            .configure(self.parameters.unit_settings().tremolo);
+        self.tremolo.process(samples);
     }
 
     /// Selectable analog/polyphonic octave voice before the NAM chain.
@@ -682,57 +672,14 @@ impl<P> EffectChainProcessor<P> {
         if !self.parameters.delay_enabled.load(Ordering::Relaxed) {
             return;
         }
-        let delay_samples = (self.parameters.delay_time_ms.load().clamp(20.0, 1_800.0)
-            * self.sample_rate
-            / 1_000.0) as usize;
-        let feedback = self.parameters.delay_feedback.load().clamp(0.0, 0.92);
-        let mix = self.parameters.delay_mix.load().clamp(0.0, 1.0);
-        let duck = self.parameters.delay_duck.load().clamp(0.0, 1.0);
-        for sample in samples {
-            let read = (self.delay_write + self.delay_buffer.len() - delay_samples)
-                % self.delay_buffer.len();
-            let delayed = self.delay_buffer[read];
-            self.delay_buffer[self.delay_write] = *sample + delayed * feedback;
-            self.delay_write = (self.delay_write + 1) % self.delay_buffer.len();
-            // Only the output ducks; repeats keep building in the buffer and
-            // bloom once you stop.
-            let wet = delayed * mix * self.delay_ducker.tick(*sample, duck);
-            *sample = *sample * (1.0 - mix) + wet;
-        }
+        self.delay.configure(self.parameters.unit_settings().delay);
+        self.delay.process(samples);
     }
 
     fn process_reverb(&mut self, samples: &mut [f32]) {
-        let enabled = self.parameters.reverb_enabled.load(Ordering::Relaxed);
-        if enabled {
-            self.reverb_remaining = (self.sample_rate
-                * (self.parameters.reverb_decay_seconds.load().clamp(0.3, 12.0) * 2.0 + 0.2))
-                as usize;
-        } else if self.reverb_remaining == 0 {
-            return;
-        }
         self.reverb
-            .set_decay(self.parameters.reverb_decay_seconds.load());
-        let target = if enabled {
-            self.parameters.reverb_mix.load().clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let smoothing = 1.0 - (-1.0 / (0.010 * self.sample_rate)).exp();
-        let duck = self.parameters.reverb_duck.load().clamp(0.0, 1.0);
-        for sample in samples.iter_mut() {
-            let dry = *sample;
-            let wet = self.reverb.tick(if enabled { dry } else { 0.0 })
-                * self.reverb_ducker.tick(dry, duck);
-            self.reverb_mix += (target - self.reverb_mix) * smoothing;
-            *sample = dry * (1.0 - self.reverb_mix) + wet * self.reverb_mix;
-        }
-        if !enabled {
-            self.reverb_remaining = self.reverb_remaining.saturating_sub(samples.len());
-            if self.reverb_remaining == 0 {
-                self.reverb.clear();
-                self.reverb_mix = 0.0;
-            }
-        }
+            .configure(self.parameters.unit_settings().reverb);
+        self.reverb.process(samples);
     }
 
     fn process_looper(&mut self, samples: &mut [f32]) {
@@ -923,6 +870,7 @@ impl<P: MonoProcessor> MonoProcessor for EffectChainProcessor<P> {
 mod tests {
     use super::*;
     use crate::dsp::Passthrough;
+    use crate::units::delayed_sample;
 
     struct ConstantModelOutput;
 
@@ -1159,18 +1107,12 @@ mod tests {
     }
 }
 
-/// Prepared Patch Lab modulation node. Each channel has its own delay history;
-/// chorus/flanger use the same quadrature stereo phases as the pedal chain.
-pub struct ModulationNode {
-    kind: ModulationKind,
-    buffers: [Vec<f32>; 2],
-    write: usize,
-    phase: [f32; 2],
-    sample_rate: f32,
-    rate: f32,
-    depth: f32,
-    feedback: f32,
-    mix: f32,
+/// Patch Lab's chorus, flanger and tremolo: the pedalboard's units, one per
+/// channel (see `units`).
+pub enum ModulationNode {
+    Chorus(crate::units::StereoUnits<crate::units::Chorus>),
+    Flanger(crate::units::StereoUnits<crate::units::Flanger>),
+    Tremolo(crate::units::StereoUnits<crate::units::Tremolo>),
 }
 #[derive(Clone, Copy)]
 pub enum ModulationKind {
@@ -1187,116 +1129,68 @@ impl ModulationNode {
         feedback: f32,
         mix: f32,
     ) -> Result<Self, &'static str> {
-        let rate_range = match kind {
-            ModulationKind::Chorus => 0.05..=8.0,
-            ModulationKind::Flanger => 0.05..=5.0,
-            ModulationKind::Tremolo => 0.1..=18.0,
-        };
-        if !(8_000..=192_000).contains(&rate)
-            || !hz.is_finite()
-            || !rate_range.contains(&hz)
-            || !depth.is_finite()
-            || !(0.0..=1.0).contains(&depth)
-            || !feedback.is_finite()
-            || !(-0.85..=0.85).contains(&feedback)
-            || !mix.is_finite()
-            || !(0.0..=1.0).contains(&mix)
-        {
-            return Err("Invalid modulation configuration");
+        use crate::units::*;
+        let invalid = Err("Invalid modulation configuration");
+        if !(8_000..=192_000).contains(&rate) {
+            return invalid;
         }
-        let len = match kind {
-            ModulationKind::Chorus => (rate as f32 * 0.04) as usize,
-            ModulationKind::Flanger => (rate as f32 * 0.012) as usize,
-            ModulationKind::Tremolo => 0,
-        };
-        let phase = if matches!(kind, ModulationKind::Tremolo) {
-            [0.0, 0.0]
-        } else {
-            [0.0, std::f32::consts::FRAC_PI_2]
-        };
-        Ok(Self {
-            kind,
-            buffers: [vec![0.0; len], vec![0.0; len]],
-            write: 0,
-            phase,
-            sample_rate: rate as f32,
-            rate: hz,
-            depth,
-            feedback,
-            mix,
+        Ok(match kind {
+            ModulationKind::Chorus => {
+                let s = ChorusSettings {
+                    rate_hz: hz,
+                    depth,
+                    mix,
+                };
+                if !Chorus::valid(s) || !(-0.85..=0.85).contains(&feedback) {
+                    return invalid;
+                }
+                Self::Chorus(StereoUnits::new(|ch| Chorus::new(rate, ch, s)))
+            }
+            ModulationKind::Flanger => {
+                let s = FlangerSettings {
+                    rate_hz: hz,
+                    depth,
+                    feedback,
+                    mix,
+                };
+                if !Flanger::valid(s) {
+                    return invalid;
+                }
+                Self::Flanger(StereoUnits::new(|ch| Flanger::new(rate, ch, s)))
+            }
+            ModulationKind::Tremolo => {
+                let s = TremoloSettings { rate_hz: hz, depth };
+                if !Tremolo::valid(s) || !feedback.is_finite() || !mix.is_finite() {
+                    return invalid;
+                }
+                Self::Tremolo(StereoUnits::new(|ch| Tremolo::new(rate, ch, s)))
+            }
         })
+    }
+
+    fn node(&mut self) -> &mut dyn crate::node_rig::StereoNode {
+        match self {
+            Self::Chorus(n) => n,
+            Self::Flanger(n) => n,
+            Self::Tremolo(n) => n,
+        }
     }
 }
 impl crate::node_rig::StereoNode for ModulationNode {
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        match parameter {
-            "rate_hz"
-                if (match self.kind {
-                    ModulationKind::Chorus => 0.05..=8.0,
-                    ModulationKind::Flanger => 0.05..=5.0,
-                    ModulationKind::Tremolo => 0.1..=18.0,
-                })
-                .contains(&value) =>
-            {
-                self.rate = value
-            }
-            "depth" if (0.0..=1.0).contains(&value) => self.depth = value,
-            "feedback"
-                if matches!(self.kind, ModulationKind::Flanger)
-                    && (-0.85..=0.85).contains(&value) =>
-            {
-                self.feedback = value
-            }
-            "mix"
-                if !matches!(self.kind, ModulationKind::Tremolo)
-                    && (0.0..=1.0).contains(&value) =>
-            {
-                self.mix = value
-            }
-            _ => return false,
-        }
-        true
+        self.node().set_parameter(parameter, value)
     }
     fn latency_samples(&self) -> usize {
         0
-    } // Effect delay is intentional, not compensation latency.
+    }
     fn tick(&mut self, input: [f32; 2]) -> [f32; 2] {
-        let mut output = input;
-        for channel in 0..2 {
-            let lfo = (self.phase[channel].sin() + 1.0) * 0.5;
-            match self.kind {
-                ModulationKind::Tremolo => output[channel] *= 1.0 - self.depth + self.depth * lfo,
-                kind => {
-                    let (base, span) = match kind {
-                        ModulationKind::Chorus => (0.014, 0.009),
-                        _ => (0.0015, 0.0045),
-                    };
-                    let delay = self.sample_rate * (base + span * self.depth * lfo);
-                    let delayed = delayed_sample(&self.buffers[channel], self.write, delay);
-                    self.buffers[channel][self.write] = input[channel] + delayed * self.feedback;
-                    output[channel] = input[channel] * (1.0 - self.mix) + delayed * self.mix;
-                }
-            }
-            self.phase[channel] = (self.phase[channel] + TAU * self.rate / self.sample_rate) % TAU;
-        }
-        if !self.buffers[0].is_empty() {
-            self.write = (self.write + 1) % self.buffers[0].len();
-        }
-        output
+        self.node().tick(input)
     }
     fn reset(&mut self) {
-        for buffer in &mut self.buffers {
-            buffer.fill(0.0);
-        }
-        self.write = 0;
-        self.phase = if matches!(self.kind, ModulationKind::Tremolo) {
-            [0.0, 0.0]
-        } else {
-            [0.0, std::f32::consts::FRAC_PI_2]
-        };
+        self.node().reset();
+    }
+    fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        self.node().process_block(frames);
     }
 }
 
@@ -1380,11 +1274,8 @@ mod patch_node_tests {
         for _ in 0..4 {
             node.tick([0.0; 2]);
         }
-        let phase = node.phase;
-        let write = node.write;
+        // A live change keeps the repeats already in the delay line.
         assert!(node.set_parameter("rate_hz", 2.0));
-        assert_eq!(node.phase, phase);
-        assert_eq!(node.write, write);
         assert!((0..20).any(|_| node.tick([0.0; 2])[0].abs() > 0.01));
         assert!(!node.set_parameter("feedback", 0.9));
     }

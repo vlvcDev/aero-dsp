@@ -1,7 +1,7 @@
 //! Offline-only saved rig preparation. No file access belongs in processing.
 use crate::{
     audio_file::AudioFile,
-    node_rig::{Frame, Graph, PreparedGraph, Processor, ReverbNode, StereoNode},
+    node_rig::{Frame, Graph, PreparedGraph, Processor, StereoNode},
     node_runtime::{MonoSource, NamNode},
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,43 @@ pub enum NativeProcessor {
     },
     Reverb {
         decay_seconds: f32,
+        /// Omitted means 1: a wet return, as before mix existed.
+        #[serde(default = "full_mix", skip_serializing_if = "is_full_mix")]
+        mix: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        duck: f32,
+    },
+    // The pedalboard's units (see `units`): identical DSP in both places.
+    Compressor {
+        threshold_db: f32,
+        ratio: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        level_db: f32,
+        mix: f32,
+        #[serde(default)]
+        auto_makeup: bool,
+    },
+    Eq {
+        low_db: f32,
+        mid_db: f32,
+        high_db: f32,
+    },
+    Gate {
+        threshold_db: f32,
+        hysteresis_db: f32,
+        hold_ms: f32,
+        release_ms: f32,
+        range_db: f32,
+    },
+    /// The pedal DELAY (repeats, feedback, mix, duck). `delay` in a graph is
+    /// a plain delay line.
+    Echo {
+        time_ms: f32,
+        feedback: f32,
+        mix: f32,
+        #[serde(default)]
+        duck: f32,
     },
     Fuzz {
         drive_db: f32,
@@ -181,6 +218,16 @@ impl Budget {
         }
         Ok(())
     }
+}
+
+fn full_mix() -> f32 {
+    1.0
+}
+fn is_full_mix(mix: &f32) -> bool {
+    *mix == 1.0
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn unity_oversampling() -> u8 {
@@ -333,8 +380,98 @@ impl RigDocument {
                     faults.push(model.fault_flag());
                     Box::new(model)
                 }
-                NativeProcessor::Reverb { decay_seconds } => {
-                    Box::new(ReverbNode::new(self.sample_rate, *decay_seconds)?)
+                NativeProcessor::Reverb {
+                    decay_seconds,
+                    mix,
+                    duck,
+                } => Box::new(crate::node_rig::reverb_node(
+                    self.sample_rate,
+                    *decay_seconds,
+                    *mix,
+                    *duck,
+                )?),
+                NativeProcessor::Compressor {
+                    threshold_db,
+                    ratio,
+                    attack_ms,
+                    release_ms,
+                    level_db,
+                    mix,
+                    auto_makeup,
+                } => {
+                    let settings = crate::compressor::CompressorSettings {
+                        enabled: true,
+                        threshold_db: *threshold_db,
+                        ratio: *ratio,
+                        attack_ms: *attack_ms,
+                        release_ms: *release_ms,
+                        level_db: *level_db,
+                        auto_makeup: *auto_makeup,
+                        mix: *mix,
+                    };
+                    if !crate::units::Compressor::valid(&settings) {
+                        return Err("Invalid compressor configuration".into());
+                    }
+                    let rate = self.sample_rate;
+                    Box::new(crate::units::StereoUnits::new(|ch| {
+                        crate::units::Compressor::new(rate, ch, settings)
+                    }))
+                }
+                NativeProcessor::Eq {
+                    low_db,
+                    mid_db,
+                    high_db,
+                } => {
+                    let gains = [*low_db, *mid_db, *high_db];
+                    if !crate::units::Eq::valid(gains) {
+                        return Err("Invalid EQ configuration".into());
+                    }
+                    let rate = self.sample_rate;
+                    Box::new(crate::units::StereoUnits::new(|ch| {
+                        crate::units::Eq::new(rate, ch, gains)
+                    }))
+                }
+                NativeProcessor::Gate {
+                    threshold_db,
+                    hysteresis_db,
+                    hold_ms,
+                    release_ms,
+                    range_db,
+                } => {
+                    let settings = crate::units::GateSettings {
+                        enabled: true,
+                        threshold_db: *threshold_db,
+                        hysteresis_db: *hysteresis_db,
+                        hold_ms: *hold_ms,
+                        release_ms: *release_ms,
+                        range_db: *range_db,
+                    };
+                    if !crate::units::Gate::valid(settings) {
+                        return Err("Invalid gate configuration".into());
+                    }
+                    let mut gate = crate::units::StereoGate::new(self.sample_rate, settings);
+                    gate.reset();
+                    Box::new(gate)
+                }
+                NativeProcessor::Echo {
+                    time_ms,
+                    feedback,
+                    mix,
+                    duck,
+                } => {
+                    let settings = crate::units::DelaySettings {
+                        time_ms: *time_ms,
+                        feedback: *feedback,
+                        mix: *mix,
+                        duck: *duck,
+                    };
+                    if !crate::units::Delay::valid(settings) {
+                        return Err("Invalid delay configuration".into());
+                    }
+                    let rate = self.sample_rate;
+                    Box::new(crate::units::StereoUnits::new(|ch| {
+                        crate::units::Delay::new(rate, ch, settings)
+                    }))
                 }
                 NativeProcessor::Fuzz {
                     drive_db,
@@ -629,8 +766,14 @@ mod tests {
                 .unwrap()
                 .contains("relative")
         );
-        d.processors
-            .insert(3, NativeProcessor::Reverb { decay_seconds: 2.5 });
+        d.processors.insert(
+            3,
+            NativeProcessor::Reverb {
+                decay_seconds: 2.5,
+                mix: 1.0,
+                duck: 0.0,
+            },
+        );
         assert!(d.prepare(Path::new(".")).is_ok());
     }
 
@@ -641,6 +784,11 @@ mod tests {
             r#"{"type":"flanger","rate_hz":0.3,"depth":0.55,"feedback":0.25,"mix":0.4}"#,
             r#"{"type":"tremolo","rate_hz":4.0,"depth":0.55}"#,
             r#"{"type":"octaver","clean_mode":false,"mix":0.45}"#,
+            r#"{"type":"compressor","threshold_db":-24.0,"ratio":4.0,"attack_ms":10.0,"release_ms":150.0,"level_db":0.0,"mix":1.0,"auto_makeup":true}"#,
+            r#"{"type":"eq","low_db":3.0,"mid_db":-2.0,"high_db":1.5}"#,
+            r#"{"type":"gate","threshold_db":-50.0,"hysteresis_db":6.0,"hold_ms":30.0,"release_ms":200.0,"range_db":25.0}"#,
+            r#"{"type":"echo","time_ms":375.0,"feedback":0.4,"mix":0.3,"duck":0.5}"#,
+            r#"{"type":"reverb","decay_seconds":2.5,"mix":0.4,"duck":0.3}"#,
         ] {
             let processor: NativeProcessor = serde_json::from_str(json).unwrap();
             let encoded = serde_json::to_string(&processor).unwrap();

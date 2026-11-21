@@ -38,7 +38,24 @@ class PatchLiveController extends ChangeNotifier {
     'flanger': {'rate_hz', 'depth', 'feedback', 'mix'},
     'tremolo': {'rate_hz', 'depth'},
     'octaver': {'mix'},
-    'reverb': {'decay_seconds'},
+    'reverb': {'decay_seconds', 'mix', 'duck'},
+    'compressor': {
+      'threshold_db',
+      'ratio',
+      'attack_ms',
+      'release_ms',
+      'level_db',
+      'mix'
+    },
+    'eq': {'low_db', 'mid_db', 'high_db'},
+    'gate': {
+      'threshold_db',
+      'hysteresis_db',
+      'hold_ms',
+      'release_ms',
+      'range_db'
+    },
+    'echo': {'time_ms', 'feedback', 'mix', 'duck'},
     'envelope_filter': {
       'sensitivity',
       'base_hz',

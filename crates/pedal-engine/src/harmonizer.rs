@@ -236,9 +236,7 @@ impl Harmonizer {
         }
         let scale = &SCALES[settings.scale.min(SCALES.len() - 1)].1;
         let note = self.tracker.note;
-        let semitones = note.map_or(0, |n| {
-            harmony_shift(n, settings.key, scale, settings.steps)
-        });
+        let semitones = note.map_or(0, |n| harmony_shift(n, settings.key, scale, settings.steps));
         let mut offset = 0;
         while offset < left.len() {
             let end = (offset + 128).min(left.len());
