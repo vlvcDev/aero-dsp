@@ -13291,9 +13291,20 @@ class _UtilityDeckState extends State<_UtilityDeck> {
               widget.onControlsDragEnd?.call();
             },
           ),
-          const Expanded(
+          Expanded(
               child: KeyedSubtree(
-                  key: ValueKey('deck-tank'), child: _AeroLagoonTank())),
+                  key: const ValueKey('deck-tank'),
+                  // AERO_NO_FISH=1 swaps the aquarium for a plain panel
+                  // (for measuring what the fish cost, or to turn them off).
+                  child: Platform.environment['AERO_NO_FISH'] == '1'
+                      ? DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: const Color(0xff0a2350),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xff3f7fb8)),
+                          ),
+                        )
+                      : const _AeroLagoonTank())),
         ],
       );
     });
