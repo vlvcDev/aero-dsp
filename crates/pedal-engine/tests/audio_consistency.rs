@@ -106,7 +106,9 @@ fn dry_alignment_live_and_render_agree_and_reduce_blend_cancellation() {
 fn nam_eq_matches_between_live_graph_and_render_with_real_models() {
     let root = directory("nam-eq-parity");
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/NeuralAmpModelerCore/example_models/lstm.nam");
+        .join("../../vendor/NeuralAmpModelerCore/example_models/lstm.nam")
+        .canonicalize()
+        .unwrap();
     let source = root.join("input.wav");
     let input: Vec<_> = (0..4800).map(|i| (i as f32 * 0.08).sin() * 0.02).collect();
     write_float_wav(&source, 1, 48000, input.iter().copied()).unwrap();
@@ -181,7 +183,9 @@ fn nam_eq_matches_between_live_graph_and_render_with_real_models() {
 fn nam_render_size_override_changes_render_not_live_preference() {
     let root = directory("nam-render-size");
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/NeuralAmpModelerCore/example_models/A2.nam");
+        .join("../../vendor/NeuralAmpModelerCore/example_models/A2.nam")
+        .canonicalize()
+        .unwrap();
     let source = root.join("input.wav");
     write_float_wav(
         &source,
@@ -351,8 +355,10 @@ fn live_monitor_capture_and_render_have_the_same_guitar_samples() {
     let root = directory("graph-parity");
     let state = EngineState {
         eq_enabled: true,
+        eq_visible: true,
         eq_low_db: 3.0,
         delay_enabled: true,
+        delay_visible: true,
         delay_time_ms: 40.0,
         delay_feedback: 0.3,
         delay_mix: 0.4,

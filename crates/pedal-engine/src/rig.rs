@@ -63,14 +63,14 @@ impl RigControls {
     }
 }
 
-pub fn build<P: MonoProcessor, A: MonoProcessor>(
+/// The classic chain without its rig-level stages (see `finish`).
+pub fn build_core<P: MonoProcessor, A: MonoProcessor>(
     pre: P,
     amp: A,
     cabinet: Option<CabinetImpulse>,
     controls: RigControls,
     rate: u32,
     max_frames: usize,
-    telemetry: Arc<RealtimeTelemetry>,
 ) -> impl MonoProcessor {
     // Inside the slot trim/mix wrappers: pre EQ follows input gain; post EQ
     // affects only the model's wet path, never the pedal's parallel dry share.
@@ -92,12 +92,27 @@ pub fn build<P: MonoProcessor, A: MonoProcessor>(
         rate,
     );
     // The looper is an outer stage (see `finish`).
-    let chain = EffectChainProcessor::new(chain, Arc::clone(&controls.effects), rate, 0);
+    EffectChainProcessor::new(chain, controls.effects, rate, 0)
+}
+
+/// The classic pedalboard chain with its rig-level stages.
+pub fn build<P: MonoProcessor, A: MonoProcessor>(
+    pre: P,
+    amp: A,
+    cabinet: Option<CabinetImpulse>,
+    controls: RigControls,
+    rate: u32,
+    max_frames: usize,
+    telemetry: Arc<RealtimeTelemetry>,
+) -> impl MonoProcessor {
+    let effects = Arc::clone(&controls.effects);
+    let calibration = Arc::clone(&controls.calibration);
+    let bypass = Arc::clone(&controls.bypass);
     finish(
-        chain,
-        controls.effects,
-        controls.calibration,
-        controls.bypass,
+        build_core(pre, amp, cabinet, controls, rate, max_frames),
+        effects,
+        calibration,
+        bypass,
         rate,
         telemetry,
     )

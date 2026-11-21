@@ -28,6 +28,29 @@ channel of DSP state, its parameter ranges, and how a live change applies.
 
 So a fix, a new parameter, or a change of sound in a unit reaches both.
 
+## The pedalboard plays as a graph
+
+`pedalboard::document` compiles the pedalboard's state into a straight
+chain of these nodes, in the classic chain's order, and live audio plays
+it. After every control request the engine re-compiles and compares
+(`sync_board` in main.rs): knob and on/off changes are live updates to the
+running graph; adding or removing a pedal or changing a capture prepares a
+new graph and swaps it in (about 70 ms, with a 20 ms fade each way).
+
+- Rig-level stages wrap whatever plays (`rig::finish`): looper, rig level,
+  master bypass, safety limiter; the input squelch sits ahead of the graph.
+- Calibration is a document section, applied once the captures load.
+- A Patch Lab patch applied to the guitar overrides the pedalboard until
+  you return to it (`patch_status.active` is a Patch Lab patch;
+  `pedalboard_graph` is the board).
+- `PEDAL_GRAPH_RIG=0` plays the classic chain instead (fallback).
+- Preview renders use the same graph (`pedalboard::rig`). Tone Lab still
+  renders with the classic chain, because it replays recorded capture
+  outputs inside it; the two agree to float rounding.
+- `tests/pedalboard_graph.rs` proves the graph sample-identical to the
+  classic chain (to about -190 dB) for your presets (opt-in) and for every
+  pedal at once, and that everyday edits are live updates.
+
 ## Key inputs
 
 A graph node can name a `key`: another node it listens to without

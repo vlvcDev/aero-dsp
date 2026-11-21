@@ -182,8 +182,9 @@ impl<P> PatchRoute<P> {
         self
     }
 
-    #[cfg(test)]
-    fn without_dc_blocker(mut self) -> Self {
+    /// For a route inside the rig's own safety stage, which already blocks
+    /// DC: a second blocker would filter the graph path twice.
+    pub fn without_dc_blocker(mut self) -> Self {
         self.dc_coefficient = 1.0;
         self
     }

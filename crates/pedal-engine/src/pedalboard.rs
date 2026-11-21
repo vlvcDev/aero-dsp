@@ -2,7 +2,9 @@
 //!
 //! `document` turns the pedalboard's state into a straight chain in the
 //! same order as the classic chain (`effects.rs`, `rig.rs`), built from the
-//! same shared units, so playing it sounds like the pedalboard. Rig-level
+//! same shared units, so playing it sounds like the pedalboard. A pedal is
+//! in the graph when it's on the board or switched on (the classic chain
+//! plays an enabled pedal either way). Rig-level
 //! stages (squelch, looper, rig level, master bypass, safety limiter) wrap
 //! the graph from outside, exactly as they wrap the classic chain.
 use crate::{
@@ -43,8 +45,13 @@ pub enum Stage {
     Reverb = 45,
 }
 
+/// An asset path as a compiled document stores it: resolved (so `..` or
+/// a symlink in the folder you picked works), relative to `ASSET_ROOT`.
 fn asset(path: &str) -> String {
-    path.trim_start_matches('/').to_owned()
+    let resolved = std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned());
+    resolved.trim_start_matches('/').to_owned()
 }
 
 fn clamp(value: f32, (low, high): (f32, f32)) -> f32 {
@@ -76,7 +83,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
     let mut b = Builder::default();
 
     // Before the amp.
-    if state.compressor_visible {
+    if state.compressor_visible || state.compressor_enabled {
         b.add(
             Stage::Compressor as u32,
             NativeProcessor::Compressor {
@@ -92,7 +99,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.octaver_visible {
+    if state.octaver_visible || state.octaver_enabled {
         b.add(
             Stage::Octaver as u32,
             NativeProcessor::Octaver {
@@ -179,7 +186,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
     }
 
     // After the amp. Gate and harmony follow the clean guitar.
-    if state.demud_visible {
+    if state.demud_visible || state.demud_enabled {
         b.add(
             Stage::Demud as u32,
             NativeProcessor::Demud {
@@ -191,7 +198,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.dehiss_visible {
+    if state.dehiss_visible || state.dehiss_enabled {
         b.add(
             Stage::Dehiss as u32,
             NativeProcessor::Dehiss {
@@ -203,13 +210,14 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.gate_visible {
+    if state.gate_visible || state.gate_enabled {
         // The clean octaver's voice lags; the gate holds for it.
-        let extra_hold_frames = if state.octaver_visible && state.octaver_clean {
-            crate::octaver::clean_latency_frames(rate) as u32
-        } else {
-            0
-        };
+        let extra_hold_frames =
+            if (state.octaver_visible || state.octaver_enabled) && state.octaver_clean {
+                crate::octaver::clean_latency_frames(rate) as u32
+            } else {
+                0
+            };
         b.add(
             Stage::Gate as u32,
             NativeProcessor::Gate {
@@ -224,7 +232,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             Some(INPUT),
         );
     }
-    if state.harmonizer_visible {
+    if state.harmonizer_visible || state.harmonizer_enabled {
         b.add(
             Stage::Harmony as u32,
             NativeProcessor::Harmony {
@@ -237,7 +245,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             Some(INPUT),
         );
     }
-    if state.eq_visible {
+    if state.eq_visible || state.eq_enabled {
         b.add(
             Stage::Eq as u32,
             NativeProcessor::Eq {
@@ -249,7 +257,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.chorus_visible {
+    if state.chorus_visible || state.chorus_enabled {
         b.add(
             Stage::Chorus as u32,
             NativeProcessor::Chorus {
@@ -261,7 +269,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.flanger_visible {
+    if state.flanger_visible || state.flanger_enabled {
         b.add(
             Stage::Flanger as u32,
             NativeProcessor::Flanger {
@@ -274,7 +282,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.tremolo_visible {
+    if state.tremolo_visible || state.tremolo_enabled {
         b.add(
             Stage::Tremolo as u32,
             NativeProcessor::Tremolo {
@@ -285,7 +293,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.delay_visible {
+    if state.delay_visible || state.delay_enabled {
         b.add(
             Stage::Delay as u32,
             NativeProcessor::Echo {
@@ -298,7 +306,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
             None,
         );
     }
-    if state.reverb_visible {
+    if state.reverb_visible || state.reverb_enabled {
         b.add(
             Stage::Reverb as u32,
             NativeProcessor::Reverb {
@@ -408,5 +416,45 @@ impl crate::dsp::MonoProcessor for GraphProcessor {
             *frame = [*sample; 2];
         }
         self.rig.graph.process(output);
+    }
+}
+
+/// The pedalboard rig as it plays: the compiled graph (with the input
+/// squelch) inside the rig-level stages. Loads captures: control/offline
+/// threads only.
+pub fn rig(
+    state: &EngineState,
+    rate: u32,
+    telemetry: std::sync::Arc<crate::dsp::RealtimeTelemetry>,
+) -> Result<impl crate::dsp::MonoProcessor + use<>, String> {
+    let controls = crate::rig::RigControls::from_state_at_rate(state, rate);
+    let graph = document(state, rate)
+        .prepare_with_telemetry(std::path::Path::new(ASSET_ROOT), &controls.effects)?;
+    Ok(crate::rig::finish(
+        GraphProcessor::new(graph).with_squelch(std::sync::Arc::clone(&controls.effects), rate),
+        controls.effects,
+        controls.calibration,
+        controls.bypass,
+        rate,
+        telemetry,
+    ))
+}
+
+/// `state` with the offline render quality settings in place of the live
+/// ones (captures' size and oversampling, IR length).
+pub fn render_state(state: &EngineState) -> EngineState {
+    EngineState {
+        nam_quality: if state.render_nam_quality == 2 {
+            state.nam_quality
+        } else {
+            state.render_nam_quality
+        },
+        nam_oversampling: crate::quality::render_nam_oversampling(state),
+        quality_profile: if state.render_quality_profile == 3 {
+            state.quality_profile
+        } else {
+            state.render_quality_profile
+        },
+        ..state.clone()
     }
 }

@@ -3,6 +3,8 @@
 ## Patch Lab audio
 
 - `patch_status`: reports `available`, `active`, `faulted`, `switching`; when
+
+`patch_status.active` is true for a Patch Lab patch applied to the guitar; `pedalboard_graph` is true while the pedalboard itself is playing as a compiled graph (the default).
   available, includes device `sample_rate`, global `bypassed`, and selected patch
   `latency_samples` (nominal added algorithmic latency).
 - `apply_patch`: payload contains version-1 `document` and absolute asset

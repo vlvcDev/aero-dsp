@@ -201,3 +201,124 @@ fn every_pedal_on_matches_without_captures() {
     // Same shared code on both sides: only float rounding may differ.
     assert!(worst < -120.0, "worst {worst} dB");
 }
+
+#[test]
+fn everyday_pedalboard_edits_update_live_without_a_rebuild() {
+    use pedal_engine::{dsp::Passthrough, node_live::PatchRoute};
+    use std::sync::atomic::AtomicBool;
+    let (route, control) = PatchRoute::new(Passthrough, RATE, Arc::new(AtomicBool::new(false)));
+    let mut route = route.without_dc_blocker();
+    let mut state = EngineState {
+        compressor_visible: true,
+        compressor_enabled: true,
+        reverb_visible: true,
+        reverb_enabled: true,
+        sample_rate: RATE,
+        ..EngineState::default()
+    };
+    let controls = RigControls::from_state_at_rate(&state, RATE);
+    let root = Path::new(pedalboard::ASSET_ROOT);
+    let prepared = pedalboard::document(&state, RATE)
+        .prepare_with_telemetry(root, &controls.effects)
+        .unwrap();
+    let revision = control.submit(Some(prepared)).unwrap().to_string();
+    // Let the swap happen.
+    let mut out = vec![[0.0; 2]; 4_096];
+    route.process_stereo(&mut [0.0; 4_096], &mut out);
+    assert_eq!(control.revision().as_deref(), Some(revision.as_str()));
+
+    let live =
+        |state: &EngineState| control.update(&revision, &pedalboard::document(state, RATE), root);
+    state.reverb_mix = 0.6; // a knob
+    live(&state).unwrap();
+    state.compressor_enabled = false; // a footswitch
+    live(&state).unwrap();
+    state.input_trim_db = -3.0; // calibration
+    live(&state).unwrap();
+    state.reverb_enabled = false;
+    state.compressor_threshold_db = -30.0;
+    live(&state).unwrap();
+    // Adding a pedal changes the graph: that one needs a new graph.
+    state.chorus_visible = true;
+    assert!(live(&state).is_err());
+}
+
+#[test]
+#[ignore = "timing; uses your saved presets and captures"]
+fn cpu_classic_vs_graph() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let store = pedal_engine::presets::load_or_default(&root.join(".pedal-dev/presets.json"));
+    let base: EngineState = std::fs::read_to_string(root.join(".pedal-dev/engine-state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let guitar = guitar();
+    let input: Vec<f32> = guitar
+        .iter()
+        .cycle()
+        .take(RATE as usize * 20)
+        .copied()
+        .collect();
+    let time = |mut p: Box<dyn MonoProcessor>| {
+        let mut frames = vec![[0.0; 2]; 128];
+        let start = std::time::Instant::now();
+        for block in input.chunks(128) {
+            let mut mono = block.to_vec();
+            p.process_stereo(&mut mono, &mut frames[..block.len()]);
+        }
+        start.elapsed().as_secs_f64()
+    };
+    for preset in &store.presets {
+        let mut state = base.clone();
+        preset.rig.apply_to(&mut state);
+        for path in [
+            &mut state.pre_model,
+            &mut state.model,
+            &mut state.cabinet_ir,
+        ] {
+            if path.as_ref().is_some_and(|p| !Path::new(p).exists()) {
+                *path = None;
+            }
+        }
+        let cab = state.cabinet_ir.as_ref().and_then(|p| {
+            CabinetImpulse::load_with_duration(
+                Path::new(p),
+                RATE,
+                pedal_engine::quality::ir_seconds(state.quality_profile),
+            )
+            .ok()
+        });
+        let classic = build(
+            load_nam(&state.pre_model, &state, true),
+            load_nam(&state.model, &state, false),
+            cab,
+            RigControls::from_state_at_rate(&state, RATE),
+            RATE,
+            128,
+            Arc::new(RealtimeTelemetry::default()),
+        );
+        let graph = pedalboard::rig(&state, RATE, Arc::new(RealtimeTelemetry::default())).unwrap();
+        // Alternate, twice each, to even out warm-up and frequency scaling.
+        let (mut c, mut g) = (0.0, 0.0);
+        let (mut classic, mut graph): (Box<dyn MonoProcessor>, Box<dyn MonoProcessor>) =
+            (Box::new(classic), Box::new(graph));
+        for _ in 0..2 {
+            c += time(std::mem::replace(
+                &mut classic,
+                Box::new(pedal_engine::dsp::Passthrough),
+            ));
+            g += time(std::mem::replace(
+                &mut graph,
+                Box::new(pedal_engine::dsp::Passthrough),
+            ));
+            break;
+        }
+        println!(
+            "{:20} classic {:5.2} s   graph {:5.2} s   ({:+.1}%) for 20 s of audio",
+            preset.name,
+            c,
+            g,
+            (g / c - 1.0) * 100.0
+        );
+    }
+}

@@ -1,6 +1,5 @@
 use crate::EngineState;
 use crate::audio_file::{AudioFile, resample, write_float_wav};
-use crate::cabinet::CabinetImpulse;
 use crate::dsp::{AmpProcessor, MonoProcessor, RealtimeTelemetry};
 #[cfg(test)]
 use std::fs;
@@ -136,47 +135,12 @@ fn render_source_inner(
         });
     }
 
-    let pre = load_model(
-        state.pre_model.as_deref(),
-        state.pre_bypassed || state.bypassed,
-        crate::quality::render_nam_size(state),
-        true,
-        crate::quality::render_nam_oversampling(state),
-    )?;
-    let amp = load_model(
-        state.model.as_deref(),
-        state.amp_bypassed || state.bypassed,
-        crate::quality::render_nam_size(state),
-        false,
-        crate::quality::render_nam_oversampling(state),
-    )?;
-    let cabinet = match state.cabinet_ir.as_deref() {
-        Some(path) => Some(
-            CabinetImpulse::load_with_duration(
-                Path::new(path),
-                SAMPLE_RATE,
-                crate::quality::ir_seconds(if state.render_quality_profile == 3 {
-                    state.quality_profile
-                } else {
-                    state.render_quality_profile
-                }),
-            )
-            .map_err(|error| format!("could not prepare preview cabinet {path}: {error}"))?,
-        ),
-        None => None,
-    };
     // A preview starts with an empty in-memory loop; it still renders the
-    // rest of the board exactly as the live engine does.
+    // rest of the board exactly as the live engine does (the compiled graph).
     let telemetry = Arc::new(RealtimeTelemetry::default());
-    let mut processor = crate::rig::build(
-        pre,
-        amp,
-        cabinet,
-        crate::rig::RigControls::from_state_at_rate(state, SAMPLE_RATE),
-        SAMPLE_RATE,
-        BLOCK_FRAMES,
-        telemetry,
-    );
+    let render_state = crate::pedalboard::render_state(state);
+    let mut processor = crate::pedalboard::rig(&render_state, SAMPLE_RATE, telemetry)
+        .map_err(|error| format!("could not prepare the preview rig: {error}"))?;
 
     let mut stereo = vec![[0.0; 2]; samples.len()];
     for (block, out) in samples
