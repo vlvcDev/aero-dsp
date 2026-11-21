@@ -62,4 +62,44 @@ void main() {
     expect(events.where((event) => event == 'frame').length, greaterThan(2));
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('with live meters, fish frames wait for the meter frame',
+      (tester) async {
+    final events = <String>[];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    LagoonTestHarness.onRasterEvent = events.add;
+    addTearDown(() => LagoonTestHarness.onRasterEvent = null);
+    final meters = ValueNotifier(0);
+    addTearDown(meters.dispose);
+    int presents() => events.where((e) => e == 'present').length;
+    Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await tester.pump(const Duration(milliseconds: 1));
+    }
+
+    await tester.pumpWidget(MaterialApp(
+      home: Center(
+        child: SizedBox(
+            width: 240, height: 180, child: LagoonTestHarness(pace: meters)),
+      ),
+    ));
+    // The first frame shows straight away.
+    await settle();
+    expect(presents(), 1);
+    // Meters are live: the next fish frame is rendered but held back...
+    meters.value++;
+    await settle();
+    await tester.pump(const Duration(milliseconds: 100));
+    await settle();
+    final held = presents();
+    expect(events.where((e) => e == 'frame').length, greaterThan(1));
+    // ...and appears in the frame the next meter reading causes.
+    meters.value++;
+    await tester.pump();
+    expect(presents(), held + 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

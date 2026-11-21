@@ -8,6 +8,23 @@
 - Studio input meters rebuild guitar lane cards instead of the entire Studio. Hidden transport updates retain state without rebuilding the view; completed recordings are still saved.
 - Linux defaults to GPU-accelerated Skia. The installed Flutter engine's Impeller GLES renderer was significantly more expensive on the tested Intel GPU. This is a renderer choice, not software rendering or an audio-quality setting.
 
+## Frames are the cost (2026-11-20)
+
+Every Flutter frame recomposites the whole window, so the number of frames per second matters far more than what changed. Measured on the same laptop (Intel i915, release build, GPU Skia, 15 s per run, focused window, pedalboard visible):
+
+- The aquarium's drawing and its pixel effect were cheap; repainting an unchanged frame 12×/s cost about three quarters of what the fish did.
+- Identical meter readings no longer reach the UI (the engine repeats them while audio is idle), so an idle window produces no frames.
+- While meters are live, a finished aquarium frame waits for the next meter frame instead of adding one of its own (about 10 fps instead of 12).
+
+| Case | Before | After |
+| --- | --- | --- |
+| Audio idle, no fish | 18% CPU, 5.5% render | 2% CPU, 0.4% render |
+| Audio idle, fish | 33% CPU, 11% render | 20% CPU, 7% render |
+| Live meters (mock engine), no fish | 18% CPU, 5.9% render | 19% CPU, 5.7% render |
+| Live meters (mock engine), fish | 38% CPU, 11.6% render | 21% CPU, 5.8% render |
+
+CPU is percent of one core summed over threads (UI and raster). `AERO_NO_FISH=1` swaps the aquarium for a plain panel for comparisons.
+
 ## Measurements
 
 Measured on this development laptop's Intel i915 GPU, Wayland, a 1280 × 720 logical window at 2× scale (2560 × 1440 physical pixels), with the idle pedalboard and aquarium visible. Tests used isolated control/catalog sockets and temporary state, with no audio engine attached.

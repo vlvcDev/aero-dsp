@@ -13304,7 +13304,7 @@ class _UtilityDeckState extends State<_UtilityDeck> {
                             border: Border.all(color: const Color(0xff3f7fb8)),
                           ),
                         )
-                      : const _AeroLagoonTank())),
+                      : _AeroLagoonTank(pace: widget.meters))),
         ],
       );
     });
@@ -13430,12 +13430,13 @@ enum _CyberFishShape { glider, prism, byte }
 @visibleForTesting
 @visibleForTesting
 class LagoonTestHarness extends StatelessWidget {
-  const LagoonTestHarness({super.key});
+  const LagoonTestHarness({this.pace, super.key});
 
   static ValueChanged<String>? onRasterEvent;
+  final Listenable? pace;
 
   @override
-  Widget build(BuildContext context) => const _AeroLagoonTank();
+  Widget build(BuildContext context) => _AeroLagoonTank(pace: pace);
 }
 
 enum _FishPace { steady, coast, dart, pulse }
@@ -13471,7 +13472,13 @@ class _LagoonFish {
 }
 
 class _AeroLagoonTank extends StatefulWidget {
-  const _AeroLagoonTank();
+  const _AeroLagoonTank({this.pace});
+
+  /// Ticks that already cause a frame (the meters). While they arrive,
+  /// new fish frames are shown in those frames instead of adding frames
+  /// of their own: every Flutter frame redraws the whole window, so that
+  /// is most of what the aquarium costs.
+  final Listenable? pace;
 
   @override
   State<_AeroLagoonTank> createState() => _AeroLagoonTankState();
@@ -13498,6 +13505,44 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
   int _generation = 0;
   int _fishCycle = 0;
 
+  /// A finished frame waiting for the next pace tick.
+  ui.Image? _readyFrame;
+  Timer? _presentTimer;
+  final Stopwatch _sincePace = Stopwatch();
+
+  /// The pace source ticked recently, so its next tick is coming.
+  bool get _paced =>
+      widget.pace != null &&
+      _sincePace.isRunning &&
+      _sincePace.elapsedMilliseconds < 250;
+
+  void _onPace() {
+    _sincePace
+      ..reset()
+      ..start();
+    final ready = _readyFrame;
+    if (ready != null && _visible) _present(ready);
+  }
+
+  /// Shows [frame] (in the frame the caller is part of, if any) and starts
+  /// rendering the next one.
+  void _present(ui.Image frame) {
+    _readyFrame = null;
+    _presentTimer?.cancel();
+    _presentTimer = null;
+    if (!mounted) {
+      frame.dispose();
+      return;
+    }
+    LagoonTestHarness.onRasterEvent?.call('present');
+    final previousFrame = _pixelFrame;
+    setState(() => _pixelFrame = frame);
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => previousFrame?.dispose(),
+    );
+    if (_animated) _schedulePixelFrame();
+  }
+
   bool get _visible => _tickerEnabled && _appResumed;
   bool get _animated => _visible && !_animationsDisabled;
 
@@ -13505,6 +13550,7 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.pace?.addListener(_onPace);
     _appResumed = WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _fish = _spawnFish();
@@ -13573,10 +13619,22 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
   }
 
   @override
+  void didUpdateWidget(covariant _AeroLagoonTank oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pace != widget.pace) {
+      oldWidget.pace?.removeListener(_onPace);
+      widget.pace?.addListener(_onPace);
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.pace?.removeListener(_onPace);
     _generation++;
     _rasterTimer?.cancel();
+    _presentTimer?.cancel();
+    _readyFrame?.dispose();
     _pixelFrame?.dispose();
     _background?.dispose();
     super.dispose();
@@ -13661,6 +13719,19 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
         nextFrame.dispose();
         return;
       }
+      if (_paced && _pixelFrame != null) {
+        // Shown with the next meter frame; if none comes, shortly anyway.
+        _readyFrame?.dispose();
+        _readyFrame = nextFrame;
+        _presentTimer?.cancel();
+        _presentTimer = Timer(const Duration(milliseconds: 150), () {
+          _presentTimer = null;
+          final ready = _readyFrame;
+          if (ready != null) _present(ready);
+        });
+        return;
+      }
+      LagoonTestHarness.onRasterEvent?.call('present');
       final previousFrame = _pixelFrame;
       setState(() => _pixelFrame = nextFrame);
       WidgetsBinding.instance.addPostFrameCallback(
@@ -13680,7 +13751,11 @@ class _AeroLagoonTankState extends State<_AeroLagoonTank>
       _isRasterizing = false;
       if (mounted && _visible && generation != _generation) {
         _schedulePixelFrame();
-      } else if (!failed && mounted && _animated && generation == _generation) {
+      } else if (!failed &&
+          mounted &&
+          _animated &&
+          generation == _generation &&
+          _readyFrame == null) {
         final remaining = _refreshInterval - started.elapsed;
         _rasterTimer = Timer(
           remaining > Duration.zero ? remaining : Duration.zero,
@@ -15385,6 +15460,7 @@ class ControlClient {
 
   Stream<EngineSnapshot> get snapshots => _snapshots.stream;
   String? _lastState;
+  String? _lastMeters;
   Stream<MeterSnapshot> get meters => _meters.stream;
 
   /// Automatic reconnection after the engine goes away: 1 s, 2 s, then
@@ -15866,8 +15942,13 @@ class ControlClient {
         message['type'] == 'riff_waveform') {
       pending?.complete(message);
     } else if (message['type'] == 'meters') {
-      _meters.add(
-          MeterSnapshot.fromJson(message['payload'] as Map<String, dynamic>));
+      // An identical reading would only cost a full-window frame.
+      final raw = jsonEncode(message['payload']);
+      if (raw != _lastMeters) {
+        _lastMeters = raw;
+        _meters.add(
+            MeterSnapshot.fromJson(message['payload'] as Map<String, dynamic>));
+      }
     } else if (message['type'] == 'error') {
       final payload = message['payload'] as Map<String, dynamic>;
       pending?.completeError(EngineException(
@@ -15885,6 +15966,7 @@ class ControlClient {
     _pending.clear();
     if (!_snapshots.isClosed) {
       _lastState = null;
+      _lastMeters = null;
       _snapshots.add(const EngineSnapshot.disconnected());
     }
     if (!_meters.isClosed) {
