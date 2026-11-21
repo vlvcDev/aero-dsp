@@ -127,6 +127,14 @@ impl StereoNode for LiveNode {
     }
 }
 type Spec = (&'static str, f32, f32);
+
+/// A live control's value: a number, or a switch (true = 1, false = 0).
+pub(crate) fn number(field: &serde_json::Value) -> Option<f32> {
+    field
+        .as_f64()
+        .map(|v| v as f32)
+        .or_else(|| field.as_bool().map(|on| if on { 1.0 } else { 0.0 }))
+}
 fn specs(kind: &str) -> &'static [Spec] {
     match kind {
         "fuzz" => &[
@@ -242,7 +250,14 @@ pub fn wrap(
         "nam" if descriptor.get("drive").is_some_and(|v| !v.is_null()) => "nam/drive",
         other => other,
     };
-    for &(path, min, max) in specs(kind) {
+    // Every pedal can be switched on and off live (0 or 1; the node treats
+    // >= 0.5 as on, so a glide flips it once, halfway).
+    let switch: &[Spec] = if descriptor.get("enabled").is_some() {
+        &[("enabled", 0., 1.)]
+    } else {
+        &[]
+    };
+    for &(path, min, max) in switch.iter().chain(specs(kind)) {
         // `path` is the field's place in the descriptor; the node knows it
         // by its last part.
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -251,7 +266,7 @@ pub fn wrap(
         let Some(field) = descriptor.pointer(&format!("/{path}")) else {
             continue;
         };
-        let value = field.as_f64().ok_or_else(|| format!("invalid {path}"))? as f32;
+        let value = number(field).ok_or_else(|| format!("invalid {path}"))?;
         let target = Arc::new(AtomicU32::new(value.to_bits()));
         let control = ParameterControl {
             target: Target::Parameter(target.clone()),

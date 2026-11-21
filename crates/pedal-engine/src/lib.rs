@@ -22,6 +22,7 @@ pub mod fuzz;
 pub mod gate;
 pub mod harmonizer;
 pub mod live_parameters;
+pub mod looper;
 pub mod metronome;
 pub mod nam_eq;
 pub mod nam_oversampling;

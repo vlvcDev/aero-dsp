@@ -57,6 +57,9 @@ pub enum NativeProcessor {
         low_cut_hz: f32,
         #[serde(default, skip_serializing_if = "is_zero")]
         high_cut_hz: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Nam {
         path: String,
@@ -79,6 +82,12 @@ pub enum NativeProcessor {
         /// Level matching from the capture's loudness data.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         normalize: bool,
+        /// The smaller, cheaper NAM size (the pedalboard's quality setting).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lite: bool,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Reverb {
         decay_seconds: f32,
@@ -87,6 +96,9 @@ pub enum NativeProcessor {
         mix: f32,
         #[serde(default, skip_serializing_if = "is_zero")]
         duck: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     // The pedalboard's units (see `units`): identical DSP in both places.
     Compressor {
@@ -98,11 +110,17 @@ pub enum NativeProcessor {
         mix: f32,
         #[serde(default)]
         auto_makeup: bool,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Eq {
         low_db: f32,
         mid_db: f32,
         high_db: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Gate {
         threshold_db: f32,
@@ -110,16 +128,25 @@ pub enum NativeProcessor {
         hold_ms: f32,
         release_ms: f32,
         range_db: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Dehiss {
         threshold_db: f32,
         frequency_hz: f32,
         range_db: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Demud {
         threshold_db: f32,
         frequency_hz: f32,
         range_db: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     /// HARMONY: a voice in key, `steps` scale degrees away. Give the node a
     /// `key` input (the clean guitar) when it sits after an amp.
@@ -128,6 +155,9 @@ pub enum NativeProcessor {
         scale: i32,
         steps: i32,
         mix: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     /// The pedal DELAY (repeats, feedback, mix, duck). `delay` in a graph is
     /// a plain delay line.
@@ -137,6 +167,9 @@ pub enum NativeProcessor {
         mix: f32,
         #[serde(default)]
         duck: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Fuzz {
         drive_db: f32,
@@ -149,16 +182,25 @@ pub enum NativeProcessor {
         rate_hz: f32,
         depth: f32,
         mix: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Flanger {
         rate_hz: f32,
         depth: f32,
         feedback: f32,
         mix: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Tremolo {
         rate_hz: f32,
         depth: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     Transpose {
         semitones: i32,
@@ -167,6 +209,9 @@ pub enum NativeProcessor {
     Octaver {
         clean_mode: bool,
         mix: f32,
+        /// Off: bypassed the way the pedalboard bypasses it (live).
+        #[serde(default = "on")]
+        enabled: bool,
     },
     EnvelopeFilter {
         sensitivity: f32,
@@ -257,6 +302,33 @@ impl Budget {
     }
 }
 
+fn on() -> bool {
+    true
+}
+
+impl NativeProcessor {
+    /// False when the document switches this node off.
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Cabinet { enabled, .. } => *enabled,
+            Self::Nam { enabled, .. } => *enabled,
+            Self::Reverb { enabled, .. } => *enabled,
+            Self::Compressor { enabled, .. } => *enabled,
+            Self::Eq { enabled, .. } => *enabled,
+            Self::Gate { enabled, .. } => *enabled,
+            Self::Dehiss { enabled, .. } => *enabled,
+            Self::Demud { enabled, .. } => *enabled,
+            Self::Harmony { enabled, .. } => *enabled,
+            Self::Echo { enabled, .. } => *enabled,
+            Self::Chorus { enabled, .. } => *enabled,
+            Self::Flanger { enabled, .. } => *enabled,
+            Self::Tremolo { enabled, .. } => *enabled,
+            Self::Octaver { enabled, .. } => *enabled,
+            _ => true,
+        }
+    }
+}
+
 fn full_mix() -> f32 {
     1.0
 }
@@ -319,7 +391,8 @@ impl RigDocument {
             let field = structure
                 .pointer_mut(pointer)
                 .ok_or("Rig structure changed; use Apply to guitar")?;
-            let value = field.as_f64().ok_or("Live controls must be numeric")? as f32;
+            let value = crate::live_parameters::number(field)
+                .ok_or("Live controls must be numbers or switches")?;
             control.validate(value)?;
             values.push(value);
             *field = serde_json::Value::Null;
@@ -399,6 +472,7 @@ impl RigDocument {
                     gain_db,
                     low_cut_hz,
                     high_cut_hz,
+                    ..
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("Cabinet node {id}: {e}"))?;
@@ -419,6 +493,8 @@ impl RigDocument {
                     drive,
                     eq,
                     normalize,
+                    lite,
+                    ..
                 } => {
                     let asset = resolve_asset(directory, path)
                         .map_err(|e| format!("NAM node {id}: {e}"))?;
@@ -431,6 +507,7 @@ impl RigDocument {
                         *drive,
                         *eq,
                         *normalize,
+                        *lite,
                     )
                     .map_err(|e| format!("NAM node {id}: {e}"))?;
                     faults.push(model.fault_flag());
@@ -440,6 +517,7 @@ impl RigDocument {
                     decay_seconds,
                     mix,
                     duck,
+                    ..
                 } => Box::new(crate::node_rig::reverb_node(
                     self.sample_rate,
                     *decay_seconds,
@@ -454,6 +532,7 @@ impl RigDocument {
                     level_db,
                     mix,
                     auto_makeup,
+                    ..
                 } => {
                     let settings = crate::compressor::CompressorSettings {
                         enabled: true,
@@ -477,6 +556,7 @@ impl RigDocument {
                     low_db,
                     mid_db,
                     high_db,
+                    ..
                 } => {
                     let gains = [*low_db, *mid_db, *high_db];
                     if !crate::units::Eq::valid(gains) {
@@ -493,6 +573,7 @@ impl RigDocument {
                     hold_ms,
                     release_ms,
                     range_db,
+                    ..
                 } => {
                     let settings = crate::units::GateSettings {
                         enabled: true,
@@ -513,6 +594,7 @@ impl RigDocument {
                     threshold_db,
                     frequency_hz,
                     range_db,
+                    ..
                 } => Box::new(crate::units::DehissNode::new(
                     self.sample_rate,
                     *threshold_db,
@@ -523,6 +605,7 @@ impl RigDocument {
                     threshold_db,
                     frequency_hz,
                     range_db,
+                    ..
                 } => Box::new(crate::units::DemudNode::new(
                     self.sample_rate,
                     *threshold_db,
@@ -534,6 +617,7 @@ impl RigDocument {
                     scale,
                     steps,
                     mix,
+                    ..
                 } => Box::new(crate::units::HarmonyNode::new(
                     self.sample_rate,
                     *key,
@@ -546,6 +630,7 @@ impl RigDocument {
                     feedback,
                     mix,
                     duck,
+                    ..
                 } => {
                     let settings = crate::units::DelaySettings {
                         time_ms: *time_ms,
@@ -582,6 +667,7 @@ impl RigDocument {
                     rate_hz,
                     depth,
                     mix,
+                    ..
                 } => Box::new(crate::effects::ModulationNode::new(
                     self.sample_rate,
                     crate::effects::ModulationKind::Chorus,
@@ -595,6 +681,7 @@ impl RigDocument {
                     depth,
                     feedback,
                     mix,
+                    ..
                 } => Box::new(crate::effects::ModulationNode::new(
                     self.sample_rate,
                     crate::effects::ModulationKind::Flanger,
@@ -603,7 +690,7 @@ impl RigDocument {
                     *feedback,
                     *mix,
                 )?),
-                NativeProcessor::Tremolo { rate_hz, depth } => {
+                NativeProcessor::Tremolo { rate_hz, depth, .. } => {
                     Box::new(crate::effects::ModulationNode::new(
                         self.sample_rate,
                         crate::effects::ModulationKind::Tremolo,
@@ -617,9 +704,13 @@ impl RigDocument {
                     crate::transpose::TransposeNode::new(self.sample_rate, *semitones, quality)
                         .map_err(|e| format!("Transpose node {id}: {e}"))?,
                 ),
-                NativeProcessor::Octaver { clean_mode, mix } => Box::new(
-                    crate::effects::OctaverNode::new(self.sample_rate, *clean_mode, *mix)?,
-                ),
+                NativeProcessor::Octaver {
+                    clean_mode, mix, ..
+                } => Box::new(crate::effects::OctaverNode::new(
+                    self.sample_rate,
+                    *clean_mode,
+                    *mix,
+                )?),
                 NativeProcessor::EnvelopeFilter {
                     sensitivity,
                     base_hz,
@@ -700,6 +791,10 @@ impl RigDocument {
                     Box::new(CustomNode(nested.graph))
                 }
             };
+            let mut node = node;
+            if !descriptor.enabled() && !node.set_parameter("enabled", 0.0) {
+                return Err(format!("Node {id} can't be switched off"));
+            }
             let descriptor = serde_json::to_value(descriptor).map_err(|e| e.to_string())?;
             let (node, parameters) = crate::live_parameters::wrap(
                 node,
@@ -843,6 +938,8 @@ mod tests {
                 drive: None,
                 eq: None,
                 normalize: false,
+                lite: false,
+                enabled: true,
             },
         );
         assert!(d.prepare(Path::new(".")).is_err());
@@ -865,6 +962,7 @@ mod tests {
                 decay_seconds: 2.5,
                 mix: 1.0,
                 duck: 0.0,
+                enabled: true,
             },
         );
         assert!(d.prepare(Path::new(".")).is_ok());

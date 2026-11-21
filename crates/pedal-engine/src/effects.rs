@@ -5,7 +5,6 @@
 
 use crate::EngineState;
 use crate::dsp::MonoProcessor;
-use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -452,7 +451,7 @@ impl EffectsParameters {
         LooperMode::from_u8(self.looper_mode.load(Ordering::Relaxed))
     }
 
-    fn looper_schedule(&self) -> (LooperMode, u32, u8, u64) {
+    pub(crate) fn looper_schedule(&self) -> (LooperMode, u32, u8, u64) {
         (
             self.looper_mode(),
             self.looper_bpm.load(Ordering::Relaxed),
@@ -472,7 +471,6 @@ struct UnitSettings {
 
 pub struct EffectChainProcessor<P> {
     right: Option<Box<EffectChainProcessor<crate::dsp::Passthrough>>>,
-    looper_right: Vec<f32>,
     source: P,
     parameters: Arc<EffectsParameters>,
     sample_rate: f32,
@@ -492,14 +490,7 @@ pub struct EffectChainProcessor<P> {
     /// Only on the main (left/mono) channel; it feeds both outputs.
     harmonizer: Option<Box<crate::harmonizer::Harmonizer>>,
     reverb: crate::units::Reverb,
-    looper_buffer: Vec<f32>,
-    looper_position: usize,
-    looper_length: usize,
-    previous_looper_mode: LooperMode,
-    looper_generation: u64,
-    count_in_remaining: usize,
-    count_in_elapsed: usize,
-    looper_target_length: usize,
+    looper: crate::looper::Looper,
 }
 
 impl<P> EffectChainProcessor<P> {
@@ -537,7 +528,6 @@ impl<P> EffectChainProcessor<P> {
             } else {
                 None
             },
-            looper_right: vec![0.0; sample_rate as usize * max_loop_seconds],
             source,
             parameters,
             sample_rate: sample_rate_f32,
@@ -555,19 +545,8 @@ impl<P> EffectChainProcessor<P> {
             delay: crate::units::Delay::new(sample_rate, channel, effects.delay),
             harmonizer: stereo.then(|| Box::new(crate::harmonizer::Harmonizer::new(sample_rate))),
             reverb: crate::units::Reverb::new(sample_rate, channel, effects.reverb),
-            looper_buffer: vec![0.0; sample_rate as usize * max_loop_seconds],
-            looper_position: 0,
-            looper_length: 0,
-            previous_looper_mode: LooperMode::Stopped,
-            looper_generation: 0,
-            count_in_remaining: 0,
-            count_in_elapsed: 0,
-            looper_target_length: 0,
+            looper: crate::looper::Looper::new(sample_rate, max_loop_seconds),
         }
-    }
-
-    fn looper_mode(&self) -> LooperMode {
-        self.parameters.looper_mode()
     }
 
     fn process_gate(&mut self, samples: &[f32]) {
@@ -681,100 +660,6 @@ impl<P> EffectChainProcessor<P> {
             .configure(self.parameters.unit_settings().reverb);
         self.reverb.process(samples);
     }
-
-    fn process_looper(&mut self, samples: &mut [f32]) {
-        self.process_looper_channels(samples, None);
-    }
-    fn process_looper_channels(&mut self, samples: &mut [f32], mut right: Option<&mut [f32]>) {
-        let (_, bpm, bars, generation) = self.parameters.looper_schedule();
-        if generation != self.looper_generation {
-            self.looper_generation = generation;
-            let frames_per_beat = (self.sample_rate * 60.0 / bpm.max(30) as f32).round() as usize;
-            self.count_in_remaining = frames_per_beat * 4;
-            self.count_in_elapsed = 0;
-            self.looper_target_length =
-                (frames_per_beat * 4 * bars as usize).min(self.looper_buffer.len());
-        }
-        let frames_per_beat = (self.sample_rate * 60.0 / bpm.max(30) as f32).round() as usize;
-        let click_frames = (self.sample_rate * 0.030) as usize;
-        let mut previous = self.previous_looper_mode;
-        for (i, sample) in samples.iter_mut().enumerate() {
-            let mode = self.looper_mode();
-            if mode == LooperMode::CountIn {
-                let beat_frame = self.count_in_elapsed % frames_per_beat.max(1);
-                if beat_frame < click_frames {
-                    let beat = self.count_in_elapsed / frames_per_beat.max(1);
-                    let frequency = if beat == 0 { 1_760.0 } else { 1_180.0 };
-                    let envelope = 1.0 - beat_frame as f32 / click_frames as f32;
-                    let click = (TAU * frequency * beat_frame as f32 / self.sample_rate).sin()
-                        * envelope
-                        * 0.18;
-                    *sample += click;
-                    if let Some(r) = right.as_deref_mut() {
-                        r[i] += click;
-                    }
-                }
-                self.count_in_elapsed += 1;
-                self.count_in_remaining = self.count_in_remaining.saturating_sub(1);
-                if self.count_in_remaining == 0 {
-                    self.parameters.set_looper_mode(LooperMode::Recording);
-                }
-                previous = LooperMode::CountIn;
-                continue;
-            }
-            if mode == LooperMode::Recording && previous != LooperMode::Recording {
-                self.looper_position = 0;
-                self.looper_length = 0;
-            }
-            if mode == LooperMode::Playing || mode == LooperMode::Overdubbing {
-                if self.looper_length > 0 {
-                    self.looper_position %= self.looper_length;
-                } else {
-                    self.looper_position = 0;
-                }
-            }
-            match mode {
-                LooperMode::Recording => {
-                    self.looper_buffer[self.looper_position] = *sample;
-                    self.looper_right[self.looper_position] =
-                        right.as_deref().map_or(*sample, |r| r[i]);
-                    self.looper_position += 1;
-                    self.looper_length = self.looper_length.max(self.looper_position);
-                    if self.looper_position == self.looper_buffer.len() {
-                        self.looper_position = 0;
-                        self.looper_length = self.looper_buffer.len();
-                    }
-                    if self.looper_target_length > 0
-                        && self.looper_length >= self.looper_target_length
-                    {
-                        self.looper_position = 0;
-                        self.parameters.set_looper_mode(LooperMode::Playing);
-                    }
-                }
-                LooperMode::Playing if self.looper_length > 0 => {
-                    *sample += self.looper_buffer[self.looper_position];
-                    if let Some(r) = right.as_deref_mut() {
-                        r[i] += self.looper_right[self.looper_position];
-                    }
-                    self.looper_position = (self.looper_position + 1) % self.looper_length;
-                }
-                LooperMode::Overdubbing if self.looper_length > 0 => {
-                    let loop_sample = self.looper_buffer[self.looper_position];
-                    self.looper_buffer[self.looper_position] = loop_sample + *sample * 0.5;
-                    *sample += loop_sample;
-                    if let Some(r) = right.as_deref_mut() {
-                        let previous = self.looper_right[self.looper_position];
-                        self.looper_right[self.looper_position] += r[i] * 0.5;
-                        r[i] += previous;
-                    }
-                    self.looper_position = (self.looper_position + 1) % self.looper_length;
-                }
-                _ => {}
-            }
-            previous = mode;
-        }
-        self.previous_looper_mode = previous;
-    }
 }
 
 impl<P: MonoProcessor> MonoProcessor for EffectChainProcessor<P> {
@@ -824,7 +709,7 @@ impl<P: MonoProcessor> MonoProcessor for EffectChainProcessor<P> {
                 r.process_delay(right);
                 r.process_reverb(right);
             }
-            self.process_looper_channels(left, Some(right));
+            self.looper.process(&self.parameters, left, Some(right));
             for (i, f) in out.iter_mut().enumerate() {
                 *f = [left[i], right[i]];
             }
@@ -861,7 +746,7 @@ impl<P: MonoProcessor> MonoProcessor for EffectChainProcessor<P> {
             self.process_tremolo(samples);
             self.process_delay(samples);
             self.process_reverb(samples);
-            self.process_looper(samples);
+            self.looper.process(&self.parameters, samples, None);
         }
     }
 }
@@ -871,6 +756,7 @@ mod tests {
     use super::*;
     use crate::dsp::Passthrough;
     use crate::units::delayed_sample;
+    use std::f32::consts::TAU;
 
     struct ConstantModelOutput;
 
@@ -1200,6 +1086,8 @@ pub struct OctaverNode {
     channels: [crate::octaver::Octaver; 2],
     clean_mode: bool,
     mix: f32,
+    /// Off as on the pedalboard: the octaver's own bypass path.
+    enabled: bool,
 }
 impl OctaverNode {
     pub fn new(rate: u32, clean_mode: bool, mix: f32) -> Result<Self, &'static str> {
@@ -1213,17 +1101,21 @@ impl OctaverNode {
             ],
             clean_mode,
             mix,
+            enabled: true,
         })
     }
 }
 impl crate::node_rig::StereoNode for OctaverNode {
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
-        if parameter == "mix" && value.is_finite() && (0.0..=1.0).contains(&value) {
-            self.mix = value;
-            true
-        } else {
-            false
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return false;
         }
+        match parameter {
+            "mix" => self.mix = value,
+            "enabled" => self.enabled = value >= 0.5,
+            _ => return false,
+        }
+        true
     }
     fn latency_samples(&self) -> usize {
         0
@@ -1232,7 +1124,7 @@ impl crate::node_rig::StereoNode for OctaverNode {
         for (channel, sample) in self.channels.iter_mut().zip(input.iter_mut()) {
             channel.process(
                 std::slice::from_mut(sample),
-                true,
+                self.enabled,
                 self.clean_mode,
                 self.mix,
             );
@@ -1252,8 +1144,18 @@ impl crate::node_rig::StereoNode for OctaverNode {
                 left[i] = frame[0];
                 right[i] = frame[1];
             }
-            self.channels[0].process(&mut left[..chunk.len()], true, self.clean_mode, self.mix);
-            self.channels[1].process(&mut right[..chunk.len()], true, self.clean_mode, self.mix);
+            self.channels[0].process(
+                &mut left[..chunk.len()],
+                self.enabled,
+                self.clean_mode,
+                self.mix,
+            );
+            self.channels[1].process(
+                &mut right[..chunk.len()],
+                self.enabled,
+                self.clean_mode,
+                self.mix,
+            );
             for (i, frame) in chunk.iter_mut().enumerate() {
                 *frame = [left[i], right[i]];
             }

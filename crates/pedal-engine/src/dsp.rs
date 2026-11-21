@@ -23,6 +23,24 @@ pub trait MonoProcessor {
     }
 }
 
+impl<T: MonoProcessor + ?Sized> MonoProcessor for Box<T> {
+    fn dry_wet_alignment(&self) -> Option<nam_bridge::alignment::AlignmentEstimate> {
+        (**self).dry_wet_alignment()
+    }
+    fn discontinuity(&mut self) {
+        (**self).discontinuity();
+    }
+    fn process(&mut self, samples: &mut [f32]) {
+        (**self).process(samples);
+    }
+    fn process_stereo(&mut self, samples: &mut [f32], output: &mut [[f32; 2]]) {
+        (**self).process_stereo(samples, output);
+    }
+    fn model_metadata(&self) -> Option<nam_bridge::ModelMetadata> {
+        (**self).model_metadata()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimiterStage {
     Rig,

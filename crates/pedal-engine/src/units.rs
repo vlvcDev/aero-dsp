@@ -21,6 +21,11 @@ pub trait Unit: Send {
     fn set(&mut self, parameter: &str, value: f32) -> bool;
     /// Clears DSP history (silence, phases back to their start).
     fn reset(&mut self);
+    /// Switches the effect on or off the way the pedalboard does. Returns
+    /// false when off simply means "skip processing" (the default).
+    fn set_enabled(&mut self, _on: bool) -> bool {
+        false
+    }
 }
 
 fn in_range(value: f32, range: std::ops::RangeInclusive<f32>) -> bool {
@@ -448,6 +453,11 @@ impl Unit for Reverb {
             }
         }
     }
+    fn set_enabled(&mut self, on: bool) -> bool {
+        // Off lets the tail ring out, as on the pedalboard.
+        self.settings.enabled = on;
+        true
+    }
     fn set(&mut self, parameter: &str, value: f32) -> bool {
         match parameter {
             "decay_seconds" if in_range(value, Self::DECAY_SECONDS) => {
@@ -510,6 +520,10 @@ impl Unit for Compressor {
     fn process(&mut self, samples: &mut [f32]) {
         self.last_reduction_db = self.compressor.process(self.settings, samples);
     }
+    fn set_enabled(&mut self, on: bool) -> bool {
+        self.settings.enabled = on;
+        true
+    }
     fn set(&mut self, parameter: &str, value: f32) -> bool {
         let s = &mut self.settings;
         match parameter {
@@ -532,8 +546,10 @@ impl Unit for Compressor {
 pub struct Eq {
     eq: crate::tone_eq::ToneEq,
     sample_rate: u32,
-    /// Low, mid, high in dB; off is all zero.
+    /// Low, mid, high in dB.
     pub gains: [f32; 3],
+    /// Off glides flat, as on the pedalboard.
+    pub enabled: bool,
 }
 
 impl Eq {
@@ -545,6 +561,7 @@ impl Eq {
             eq: crate::tone_eq::ToneEq::new(rate, [0.0; 3]),
             sample_rate: rate,
             gains,
+            enabled: true,
         }
     }
 
@@ -554,8 +571,13 @@ impl Eq {
 }
 
 impl Unit for Eq {
+    fn set_enabled(&mut self, on: bool) -> bool {
+        self.enabled = on;
+        true
+    }
     fn process(&mut self, samples: &mut [f32]) {
-        self.eq.set_gains(self.gains);
+        self.eq
+            .set_gains(if self.enabled { self.gains } else { [0.0; 3] });
         for sample in samples {
             *sample = self.eq.tick(*sample);
         }
@@ -642,6 +664,10 @@ impl Gate {
 }
 
 impl Unit for Gate {
+    fn set_enabled(&mut self, on: bool) -> bool {
+        self.settings.enabled = on;
+        true
+    }
     fn process(&mut self, samples: &mut [f32]) {
         self.configure(0);
         for sample in samples {
@@ -741,6 +767,7 @@ impl StereoNode for DehissNode {
         };
         let s = &mut self.settings;
         match parameter {
+            "enabled" if in_range(value, 0.0..=1.0) => s.enabled = value >= 0.5,
             "threshold_db" if in_range(value, T.0..=T.1) => s.threshold_db = value,
             "frequency_hz" if in_range(value, F.0..=F.1) => s.frequency_hz = value,
             "range_db" if in_range(value, R.0..=R.1) => s.range_db = value,
@@ -810,6 +837,7 @@ impl StereoNode for DemudNode {
         use crate::demud::{FREQUENCY_RANGE_HZ as F, RANGE_RANGE_DB as R, THRESHOLD_RANGE_DB as T};
         let s = &mut self.settings;
         match parameter {
+            "enabled" if in_range(value, 0.0..=1.0) => s.enabled = value >= 0.5,
             "threshold_db" if in_range(value, T.0..=T.1) => s.threshold_db = value,
             "frequency_hz" if in_range(value, F.0..=F.1) => s.frequency_hz = value,
             "range_db" if in_range(value, R.0..=R.1) => s.range_db = value,
@@ -903,6 +931,7 @@ impl StereoNode for HarmonyNode {
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
         let s = &mut self.settings;
         match parameter {
+            "enabled" if in_range(value, 0.0..=1.0) => s.enabled = value >= 0.5,
             "key" if in_range(value, Self::KEY) => s.key = value.round() as i32,
             "scale" if in_range(value, Self::SCALE) => s.scale = value.round() as usize,
             "steps" if in_range(value, Self::STEPS) => s.steps = value.round() as i32,
@@ -924,6 +953,8 @@ impl StereoNode for HarmonyNode {
 /// A unit per channel as a Patch Lab node.
 pub struct StereoUnits<U: Unit> {
     channels: [U; 2],
+    /// Off and the unit doesn't handle it: skipped, as on the pedalboard.
+    skipped: bool,
 }
 
 impl<U: Unit> StereoUnits<U> {
@@ -931,6 +962,7 @@ impl<U: Unit> StereoUnits<U> {
     pub fn new(mut make: impl FnMut(usize) -> U) -> Self {
         Self {
             channels: [make(0), make(1)],
+            skipped: false,
         }
     }
 }
@@ -950,6 +982,16 @@ impl<U: Unit> StereoNode for StereoUnits<U> {
         }
     }
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        if parameter == "enabled" {
+            if !in_range(value, 0.0..=1.0) {
+                return false;
+            }
+            let on = value >= 0.5;
+            let handled = self.channels[0].set_enabled(on);
+            self.channels[1].set_enabled(on);
+            self.skipped = !on && !handled;
+            return true;
+        }
         // Both channels share their settings; validated once.
         let applied = self.channels[0].set(parameter, value);
         if applied {
@@ -958,6 +1000,9 @@ impl<U: Unit> StereoNode for StereoUnits<U> {
         applied
     }
     fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        if self.skipped {
+            return;
+        }
         for chunk in frames.chunks_mut(128) {
             let mut left = [0.0; 128];
             let mut right = [0.0; 128];
@@ -1002,6 +1047,11 @@ impl StereoNode for StereoGate {
         self.gate.configure(0);
     }
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        if parameter == "enabled" && in_range(value, 0.0..=1.0) {
+            self.gate.set_enabled(value >= 0.5);
+            self.gate.configure(0);
+            return true;
+        }
         let applied = self.gate.set(parameter, value);
         if applied {
             self.gate.configure(0);
@@ -1206,7 +1256,13 @@ enum NamRole {
 /// A NAM capture as the pedalboard runs it: raw, or as a drive or an amp
 /// with the pedalboard's controls, EQ and level matching.
 pub struct NamRigNode {
-    chain: Box<dyn crate::dsp::MonoProcessor + Send>,
+    chain: crate::dsp::BypassProcessor<Box<dyn crate::dsp::MonoProcessor + Send>>,
+    /// The pedalboard's slot bypass (crossfaded), set by `enabled`.
+    bypassed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The capture's level data, for calibration (see `calibration`).
+    metadata: nam_bridge::ModelMetadata,
+    /// Level matching's switches; calibration can suppress a drive's.
+    calibration: Option<std::sync::Arc<crate::calibration::CalibrationParameters>>,
     role: NamRole,
     source: crate::node_runtime::MonoSource,
     failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1223,6 +1279,7 @@ impl NamRigNode {
         drive: Option<DriveControls>,
         eq: Option<crate::nam_eq::NamEqSettings>,
         normalize: bool,
+        lite: bool,
     ) -> Result<Self, String> {
         use std::sync::{Arc, atomic::AtomicBool};
         if amp.is_some() && drive.is_some() {
@@ -1231,26 +1288,40 @@ impl NamRigNode {
         if amp.is_some_and(|a| !a.valid()) || drive.is_some_and(|d| !d.valid()) {
             return Err("Invalid NAM controls".into());
         }
+        // As the pedalboard loads them: lite or full size, and a drive
+        // estimates its dry/wet alignment.
         let model = crate::nam_oversampling::OversampledNam::load(
             path,
             rate as f64,
             128,
-            nam_bridge::NamQuality::Full,
-            false,
+            if lite {
+                nam_bridge::NamQuality::Lite
+            } else {
+                nam_bridge::NamQuality::Full
+            },
+            drive.is_some(),
             oversampling,
         )
         .map_err(|e| e.to_string())?;
         if model.expected_sample_rate() != rate as f64 {
             return Err("Node NAM requires its declared native sample rate".into());
         }
+        let metadata = model.metadata();
         let failed = Arc::new(AtomicBool::new(false));
+        let bypassed = Arc::new(AtomicBool::new(false));
+        let bypass = |chain: Box<dyn crate::dsp::MonoProcessor + Send>| {
+            crate::dsp::BypassProcessor::new(chain, Arc::clone(&bypassed), rate)
+        };
         let model = FaultWatch {
             model,
             failed: Arc::clone(&failed),
         };
         if amp.is_none() && drive.is_none() && eq.is_none() && !normalize {
             return Ok(Self {
-                chain: Box::new(model),
+                chain: bypass(Box::new(model)),
+                bypassed: Arc::clone(&bypassed),
+                metadata,
+                calibration: None,
                 role: NamRole::Raw,
                 source,
                 failed,
@@ -1273,7 +1344,7 @@ impl NamRigNode {
         ));
         let pedal = drive.is_some();
         let shaped = crate::nam_eq::NamEqProcessor::new(model, eq, rate)
-            .with_normalization(calibration, pedal);
+            .with_normalization(Arc::clone(&calibration), pedal);
         let (chain, role): (Box<dyn crate::dsp::MonoProcessor + Send>, _) = match (amp, drive) {
             (Some(a), _) => {
                 let p = Arc::new(
@@ -1307,11 +1378,27 @@ impl NamRigNode {
             _ => (Box::new(shaped), NamRole::Raw),
         };
         Ok(Self {
-            chain,
+            chain: bypass(chain),
+            bypassed,
+            metadata,
+            calibration: Some(calibration),
             role,
             source,
             failed,
         })
+    }
+
+    /// The capture's level data (input/output level, loudness).
+    pub fn metadata(&self) -> nam_bridge::ModelMetadata {
+        self.metadata
+    }
+
+    /// A drive handing off at its true level to an amp must not also level
+    /// match (see `calibration`).
+    pub fn suppress_normalization(&self, suppress: bool) {
+        if let Some(c) = &self.calibration {
+            c.suppress_pedal_normalize(suppress);
+        }
     }
 
     pub fn fault_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
@@ -1334,6 +1421,11 @@ impl StereoNode for NamRigNode {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
+        if parameter == "enabled" && in_range(value, 0.0..=1.0) {
+            self.bypassed
+                .store(value < 0.5, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
         match &mut self.role {
             NamRole::Amp(p, a) => {
                 let mut next = *a;
@@ -1372,6 +1464,7 @@ impl StereoNode for NamRigNode {
         }
     }
     fn process_block(&mut self, frames: &mut [[f32; 2]]) {
+        use crate::dsp::MonoProcessor;
         use crate::node_runtime::MonoSource;
         for chunk in frames.chunks_mut(128) {
             let mut mono = [0.0; 128];
@@ -1397,6 +1490,7 @@ impl StereoNode for NamRigNode {
 pub struct CabNode {
     cab: crate::cabinet::CabinetProcessor<crate::dsp::Passthrough>,
     parameters: std::sync::Arc<crate::cabinet::CabinetParameters>,
+    enabled: bool,
     gain_db: f32,
     low_cut_hz: f32,
     high_cut_hz: f32,
@@ -1437,6 +1531,7 @@ impl CabNode {
                 rate,
             ),
             parameters,
+            enabled: true,
             gain_db,
             low_cut_hz,
             high_cut_hz,
@@ -1464,6 +1559,12 @@ impl StereoNode for CabNode {
     }
     fn set_parameter(&mut self, parameter: &str, value: f32) -> bool {
         let (mut gain, mut low, mut high) = (self.gain_db, self.low_cut_hz, self.high_cut_hz);
+        if parameter == "enabled" && in_range(value, 0.0..=1.0) {
+            // Off fades to dry, as the pedalboard's cab switch does.
+            self.enabled = value >= 0.5;
+            self.parameters.update(self.enabled, gain, low, high);
+            return true;
+        }
         match parameter {
             "gain_db" => gain = value,
             "low_cut_hz" => low = value,
@@ -1474,7 +1575,7 @@ impl StereoNode for CabNode {
             return false;
         }
         (self.gain_db, self.low_cut_hz, self.high_cut_hz) = (gain, low, high);
-        self.parameters.update(true, gain, low, high);
+        self.parameters.update(self.enabled, gain, low, high);
         true
     }
     fn process_block(&mut self, frames: &mut [[f32; 2]]) {

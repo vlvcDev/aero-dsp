@@ -48,6 +48,12 @@ impl CalibrationParameters {
             Ordering::Relaxed,
         );
     }
+    /// Set by whatever applies calibration (the rig chain, or a prepared
+    /// graph): a drive handing off at its true level skips level matching.
+    pub fn suppress_pedal_normalize(&self, suppress: bool) {
+        self.suppress_pedal_normalize
+            .store(suppress, Ordering::Relaxed);
+    }
     pub fn normalize_enabled(&self, pedal: bool) -> bool {
         if pedal {
             self.pedal_normalize.load(Ordering::Relaxed)
