@@ -240,6 +240,21 @@ class _RailToggleChipState extends State<RailToggleChip> {
 /// The deck's knob row: one cell per control with its name, a large knob
 /// (drag up or down) and its value. Same contract as the window's slider
 /// bank, so a sheet can show either.
+/// One cell of the deck's control row: a fixed width, or a share of the
+/// leftover width (never narrower than [minWidth]).
+class _DeckCell {
+  const _DeckCell(this.child, {this.flex = 1, this.minWidth = 78, this.fixed});
+  final Widget child;
+  final int flex;
+  final double minWidth;
+  final double? fixed;
+}
+
+/// The deck's control row. Each parameter gets the control that fits it:
+/// knobs for tone and character, faders for levels, a line on the live
+/// meter for thresholds, a filter curve for cut frequencies, an XY pad for
+/// rate × depth, dry/wet sliders for mixes, tap tempo for delay time and a
+/// note strip or chips for choices. Same contract as the window's bank.
 class _DeckKnobBank extends StatelessWidget {
   const _DeckKnobBank({
     required this.controls,
@@ -247,6 +262,7 @@ class _DeckKnobBank extends StatelessWidget {
     required this.onChanged,
     required this.onChangeEnd,
     this.onToggle,
+    this.meters,
   });
 
   final List<_ControlDefinition> controls;
@@ -255,45 +271,232 @@ class _DeckKnobBank extends StatelessWidget {
   final Future<void> Function(_ControlDefinition, double) onChangeEnd;
   final void Function(_ControlDefinition)? onToggle;
 
-  static const _minCell = 78.0;
+  /// Live input level, drawn behind threshold lines.
+  final Stream<MeterSnapshot>? meters;
+
+  static const _faders = {
+    'amp_volume_db',
+    'pedal_level_db',
+    'cabinet_gain_db',
+    'compressor_level_db',
+    'gate_range_db',
+    'dehiss_range_db',
+    'demud_range_db',
+    'eq_low_db',
+    'eq_mid_db',
+    'eq_high_db',
+  };
+
+  /// (shade above the line, what the shaded zone means)
+  static const _thresholds = {
+    'gate_threshold_db': (false, 'MUTED BELOW THE LINE'),
+    'dehiss_threshold_db': (false, 'HISS CUT BELOW THE LINE'),
+    'compressor_threshold_db': (true, 'SQUEEZED ABOVE THE LINE'),
+  };
+
+  static const _filters = {
+    'cabinet_low_cut_hz': _FilterKind.highPass,
+    'amp_tight_hz': _FilterKind.highPass,
+    'cabinet_high_cut_hz': _FilterKind.lowPass,
+    'demud_frequency_hz': _FilterKind.dip,
+  };
 
   bool _toggles(_ControlDefinition c) =>
       onToggle != null &&
       ((c.keyName.startsWith('cabinet_') && c.keyName.endsWith('_cut_hz')) ||
           c.keyName == 'amp_tight_hz');
 
+  double _value(_ControlDefinition c) => values[c.keyName] ?? c.minimum;
+  void _end(_ControlDefinition c, double v) => unawaited(onChangeEnd(c, v));
+
+  _ControlDefinition? _find(String key) =>
+      controls.where((c) => c.keyName == key).firstOrNull;
+
+  List<_DeckCell> _cells() {
+    final cells = <_DeckCell>[];
+    final used = <String>{};
+    for (final c in controls) {
+      final key = c.keyName;
+      if (used.contains(key)) continue;
+      used.add(key);
+
+      // Rate and depth of the same effect: one XY pad.
+      final depth = key.endsWith('_rate_hz')
+          ? _find(key.replaceFirst('_rate_hz', '_depth'))
+          : null;
+      if (depth != null) {
+        used.add(depth.keyName);
+        cells.add(_DeckCell(
+            _DeckXYPad(
+                key: ValueKey('deck-cell-$key'),
+                x: c,
+                y: depth,
+                values: values,
+                onChanged: onChanged,
+                onChangeEnd: _end),
+            flex: 3,
+            minWidth: 220));
+        continue;
+      }
+
+      final threshold = _thresholds[key];
+      if (threshold != null) {
+        cells.add(_DeckCell(
+            _DeckThresholdMeter(
+              key: ValueKey('deck-cell-$key'),
+              definition: c,
+              value: _value(c),
+              onChanged: (v) => onChanged(c, v),
+              onChangeEnd: (v) => _end(c, v),
+              meters: meters,
+              shadeAbove: threshold.$1,
+              zoneLabel: threshold.$2,
+            ),
+            flex: 3,
+            minWidth: 200));
+        continue;
+      }
+
+      if (_filters.containsKey(key)) {
+        // Every cut frequency on the panel shares one curve.
+        final handles = <_FilterHandle>[];
+        for (final f in controls) {
+          final kind = _filters[f.keyName];
+          if (kind == null) continue;
+          used.add(f.keyName);
+          final dipDepth =
+              kind == _FilterKind.dip ? _find('demud_range_db') : null;
+          if (dipDepth != null) used.add(dipDepth.keyName);
+          handles.add(_FilterHandle(kind, f, depth: dipDepth));
+        }
+        cells.add(_DeckCell(
+            _DeckFilterCurve(
+              key: const ValueKey('deck-cell-filters'),
+              handles: handles,
+              values: values,
+              onChanged: onChanged,
+              onChangeEnd: _end,
+              onToggle: controls.any(_toggles) ? onToggle : null,
+            ),
+            flex: 4,
+            minWidth: 260));
+        continue;
+      }
+
+      if (key == 'delay_time_ms') {
+        cells.add(_DeckCell(
+            _DeckTapTime(
+                key: ValueKey('deck-cell-$key'),
+                definition: c,
+                value: _value(c),
+                onChanged: (v) => onChanged(c, v),
+                onChangeEnd: (v) => _end(c, v)),
+            flex: 3,
+            minWidth: 260));
+        continue;
+      }
+
+      if (c.labels != null) {
+        final piano = c.labels!.length == 12;
+        cells.add(_DeckCell(
+            _DeckChoice(
+                key: ValueKey('deck-cell-$key'),
+                definition: c,
+                value: _value(c),
+                onChangeEnd: (v) {
+                  onChanged(c, v);
+                  _end(c, v);
+                }),
+            flex: piano ? 3 : 2,
+            minWidth: piano ? 220 : 160));
+        continue;
+      }
+
+      if (key.endsWith('_mix') || key.endsWith('_duck')) {
+        // All the blends of a pedal stack in one cell.
+        final blends = [
+          for (final b in controls)
+            if (b.keyName.endsWith('_mix') || b.keyName.endsWith('_duck')) b
+        ];
+        used.addAll(blends.map((b) => b.keyName));
+        cells.add(_DeckCell(
+            _DeckBlendStack(
+                key: const ValueKey('deck-cell-blends'),
+                controls: blends,
+                values: values,
+                onChanged: onChanged,
+                onChangeEnd: _end),
+            flex: 2,
+            minWidth: 180));
+        continue;
+      }
+
+      if (_faders.contains(key)) {
+        cells.add(_DeckCell(
+            _DeckFader(
+                key: ValueKey('deck-cell-$key'),
+                definition: c,
+                value: _value(c),
+                onChanged: (v) => onChanged(c, v),
+                onChangeEnd: (v) => _end(c, v)),
+            fixed: 76));
+        continue;
+      }
+
+      cells.add(_DeckCell(_DeckKnobCell(
+        key: ValueKey('deck-knob-$key'),
+        definition: c,
+        value: _value(c),
+        onChanged: (v) => onChanged(c, v),
+        onChangeEnd: (v) => _end(c, v),
+        onToggle: _toggles(c) ? () => onToggle!(c) : null,
+      )));
+    }
+    return cells;
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
         const gap = 6.0;
-        final count = controls.length;
-        final fits = count * (_minCell + gap) <= box.maxWidth + gap;
-        final cellWidth =
-            fits ? (box.maxWidth - gap * (count - 1)) / count : _minCell;
-        Widget cell(_ControlDefinition c) => SizedBox(
-              width: cellWidth,
-              child: _DeckKnobCell(
-                key: ValueKey('deck-knob-${c.keyName}'),
-                definition: c,
-                value: values[c.keyName] ?? c.minimum,
-                onChanged: (v) => onChanged(c, v),
-                onChangeEnd: (v) => onChangeEnd(c, v),
-                onToggle: _toggles(c) ? () => onToggle!(c) : null,
-              ),
-            );
-        if (fits) {
-          return Row(children: [
-            for (var i = 0; i < count; i++) ...[
+        final cells = _cells();
+        final needed = cells.fold<double>(
+                0, (sum, cell) => sum + (cell.fixed ?? cell.minWidth)) +
+            gap * (cells.length - 1);
+        if (cells.every((cell) => cell.fixed != null) &&
+            needed <= box.maxWidth) {
+          // Only faders (a graphic EQ): give them room, centred like a
+          // mixer, instead of bunching them at the left.
+          final width = math.min(
+              140.0, (box.maxWidth - gap * (cells.length - 1)) / cells.length);
+          return Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < cells.length; i++) ...[
+                  if (i > 0) const SizedBox(width: gap),
+                  SizedBox(width: width, child: cells[i].child),
+                ],
+              ]);
+        }
+        if (needed <= box.maxWidth) {
+          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (var i = 0; i < cells.length; i++) ...[
               if (i > 0) const SizedBox(width: gap),
-              cell(controls[i]),
+              if (cells[i].fixed != null)
+                SizedBox(width: cells[i].fixed, child: cells[i].child)
+              else
+                Expanded(flex: cells[i].flex, child: cells[i].child),
             ],
           ]);
         }
-        // Many controls (the 6-band EQ): fixed cells that scroll sideways.
+        // Too many for the width (the 6-band EQ): fixed cells that scroll.
         return ListView.separated(
           scrollDirection: Axis.horizontal,
-          itemCount: count,
+          itemCount: cells.length,
           separatorBuilder: (_, __) => const SizedBox(width: gap),
-          itemBuilder: (_, i) => cell(controls[i]),
+          itemBuilder: (_, i) => SizedBox(
+              width: cells[i].fixed ?? cells[i].minWidth,
+              child: cells[i].child),
         );
       });
 }

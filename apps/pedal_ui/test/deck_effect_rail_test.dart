@@ -55,11 +55,13 @@ void main() {
 
   testWidgets('a knob drag commits and close/remove work', (tester) async {
     final r = await pump(tester, EffectKind.reverb);
-    final knob = find.byTooltip('MIX: drag up or down');
-    expect(knob, findsOneWidget);
-    await tester.drag(knob, const Offset(0, -40));
+    // MIX is a dry/wet slider in the deck; DECAY stays a knob.
+    final mix = find.byKey(const ValueKey('deck-blend-reverb_mix'));
+    expect(mix, findsOneWidget);
+    await tester.drag(mix, const Offset(60, 0));
     await tester.pumpAndSettle();
     expect(r.changed, contains('reverb_mix'));
+    expect(find.byTooltip('DECAY: drag up or down'), findsOneWidget);
     // Turning a knob on a bypassed pedal switches it on.
     await tester.tap(find.byTooltip('Close (show the input scope)'));
     await tester.tap(find.text('REMOVE'));

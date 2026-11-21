@@ -28,6 +28,9 @@ part 'help.dart';
 part 'tone_lab.dart';
 part 'board.dart';
 part 'deck_panels.dart';
+part 'deck_sliders.dart';
+part 'deck_graphs.dart';
+part 'deck_pickers.dart';
 part 'visual_activity.dart';
 
 const _windowChromeChannel = MethodChannel('aero_dsp/window_chrome');
@@ -1727,10 +1730,15 @@ class _RigScreenState extends State<RigScreen> {
             onRemoved: deselect,
             rail: (title: effect.label, icon: effect.icon, onClose: deselect),
             onLearn: effect == EffectKind.dehiss ? _client.dehissLearn : null,
-            meters:
-                effect == EffectKind.compressor || effect == EffectKind.demud
-                    ? _client.meters
-                    : null,
+            // GR readouts, and the live level behind threshold lines.
+            meters: const {
+              EffectKind.compressor,
+              EffectKind.demud,
+              EffectKind.gate,
+              EffectKind.dehiss,
+            }.contains(effect)
+                ? _client.meters
+                : null,
           ),
           true,
         ),
@@ -5302,6 +5310,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
           onChanged: (control, value) =>
               setState(() => _values[control.keyName] = value),
           onChangeEnd: _commit,
+          meters: widget.meters,
         ),
       ),
     );
