@@ -760,6 +760,7 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
             && matches!(
                 request.message_type.as_str(),
                 "patch_status"
+                    | "board_document"
                     | "apply_patch"
                     | "update_patch"
                     | "deactivate_patch"
@@ -1115,6 +1116,22 @@ fn handle_patch_request(
                 serde_json::json!({"available":false,"active":false,"faulted":false,"switching":false})
             }
         });
+    }
+    if request.message_type == "board_document" {
+        // The pedalboard as the graph it plays (see pedalboard::document):
+        // the board's view is drawn from it.
+        let rate = context
+            .patch
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().map(|c| c.sample_rate))
+            .unwrap_or_else(|| context.state.lock().expect("state").sample_rate);
+        let state = context.state.lock().expect("state").clone();
+        let document = pedal_engine::pedalboard::document(&state, rate);
+        return Ok(serde_json::json!({
+            "document": document,
+            "directory": pedal_engine::pedalboard::ASSET_ROOT,
+        }));
     }
     if request.message_type == "deactivate_patch" {
         let guard = context.patch.lock().map_err(|e| e.to_string())?;
