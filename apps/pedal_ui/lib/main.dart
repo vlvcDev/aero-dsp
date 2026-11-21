@@ -27,6 +27,7 @@ part 'tuner.dart';
 part 'help.dart';
 part 'tone_lab.dart';
 part 'board.dart';
+part 'board_view.dart';
 part 'deck_panels.dart';
 part 'deck_sliders.dart';
 part 'deck_graphs.dart';
@@ -1100,19 +1101,45 @@ class _RigScreenState extends State<RigScreen> {
   bool _chordsWorkspace = false;
   bool _patchWorkspace = false;
   final _patchDocument = PatchDocument();
+  late final _patchLive = PatchLiveController(_patchDocument, _client);
   String? _importedPreviewPath;
+
+  /// The pedalboard as the engine's graph document; null until the first
+  /// fetch lands, when the board is drawn from the snapshot as before.
+  BoardView? _boardView;
+  int _boardViewSeq = 0;
+
+  /// Asks the engine for the pedalboard's graph; a newer request makes any
+  /// older answer stale.
+  Future<void> _refreshBoardView() async {
+    final seq = ++_boardViewSeq;
+    try {
+      final payload = await _client.patchRequest('board_document');
+      final document = payload['document'];
+      if (!mounted || seq != _boardViewSeq || document is! Map) return;
+      final view = BoardView.fromDocument(document.cast<String, dynamic>());
+      setState(() => _boardView = view);
+    } catch (_) {
+      // Keep what the board shows; the next change asks again.
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _subscription = _client.snapshots.listen((snapshot) {
-      if (mounted) setState(() => _engine = snapshot);
+      if (!mounted) return;
+      setState(() => _engine = snapshot);
+      if (snapshot.connected && !_patchActive) unawaited(_refreshBoardView());
     });
     _meterSubscription = _client.meters.listen((snapshot) {
       if (!mounted) return;
       _meters.value = snapshot;
       if (snapshot.patchActive != _patchActive) {
         setState(() => _patchActive = snapshot.patchActive);
+        if (!snapshot.patchActive && _engine.connected) {
+          unawaited(_refreshBoardView());
+        }
       }
     });
     PitchAnalyzer.instance.send = _client.setTunerEnabled;
@@ -1131,6 +1158,7 @@ class _RigScreenState extends State<RigScreen> {
     _subscription?.cancel();
     _meterSubscription?.cancel();
     _meters.dispose();
+    _patchLive.dispose();
     _client.dispose();
     super.dispose();
   }
@@ -1524,7 +1552,11 @@ class _RigScreenState extends State<RigScreen> {
                                       !_chordsWorkspace &&
                                       !_patchWorkspace,
                                   child: RepaintBoundary(
-                                    child: _buildPedalboardWorkspace(),
+                                    child: ListenableBuilder(
+                                      listenable: _patchDocument,
+                                      builder: (context, _) =>
+                                          _buildPedalboardWorkspace(),
+                                    ),
                                   ),
                                 ),
                                 TickerMode(
@@ -1573,7 +1605,8 @@ class _RigScreenState extends State<RigScreen> {
                                   child: RepaintBoundary(
                                     child: PatchEditor(
                                         document: _patchDocument,
-                                        client: _client),
+                                        client: _client,
+                                        live: _patchLive),
                                   ),
                                 ),
                               ],
@@ -1626,6 +1659,10 @@ class _RigScreenState extends State<RigScreen> {
       setState(() => _selectedItem = item);
       return;
     }
+    if (item.startsWith('node:')) {
+      _showNodeControls(item);
+      return;
+    }
     switch (item) {
       case 'pre':
         _showSlotControls(ModelSlot.pre);
@@ -1644,6 +1681,12 @@ class _RigScreenState extends State<RigScreen> {
   (String, IconData, Widget, bool)? _inlineControls() {
     final item = _selectedItem;
     if (item == null) return null;
+    if (item.startsWith('node:')) {
+      if (!_patchActive) return null;
+      final panel = _nodePanel(item);
+      return panel == null ? null : (panel.$1, panel.$2, panel.$3, true);
+    }
+    if (_patchActive) return null;
     final effect = effectOfItem(item);
     final onBoard = switch (item) {
       'pre' => _engine.preModel != null,
@@ -1745,6 +1788,79 @@ class _RigScreenState extends State<RigScreen> {
     };
   }
 
+  void _openPatchLab() => setState(() {
+        _patchWorkspace = true;
+        _tracksWorkspace = false;
+        _chordsWorkspace = false;
+      });
+
+  void _toggleNode(int id) => _patchDocument.toggleNode(id);
+
+  /// The deck's editor for a node of the applied patch: title, icon, panel.
+  (String, IconData, Widget)? _nodePanel(String item) {
+    final id = int.tryParse(item.substring(5));
+    if (id == null) return null;
+    final view = BoardView.fromDocument(_patchDocument.data);
+    final pedal = view.pedals.where((p) => p.nodeId == id).firstOrNull;
+    final unit = view.rack.where((r) => r.nodeId == id).firstOrNull;
+    if (pedal == null && unit == null) return null;
+    final title = pedal?.effect.label ?? unit!.label;
+    final icon = pedal?.effect.icon ??
+        (unit!.kind == RackKind.cab ? Icons.speaker_outlined : Icons.speaker);
+    return (
+      title,
+      icon,
+      NodeParamsPanel(
+        key: ValueKey('node-panel-$id'),
+        document: _patchDocument,
+        nodeId: id,
+        title: title,
+        onClose: () => setState(() => _selectedItem = null),
+        onRemove: () => _removeNode(id, title),
+      ),
+    );
+  }
+
+  /// No room for the deck: the node's controls open in a bay instead.
+  void _showNodeControls(String item) {
+    final panel = _nodePanel(item);
+    if (panel == null) return;
+    showAeroControlBay<void>(
+      context,
+      title: panel.$1,
+      icon: panel.$2,
+      heightFactor: .6,
+      child: panel.$3,
+    );
+  }
+
+  /// Removes a chain node from the applied patch and re-applies it; nodes on
+  /// a split are left to Patch Lab.
+  void _removeNode(int id, String title) {
+    if (!_patchDocument.removeChainNode(id)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Open in Patch Lab to remove this one')));
+      return;
+    }
+    setState(() => _selectedItem = null);
+    unawaited(_applyPatchFromBoard('Removed $title'));
+  }
+
+  Future<void> _applyPatchFromBoard(String message) async {
+    try {
+      await _patchLive.applyToGuitar();
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
   Widget _buildPedalboardWorkspace() => LayoutBuilder(
         builder: (context, constraints) {
           const minDeck = 150.0;
@@ -1761,6 +1877,15 @@ class _RigScreenState extends State<RigScreen> {
           }
           final boardHeight = deck ? height * _boardFraction : height;
           final board = SplitPedalboard(
+            view: _patchActive
+                ? BoardView.fromDocument(_patchDocument.data)
+                : _boardView,
+            patchMode: _patchActive,
+            onNodeToggle: _toggleNode,
+            onNodeParam: (id, key, value) {
+              _patchDocument.setNodeParam(id, key, value);
+            },
+            onOpenPatchLab: _openPatchLab,
             snapshot: _engine,
             selected: deck ? _selectedItem : null,
             pedalSize: _pedalSize,
@@ -2509,6 +2634,7 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   void _showAddPedal() {
+    final graph = _patchActive;
     showAeroControlBay<void>(
       context,
       title: 'Add a Pedal',
@@ -2516,11 +2642,25 @@ class _RigScreenState extends State<RigScreen> {
       heightFactor: .72,
       child: AddPedalSheet(
         snapshot: _engine,
-        onAddNam: (target) {
-          Navigator.pop(context);
-          _showToneBrowser(target);
-        },
+        graphMode: graph,
+        onAddNam: graph
+            ? null
+            : (target) {
+                Navigator.pop(context);
+                _showToneBrowser(target);
+              },
         onAdd: (pedal) async {
+          if (graph) {
+            final effect = pedal.effect;
+            if (effect == null) return;
+            final id = _patchDocument.insertChainNode(effect);
+            Navigator.pop(context);
+            unawaited(_applyPatchFromBoard('Added ${pedal.label}'));
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _select('node:$id');
+            });
+            return;
+          }
           try {
             // The engine switches an added pedal on; open its panel so it
             // can be set up straight away.
@@ -3486,8 +3626,13 @@ class AddPedalSheet extends StatelessWidget {
     required this.snapshot,
     required this.onAdd,
     this.onAddNam,
+    this.graphMode = false,
     super.key,
   });
+
+  /// A patch is applied: any effect can be added again, and there is no
+  /// looper.
+  final bool graphMode;
 
   final EngineSnapshot snapshot;
   final Future<void> Function(OptionalPedal pedal) onAdd;
@@ -3581,23 +3726,26 @@ class AddPedalSheet extends StatelessWidget {
                     ),
                   ],
                   for (final pedal in OptionalPedal.values)
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                      leading: CircleAvatar(
-                        backgroundColor:
-                            pedal.category.color.withValues(alpha: .28),
-                        child: Icon(pedal.icon, color: LostChrome.pearl),
+                    if (!graphMode || pedal != OptionalPedal.looper)
+                      ListTile(
+                        key: ValueKey('add-pedal-${pedal.name}'),
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 4),
+                        leading: CircleAvatar(
+                          backgroundColor:
+                              pedal.category.color.withValues(alpha: .28),
+                          child: Icon(pedal.icon, color: LostChrome.pearl),
+                        ),
+                        title: Text(pedal.label),
+                        subtitle: Text(pedal.description),
+                        trailing: !graphMode && snapshot.pedalVisible(pedal)
+                            ? const Chip(label: Text('ON BOARD'))
+                            : const Icon(Icons.add_circle_outline),
+                        enabled: graphMode || !snapshot.pedalVisible(pedal),
+                        onTap: !graphMode && snapshot.pedalVisible(pedal)
+                            ? null
+                            : () => onAdd(pedal),
                       ),
-                      title: Text(pedal.label),
-                      subtitle: Text(pedal.description),
-                      trailing: snapshot.pedalVisible(pedal)
-                          ? const Chip(label: Text('ON BOARD'))
-                          : const Icon(Icons.add_circle_outline),
-                      enabled: !snapshot.pedalVisible(pedal),
-                      onTap: snapshot.pedalVisible(pedal)
-                          ? null
-                          : () => onAdd(pedal),
-                    ),
                 ],
               ),
             ),

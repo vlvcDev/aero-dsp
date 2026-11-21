@@ -72,8 +72,26 @@ class SplitPedalboard extends StatelessWidget {
     required this.onAddNam,
     required this.onPedalSize,
     this.onControlChanged,
+    this.view,
+    this.patchMode = false,
+    this.onNodeToggle,
+    this.onNodeParam,
+    this.onOpenPatchLab,
     super.key,
   });
+
+  /// What the graph document says is on the board; null until it is known
+  /// (the pedals then come from [snapshot], as before).
+  final BoardView? view;
+
+  /// A Patch Lab patch is applied: the board shows that document, and
+  /// footswitches and knobs edit it through [onNodeToggle] / [onNodeParam].
+  final bool patchMode;
+  final ValueChanged<int>? onNodeToggle;
+  final void Function(int nodeId, String key, double value)? onNodeParam;
+
+  /// Opens the Patch Lab workspace (the PATCH LAB tile).
+  final VoidCallback? onOpenPatchLab;
 
   /// Knobs on the drive and amp slabs; none when null.
   final Future<void> Function(String key, double value)? onControlChanged;
@@ -100,6 +118,22 @@ class SplitPedalboard extends StatelessWidget {
         .clamp(0, pedalSizes.length - 1);
     if (next != index) onPedalSize(pedalSizes[next]);
   }
+
+  List<BoardPedalView> get _pedals =>
+      view?.pedals ??
+      [
+        for (final effect in snapshot.boardEffects)
+          BoardPedalView(
+            nodeId: -1,
+            effect: effect,
+            enabled: snapshot.effectEnabled(effect),
+            params: const {},
+          ),
+      ];
+
+  bool get _empty => patchMode
+      ? (view?.isEmpty ?? true)
+      : snapshot.boardEmpty && _pedals.isEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -136,7 +170,8 @@ class SplitPedalboard extends StatelessWidget {
                           letterSpacing: 1.4,
                           fontSize: 11)),
                   const SizedBox(width: 8),
-                  if (snapshot.cabinetEnabled &&
+                  if (!patchMode &&
+                      snapshot.cabinetEnabled &&
                       (snapshot.preIncludesCab || snapshot.ampIncludesCab))
                     Flexible(
                       child: _CabDoubleFilterWarning(
@@ -145,11 +180,11 @@ class SplitPedalboard extends StatelessWidget {
                       ),
                     ),
                   const Spacer(),
-                  if (!snapshot.boardEmpty) _sizeButtons(),
+                  if (!_empty) _sizeButtons(),
                 ]),
                 const SizedBox(height: 6),
                 Expanded(
-                  child: snapshot.boardEmpty
+                  child: _empty
                       ? _EmptyBoard(disabled: disabled, onAdd: onAdd)
                       : LayoutBuilder(builder: (context, box) {
                           final namWidth =
@@ -217,27 +252,11 @@ class SplitPedalboard extends StatelessWidget {
   Widget _effects(bool disabled) => LayoutBuilder(builder: (context, box) {
         // Square pedals that wrap into rows; never taller than the board.
         final size = math.min(pedalSize, math.max(72.0, box.maxHeight - 4));
-        final effects = snapshot.boardEffects;
+        final pedals = _pedals;
         return SingleChildScrollView(
           child: Wrap(spacing: 10, runSpacing: 10, children: [
-            for (final effect in effects)
-              _SquarePedal(
-                key: ValueKey('board-${effectItem(effect)}'),
-                size: size,
-                label: effect.label,
-                kind: _isUtility(effect) ? 'UTILITY' : 'EFFECT',
-                color: _isUtility(effect)
-                    ? PedalCategory.utility.color
-                    : PedalCategory.effect.color,
-                icon: effect.icon,
-                active: snapshot.effectEnabled(effect),
-                selected: selected == effectItem(effect),
-                disabled: disabled,
-                onTap: () => onSelect(effectItem(effect)),
-                onFootswitch: () =>
-                    onEffectToggle(effect, snapshot.effectEnabled(effect)),
-              ),
-            if (snapshot.looperVisible)
+            for (final pedal in pedals) _pedalSquare(pedal, size, disabled),
+            if (!patchMode && snapshot.looperVisible)
               _SquarePedal(
                 key: const ValueKey('board-looper'),
                 size: size,
@@ -251,10 +270,19 @@ class SplitPedalboard extends StatelessWidget {
                 onTap: () => onSelect('looper'),
                 onFootswitch: () => onSelect('looper'),
               ),
+            if (view?.custom == true && onOpenPatchLab != null)
+              _PatchLabTile(
+                key: const ValueKey('board-patch-lab'),
+                size: size,
+                extras: view!.extras.length,
+                splits: view!.splits,
+                disabled: disabled,
+                onTap: onOpenPatchLab!,
+              ),
             _AddSquare(
               key: const ValueKey('board-add-effect'),
               size: size,
-              label: effects.isEmpty ? 'ADD AN EFFECT' : 'EFFECT',
+              label: pedals.isEmpty ? 'ADD AN EFFECT' : 'EFFECT',
               disabled: disabled,
               onTap: onAdd,
             ),
@@ -262,7 +290,109 @@ class SplitPedalboard extends StatelessWidget {
         );
       });
 
+  Widget _pedalSquare(BoardPedalView pedal, double size, bool disabled) {
+    final effect = pedal.effect;
+    final utility = _isUtility(effect);
+    final item = patchMode ? pedal.item : effectItem(effect);
+    final active = patchMode ? pedal.enabled : snapshot.effectEnabled(effect);
+    return _SquarePedal(
+      key: pedal.number == null
+          ? ValueKey('board-effect:${effect.name}')
+          : ValueKey('board-node:${pedal.nodeId}'),
+      size: size,
+      label: effect.label,
+      kind: utility ? 'UTILITY' : 'EFFECT',
+      color: utility ? PedalCategory.utility.color : PedalCategory.effect.color,
+      icon: effect.icon,
+      active: active,
+      selected: selected == item,
+      disabled: disabled,
+      badge: pedal.number == null ? null : '#${pedal.number}',
+      tag: pedal.position,
+      onTap: () => onSelect(item),
+      onFootswitch: () => patchMode
+          ? onNodeToggle?.call(pedal.nodeId)
+          : onEffectToggle(effect, active),
+    );
+  }
+
+  /// The rack column when a patch is applied: one unit per drive, amp and
+  /// cab node, in signal order.
+  Widget _patchRack(bool disabled) {
+    final units = view?.rack ?? const <BoardRackView>[];
+    String? short(String? path) => path == null || path.isEmpty
+        ? 'NO FILE'
+        : path.split('/').last.replaceAll(RegExp(r'\.(nam|wav)$'), '');
+    final seen = <RackKind>{};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('NAM RIG',
+            style: TextStyle(
+                color: Color(0xff9ed9ff),
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 1.2)),
+        const SizedBox(height: 6),
+        for (final (i, unit) in units.indexed) ...[
+          if (i > 0) const SizedBox(height: 8),
+          Expanded(
+            flex: unit.kind == RackKind.amp ? 3 : 2,
+            child: _NamSlab(
+              key: seen.add(unit.kind)
+                  ? ValueKey(switch (unit.kind) {
+                      RackKind.drive => 'board-pre',
+                      RackKind.amp => 'board-amp',
+                      RackKind.cab => 'board-cab',
+                    })
+                  : ValueKey('board-node:${unit.nodeId}'),
+              kind: unit.label,
+              name: short(unit.path),
+              addLabel: '',
+              active: unit.enabled,
+              selected: selected == unit.item,
+              disabled: disabled,
+              big: unit.kind == RackKind.amp,
+              onTap: () => onSelect(unit.item),
+              knobs: _patchKnobs(unit),
+              onControlChanged: onNodeParam == null
+                  ? null
+                  : (key, value) async => onNodeParam!(unit.nodeId, key, value),
+              onAdd: () {},
+              onFootswitch: () => onNodeToggle?.call(unit.nodeId),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<SlabKnob> _patchKnobs(BoardRackView unit) {
+    double v(Map? m, String key, double fallback) =>
+        (m?[key] as num?)?.toDouble() ?? fallback;
+    switch (unit.kind) {
+      case RackKind.amp:
+        final m = unit.params['amp'] as Map?;
+        return [
+          ('bass_db', 'BASS', -12, 12, v(m, 'bass_db', 0)),
+          ('mid_db', 'MID', -12, 12, v(m, 'mid_db', 0)),
+          ('treble_db', 'TREBLE', -12, 12, v(m, 'treble_db', 0)),
+          ('volume_db', 'VOL', -24, 24, v(m, 'volume_db', 0)),
+        ];
+      case RackKind.drive:
+        final m = unit.params['drive'] as Map?;
+        return [
+          ('drive_db', 'DRIVE', -24, 24, v(m, 'drive_db', 0)),
+          ('mix', 'MIX', 0, 1, v(m, 'mix', 1)),
+          ('level_db', 'LEVEL', -24, 24, v(m, 'level_db', 0)),
+        ];
+      case RackKind.cab:
+        return const [];
+    }
+  }
+
   Widget _namRig(bool disabled) {
+    if (patchMode) return _patchRack(disabled);
     String? short(String? path) =>
         path?.split('/').last.replaceAll(RegExp(r'\.(nam|wav)$'), '');
     return Column(
@@ -436,8 +566,16 @@ class _SquarePedal extends StatelessWidget {
     required this.disabled,
     required this.onTap,
     required this.onFootswitch,
+    this.badge,
+    this.tag,
     super.key,
   });
+
+  /// "#2" in the top-right corner when the board has several of this pedal.
+  final String? badge;
+
+  /// "AFTER AMP 1": where it sits, shown above the footswitch.
+  final String? tag;
 
   final double size;
   final String label;
@@ -454,93 +592,187 @@ class _SquarePedal extends StatelessWidget {
   Widget build(BuildContext context) {
     final small = size < 110;
     final face = active ? color : const Color(0xff123968);
-    return SizedBox.square(
-      dimension: size,
-      child: Opacity(
-        opacity: disabled ? .5 : 1,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: disabled ? null : onTap,
-            child: Container(
-              padding: EdgeInsets.all(small ? 7 : 10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(16),
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    face,
-                    Color.lerp(face, const Color(0xff071735), .55)!
-                  ],
-                ),
-                border: Border.all(
-                    color: selected ? LostChrome.lime : const Color(0xffbff3ff),
-                    width: selected ? 3 : 1.4),
-                boxShadow: selected
-                    ? const [
-                        BoxShadow(color: Color(0x88c9ff68), blurRadius: 16)
-                      ]
-                    : null,
+    final face0 = Opacity(
+      opacity: disabled ? .5 : 1,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: disabled ? null : onTap,
+          child: Container(
+            padding: EdgeInsets.all(small ? 7 : 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [face, Color.lerp(face, const Color(0xff071735), .55)!],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(children: [
-                    Expanded(
-                      child: Text(kind,
-                          maxLines: 1,
-                          overflow: TextOverflow.clip,
-                          style: TextStyle(
-                              fontSize: small ? 7 : 9,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: .8)),
-                    ),
-                    Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: active
-                              ? LostChrome.lime
-                              : const Color(0xff31507a)),
-                    ),
-                  ]),
+              border: Border.all(
+                  color: selected ? LostChrome.lime : const Color(0xffbff3ff),
+                  width: selected ? 3 : 1.4),
+              boxShadow: selected
+                  ? const [BoxShadow(color: Color(0x88c9ff68), blurRadius: 16)]
+                  : null,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
                   Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (!small) Icon(icon, size: size * .2),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(label,
-                              style: TextStyle(
-                                  fontSize: small ? 14 : 18,
-                                  fontWeight: FontWeight.w900)),
-                        ),
-                      ],
-                    ),
+                    child: Text(kind,
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        style: TextStyle(
+                            fontSize: small ? 7 : 9,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: .8)),
                   ),
-                  SizedBox(
-                    height: small ? 22 : 28,
-                    child: Material(
-                      color: const Color(0xffe7fbff),
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color:
+                            active ? LostChrome.lime : const Color(0xff31507a)),
+                  ),
+                ]),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (!small && tag == null) Icon(icon, size: size * .2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(label,
+                            style: TextStyle(
+                                fontSize: small ? 14 : 18,
+                                fontWeight: FontWeight.w900)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (tag != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(tag!,
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: LostChrome.lime,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w900)),
+                  ),
+                SizedBox(
+                  height: small ? 22 : 28,
+                  child: Material(
+                    color: const Color(0xffe7fbff),
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
                       borderRadius: BorderRadius.circular(8),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: disabled ? null : onFootswitch,
-                        child: Center(
-                          child: Text(active ? 'ON' : 'OFF',
-                              style: const TextStyle(
-                                  color: Color(0xff16447f),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w900)),
-                        ),
+                      onTap: disabled ? null : onFootswitch,
+                      child: Center(
+                        child: Text(active ? 'ON' : 'OFF',
+                            style: const TextStyle(
+                                color: Color(0xff16447f),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900)),
                       ),
                     ),
                   ),
-                ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return SizedBox.square(
+      dimension: size,
+      child: badge == null
+          ? face0
+          : Stack(clipBehavior: Clip.none, children: [
+              Positioned.fill(child: face0),
+              // On the top edge, left of the on/off light.
+              Positioned(
+                top: -7,
+                right: 22,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                      color: LostChrome.lime,
+                      borderRadius: BorderRadius.circular(9)),
+                  child: Text(badge!,
+                      style: const TextStyle(
+                          color: LostChrome.navy,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900)),
+                ),
+              ),
+            ]),
+    );
+  }
+}
+
+/// Stands for the parts of a patch the board can't draw (splits, mixers,
+/// creative effects); opens Patch Lab.
+class _PatchLabTile extends StatelessWidget {
+  const _PatchLabTile({
+    required this.size,
+    required this.extras,
+    required this.splits,
+    required this.disabled,
+    required this.onTap,
+    super.key,
+  });
+
+  final double size;
+  final int extras;
+  final bool splits;
+  final bool disabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final small = size < 110;
+    return SizedBox.square(
+      dimension: size,
+      child: CustomPaint(
+        foregroundPainter: const _DashedBorder(LostChrome.lime),
+        child: Material(
+          color: const Color(0x14c9ff68),
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: disabled ? null : onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.hub_outlined,
+                      size: small ? 20 : 30, color: LostChrome.lime),
+                  const SizedBox(height: 4),
+                  const Text('PATCH LAB',
+                      style: TextStyle(
+                          color: LostChrome.lime,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w900)),
+                  if (extras > 0)
+                    Text('+$extras NODES',
+                        style: const TextStyle(
+                            color: LostChrome.ice,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800)),
+                  if (splits)
+                    const Text('SPLIT',
+                        style: TextStyle(
+                            color: LostChrome.ice,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800)),
+                ]),
               ),
             ),
           ),
@@ -548,6 +780,31 @@ class _SquarePedal extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DashedBorder extends CustomPainter {
+  const _DashedBorder(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius(
+          Offset.zero & size, const Radius.circular(16)));
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    for (final metric in path.computeMetrics()) {
+      for (var d = 0.0; d < metric.length; d += 12) {
+        canvas.drawPath(
+            metric.extractPath(d, math.min(d + 7, metric.length)), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorder old) => old.color != color;
 }
 
 class _AddSquare extends StatelessWidget {

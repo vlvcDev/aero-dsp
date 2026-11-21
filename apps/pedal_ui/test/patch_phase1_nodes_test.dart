@@ -211,10 +211,11 @@ void main() {
 
   test('live fields', () {
     final f = PatchLiveController.fields;
-    expect(f['dehiss'], {'threshold_db', 'frequency_hz', 'range_db'});
-    expect(f['demud'], {'threshold_db', 'frequency_hz', 'range_db'});
-    expect(f['harmony'], {'mix'});
-    expect(f['cabinet'], {'gain_db'});
+    expect(
+        f['dehiss'], {'enabled', 'threshold_db', 'frequency_hz', 'range_db'});
+    expect(f['demud'], {'enabled', 'threshold_db', 'frequency_hz', 'range_db'});
+    expect(f['harmony'], {'enabled', 'mix'});
+    expect(f['cabinet'], {'enabled', 'gain_db'});
     expect(f['nam'], isNot(contains('tight_hz')));
     expect(f['nam'], containsAll(['bass_db', 'drive_db', 'level_db']));
   });

@@ -630,8 +630,16 @@ class PatchDocument extends ChangeNotifier {
 
 class PatchEditor extends StatefulWidget {
   const PatchEditor(
-      {super.key, required this.document, this.client, this.library});
+      {super.key,
+      required this.document,
+      this.client,
+      this.library,
+      this.live});
   final PatchDocument document;
+
+  /// Shared with the board, which tunes the same document; this editor
+  /// leaves it running when it closes.
+  final PatchLiveController? live;
   final ControlClient? client;
   final CustomNodeLibrary? library;
   @override
@@ -642,9 +650,10 @@ class _PatchEditorState extends State<PatchEditor> {
   late final CustomNodeLibrary library =
       widget.library ?? CustomNodeLibrary.defaultLibrary();
   final _toolbarScroll = ScrollController();
-  late final _live = widget.client == null
-      ? null
-      : PatchLiveController(widget.document, widget.client!);
+  late final _live = widget.live ??
+      (widget.client == null
+          ? null
+          : PatchLiveController(widget.document, widget.client!));
   bool _liveOn = false;
   Timer? _liveTimer;
   @override
@@ -693,7 +702,7 @@ class _PatchEditorState extends State<PatchEditor> {
   void dispose() {
     _liveTimer?.cancel();
     if (widget.client != null) widget.document.removeListener(_onLiveEdit);
-    _live?.dispose();
+    if (widget.live == null) _live?.dispose();
     _toolbarScroll.dispose();
     super.dispose();
   }
@@ -860,100 +869,7 @@ class _PatchEditorState extends State<PatchEditor> {
           }
         });
         if (external) {
-          doc.processors['$id'] = {
-            'type': type,
-            if (type == 'nam' || type == 'cabinet') 'path': '',
-            if (type == 'fuzz') ...{
-              'drive_db': 18.0,
-              'bias': 0.0,
-              'tone': .5,
-              'mix': 1.0,
-              'output_db': -12.0,
-            },
-            if (type == 'overdrive') ...{
-              'drive_db': 9.0,
-              'tone': .5,
-              'mix': 1.0,
-              'output_db': -6.0
-            },
-            if (type == 'edge_amp') ...{
-              'drive_db': 12.0,
-              'tone': .55,
-              'touch': .55,
-              'master_db': -6.0
-            },
-            if (type == 'chorus') ...{'rate_hz': .8, 'depth': .5, 'mix': .35},
-            if (type == 'flanger') ...{
-              'rate_hz': .3,
-              'depth': .55,
-              'feedback': .25,
-              'mix': .4
-            },
-            if (type == 'tremolo') ...{'rate_hz': 4.0, 'depth': .55},
-            if (type == 'octaver') ...{'mix': .45, 'clean_mode': false},
-            if (type == 'transpose') ...{'semitones': -2, 'quality': 'fast'},
-            if (type == 'envelope_filter') ...{
-              'sensitivity': .5,
-              'base_hz': 300.0,
-              'resonance': 2.0,
-              'decay_ms': 200.0,
-              'mix': 1.0
-            },
-            if (type == 'ring_mod') ...{'frequency_hz': 80.0, 'mix': .5},
-            if (type == 'slicer') ...{
-              'bpm': 120.0,
-              'division': 2,
-              'pattern': 'pulse',
-              'depth': 1.0
-            },
-            if (type == 'bitcrusher') ...{
-              'bits': 8,
-              'rate_hz': 12000.0,
-              'mix': .5
-            },
-            if (type == 'nam') 'input': 'average',
-            if (type == 'cabinet') 'duration_seconds': .2,
-            if (type == 'reverb') 'decay_seconds': 2.5,
-            if (type == 'compressor') ...{
-              'threshold_db': -24.0,
-              'ratio': 4.0,
-              'attack_ms': 10.0,
-              'release_ms': 150.0,
-              'level_db': 0.0,
-              'mix': 1.0,
-              'auto_makeup': true
-            },
-            if (type == 'eq') ...{'low_db': 0.0, 'mid_db': 0.0, 'high_db': 0.0},
-            if (type == 'gate') ...{
-              'threshold_db': -50.0,
-              'hysteresis_db': 6.0,
-              'hold_ms': 30.0,
-              'release_ms': 200.0,
-              'range_db': 25.0
-            },
-            if (type == 'dehiss') ...{
-              'threshold_db': -58.0,
-              'frequency_hz': 4000.0,
-              'range_db': 18.0
-            },
-            if (type == 'demud') ...{
-              'threshold_db': -3.0,
-              'frequency_hz': 250.0,
-              'range_db': 6.0
-            },
-            if (type == 'harmony') ...{
-              'key': 0,
-              'scale': 0,
-              'steps': 2,
-              'mix': .5
-            },
-            if (type == 'echo') ...{
-              'time_ms': 375.0,
-              'feedback': .4,
-              'mix': .3,
-              'duck': 0.0
-            },
-          };
+          doc.processors['$id'] = nativeNodeDefaults(type);
         }
       });
 
@@ -1935,3 +1851,90 @@ class _PatchEditorState extends State<PatchEditor> {
     });
   }
 }
+
+/// A new native node's settings, as Patch Lab's + ADD NODE creates it.
+Map<String, dynamic> nativeNodeDefaults(String type) => {
+      'type': type,
+      if (type == 'nam' || type == 'cabinet') 'path': '',
+      if (type == 'fuzz') ...{
+        'drive_db': 18.0,
+        'bias': 0.0,
+        'tone': .5,
+        'mix': 1.0,
+        'output_db': -12.0,
+      },
+      if (type == 'overdrive') ...{
+        'drive_db': 9.0,
+        'tone': .5,
+        'mix': 1.0,
+        'output_db': -6.0
+      },
+      if (type == 'edge_amp') ...{
+        'drive_db': 12.0,
+        'tone': .55,
+        'touch': .55,
+        'master_db': -6.0
+      },
+      if (type == 'chorus') ...{'rate_hz': .8, 'depth': .5, 'mix': .35},
+      if (type == 'flanger') ...{
+        'rate_hz': .3,
+        'depth': .55,
+        'feedback': .25,
+        'mix': .4
+      },
+      if (type == 'tremolo') ...{'rate_hz': 4.0, 'depth': .55},
+      if (type == 'octaver') ...{'mix': .45, 'clean_mode': false},
+      if (type == 'transpose') ...{'semitones': -2, 'quality': 'fast'},
+      if (type == 'envelope_filter') ...{
+        'sensitivity': .5,
+        'base_hz': 300.0,
+        'resonance': 2.0,
+        'decay_ms': 200.0,
+        'mix': 1.0
+      },
+      if (type == 'ring_mod') ...{'frequency_hz': 80.0, 'mix': .5},
+      if (type == 'slicer') ...{
+        'bpm': 120.0,
+        'division': 2,
+        'pattern': 'pulse',
+        'depth': 1.0
+      },
+      if (type == 'bitcrusher') ...{'bits': 8, 'rate_hz': 12000.0, 'mix': .5},
+      if (type == 'nam') 'input': 'average',
+      if (type == 'cabinet') 'duration_seconds': .2,
+      if (type == 'reverb') 'decay_seconds': 2.5,
+      if (type == 'compressor') ...{
+        'threshold_db': -24.0,
+        'ratio': 4.0,
+        'attack_ms': 10.0,
+        'release_ms': 150.0,
+        'level_db': 0.0,
+        'mix': 1.0,
+        'auto_makeup': true
+      },
+      if (type == 'eq') ...{'low_db': 0.0, 'mid_db': 0.0, 'high_db': 0.0},
+      if (type == 'gate') ...{
+        'threshold_db': -50.0,
+        'hysteresis_db': 6.0,
+        'hold_ms': 30.0,
+        'release_ms': 200.0,
+        'range_db': 25.0
+      },
+      if (type == 'dehiss') ...{
+        'threshold_db': -58.0,
+        'frequency_hz': 4000.0,
+        'range_db': 18.0
+      },
+      if (type == 'demud') ...{
+        'threshold_db': -3.0,
+        'frequency_hz': 250.0,
+        'range_db': 6.0
+      },
+      if (type == 'harmony') ...{'key': 0, 'scale': 0, 'steps': 2, 'mix': .5},
+      if (type == 'echo') ...{
+        'time_ms': 375.0,
+        'feedback': .4,
+        'mix': .3,
+        'duck': 0.0
+      },
+    };

@@ -30,16 +30,17 @@ class PatchLiveController extends ChangeNotifier {
                       ? 'Tuning live'
                       : 'Reapply rig to hear structural changes';
   static const fields = <String, Set<String>>{
-    'gain': {'db'},
-    'fuzz': {'drive_db', 'bias', 'tone', 'mix', 'output_db'},
-    'overdrive': {'drive_db', 'tone', 'mix', 'output_db'},
-    'edge_amp': {'drive_db', 'tone', 'touch', 'master_db'},
-    'chorus': {'rate_hz', 'depth', 'mix'},
-    'flanger': {'rate_hz', 'depth', 'feedback', 'mix'},
-    'tremolo': {'rate_hz', 'depth'},
-    'octaver': {'mix'},
-    'reverb': {'decay_seconds', 'mix', 'duck'},
+    'gain': {'enabled', 'db'},
+    'fuzz': {'enabled', 'drive_db', 'bias', 'tone', 'mix', 'output_db'},
+    'overdrive': {'enabled', 'drive_db', 'tone', 'mix', 'output_db'},
+    'edge_amp': {'enabled', 'drive_db', 'tone', 'touch', 'master_db'},
+    'chorus': {'enabled', 'rate_hz', 'depth', 'mix'},
+    'flanger': {'enabled', 'rate_hz', 'depth', 'feedback', 'mix'},
+    'tremolo': {'enabled', 'rate_hz', 'depth'},
+    'octaver': {'enabled', 'mix'},
+    'reverb': {'enabled', 'decay_seconds', 'mix', 'duck'},
     'compressor': {
+      'enabled',
       'threshold_db',
       'ratio',
       'attack_ms',
@@ -47,22 +48,24 @@ class PatchLiveController extends ChangeNotifier {
       'level_db',
       'mix'
     },
-    'eq': {'low_db', 'mid_db', 'high_db'},
+    'eq': {'enabled', 'low_db', 'mid_db', 'high_db'},
     'gate': {
+      'enabled',
       'threshold_db',
       'hysteresis_db',
       'hold_ms',
       'release_ms',
       'range_db'
     },
-    'echo': {'time_ms', 'feedback', 'mix', 'duck'},
-    'dehiss': {'threshold_db', 'frequency_hz', 'range_db'},
-    'demud': {'threshold_db', 'frequency_hz', 'range_db'},
-    'harmony': {'mix'},
-    'cabinet': {'gain_db'},
+    'echo': {'enabled', 'time_ms', 'feedback', 'mix', 'duck'},
+    'dehiss': {'enabled', 'threshold_db', 'frequency_hz', 'range_db'},
+    'demud': {'enabled', 'threshold_db', 'frequency_hz', 'range_db'},
+    'harmony': {'enabled', 'mix'},
+    'cabinet': {'enabled', 'gain_db'},
     // Nested amp/drive objects inherit the parent's type when compared;
     // tight_hz and align stay structural.
     'nam': {
+      'enabled',
       'bass_db',
       'mid_db',
       'treble_db',
@@ -72,31 +75,41 @@ class PatchLiveController extends ChangeNotifier {
       'level_db'
     },
     'envelope_filter': {
+      'enabled',
       'sensitivity',
       'base_hz',
       'resonance',
       'decay_ms',
       'mix'
     },
-    'ring_mod': {'frequency_hz', 'mix'},
-    'slicer': {'bpm', 'depth'},
-    'bitcrusher': {'rate_hz', 'mix'},
+    'ring_mod': {'enabled', 'frequency_hz', 'mix'},
+    'slicer': {'enabled', 'bpm', 'depth'},
+    'bitcrusher': {'enabled', 'rate_hz', 'mix'},
   };
   bool compatible() {
     if (baseline == null || directory != document.assetDirectory) return false;
     bool same(dynamic a, dynamic b, [String? kind]) {
       if (a is Map && b is Map) {
-        if (a.length != b.length || a.keys.any((k) => !b.containsKey(k))) {
+        final type = a['type'] is String ? a['type'] as String : kind;
+        // `enabled` goes live; a missing one means on.
+        final live = fields[type]?.contains('enabled') == true;
+        bool skip(String k) => live && k == 'enabled';
+        Iterable<dynamic> keysOf(Map m) => m.keys.where((k) => !skip('$k'));
+        if (keysOf(a).length != keysOf(b).length ||
+            keysOf(a).any((k) => !b.containsKey(k))) {
           return false;
         }
-        final type = a['type'] is String ? a['type'] as String : kind;
-        for (final key in a.keys) {
+        for (final key in keysOf(a)) {
           if (fields[type]?.contains(key) == true &&
               a[key] is num &&
               b[key] is num) {
             continue;
           }
           if (!same(a[key], b[key], type)) return false;
+        }
+        if (live) {
+          final x = a['enabled'] ?? true, y = b['enabled'] ?? true;
+          if (x is! bool || y is! bool) return same(x, y);
         }
         return true;
       }
