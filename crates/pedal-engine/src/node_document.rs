@@ -499,7 +499,7 @@ impl RigDocument {
     pub fn prepare(&self, directory: &Path) -> Result<PreparedRig, String> {
         let mut budget = Budget::default();
         self.validate_nested(self.sample_rate, 0, &mut budget)?;
-        self.prepare_nested(directory, &mut budget, None)
+        self.prepare_nested(directory, &mut budget, None, None)
     }
 
     fn validate_nested(&self, rate: u32, depth: usize, budget: &mut Budget) -> Result<(), String> {
@@ -549,7 +549,22 @@ impl RigDocument {
     ) -> Result<PreparedRig, String> {
         let mut budget = Budget::default();
         self.validate_nested(self.sample_rate, 0, &mut budget)?;
-        self.prepare_nested(directory, &mut budget, Some(telemetry))
+        self.prepare_nested(directory, &mut budget, Some(telemetry), None)
+    }
+
+    /// Like `prepare_with_telemetry`, but `models` chooses each NAM node's
+    /// model by node id: it may load the model (calling the loader it is
+    /// given), wrap it, or replace it without loading anything. Nested custom
+    /// nodes load their own models as usual.
+    pub fn prepare_with_models(
+        &self,
+        directory: &Path,
+        telemetry: &Arc<crate::effects::EffectsParameters>,
+        models: crate::units::NamHook<'_>,
+    ) -> Result<PreparedRig, String> {
+        let mut budget = Budget::default();
+        self.validate_nested(self.sample_rate, 0, &mut budget)?;
+        self.prepare_nested(directory, &mut budget, Some(telemetry), Some(models))
     }
 
     fn prepare_nested(
@@ -557,6 +572,7 @@ impl RigDocument {
         directory: &Path,
         budget: &mut Budget,
         telemetry: Option<&Arc<crate::effects::EffectsParameters>>,
+        mut models: Option<crate::units::NamHook<'_>>,
     ) -> Result<PreparedRig, String> {
         let mut nam_info: BTreeMap<u32, NamInfo> = BTreeMap::new();
         // Validate structural graph before opening any assets, using latency-zero stubs.
@@ -612,18 +628,29 @@ impl RigDocument {
                     lite,
                     enabled,
                 } => {
-                    let asset = resolve_asset(directory, path)
-                        .map_err(|e| format!("NAM node {id}: {e}"))?;
-                    let model = crate::units::NamRigNode::load(
-                        &asset,
+                    let mut load = || -> Result<crate::nam_oversampling::OversampledNam, String> {
+                        let asset = resolve_asset(directory, path)?;
+                        crate::units::NamRigNode::open(
+                            &asset,
+                            self.sample_rate,
+                            *oversampling,
+                            drive.is_some(),
+                            *lite,
+                        )
+                    };
+                    let chosen = match models.as_mut() {
+                        Some(hook) => hook(*id, &mut load),
+                        None => load().map(crate::units::NamModel::Loaded),
+                    }
+                    .map_err(|e| format!("NAM node {id}: {e}"))?;
+                    let model = crate::units::NamRigNode::assemble(
+                        chosen,
                         self.sample_rate,
                         *input,
-                        *oversampling,
                         *amp,
                         *drive,
                         *eq,
                         *normalize,
-                        *lite,
                         *enabled,
                     )
                     .map_err(|e| format!("NAM node {id}: {e}"))?;
@@ -942,7 +969,7 @@ impl RigDocument {
                     ..
                 } => {
                     let nested = document
-                        .prepare_nested(Path::new(asset_directory), budget, None)
+                        .prepare_nested(Path::new(asset_directory), budget, None, None)
                         .map_err(|e| format!("Custom node {id}: {e}"))?;
                     faults.extend(nested.faults);
                     for (path, control) in nested.controls {

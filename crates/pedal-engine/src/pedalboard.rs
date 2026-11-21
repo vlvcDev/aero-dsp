@@ -54,6 +54,12 @@ fn asset(path: &str) -> String {
     resolved.trim_start_matches('/').to_owned()
 }
 
+/// A capture or IR whose file is there; a missing one is left out (the
+/// guitar goes past it), as the classic chain did.
+fn present(path: &Option<String>) -> Option<&String> {
+    path.as_ref().filter(|p| std::path::Path::new(p).is_file())
+}
+
 fn clamp(value: f32, (low, high): (f32, f32)) -> f32 {
     if value.is_finite() {
         value.clamp(low, high)
@@ -115,7 +121,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
     b.gain(INPUT_GAIN);
     let lite = state.nam_quality == 0;
     let oversampling = state.nam_oversampling.max(1);
-    let drive = state.pre_model.as_ref().map(|path| {
+    let drive = present(&state.pre_model).map(|path| {
         b.add(
             Stage::Drive as u32,
             NativeProcessor::Nam {
@@ -139,7 +145,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
         Stage::Drive as u32
     });
     b.gain(HANDOFF_GAIN);
-    let amp = state.model.as_ref().map(|path| {
+    let amp = present(&state.model).map(|path| {
         b.add(
             Stage::Amp as u32,
             NativeProcessor::Nam {
@@ -167,7 +173,7 @@ pub fn document(state: &EngineState, rate: u32) -> RigDocument {
         );
         Stage::Amp as u32
     });
-    if let Some(path) = &state.cabinet_ir {
+    if let Some(path) = present(&state.cabinet_ir) {
         let cut = |hz: f32, range: (f32, f32)| {
             if hz > 0.0 { clamp(hz, range) } else { 0.0 }
         };
@@ -456,5 +462,443 @@ pub fn render_state(state: &EngineState) -> EngineState {
             state.render_quality_profile
         },
         ..state.clone()
+    }
+}
+
+/// The input node, then each stage in signal order, if the graph is one
+/// straight chain from Input to Output (every node one input, one
+/// consumer, nothing beside it).
+fn straight_chain(document: &RigDocument) -> Option<(u32, Vec<&Node>)> {
+    let nodes = &document.graph.nodes;
+    let input = nodes
+        .iter()
+        .find(|n| matches!(n.processor, Processor::Input))?
+        .id;
+    let mut chain = Vec::new();
+    let mut current = input;
+    loop {
+        let mut consumers = nodes.iter().filter(|n| n.inputs.contains(&current));
+        let next = consumers.next()?;
+        if consumers.next().is_some() || next.inputs.len() != 1 {
+            return None;
+        }
+        if matches!(next.processor, Processor::Output) {
+            break;
+        }
+        chain.push(next);
+        current = next.id;
+    }
+    (chain.len() + 2 == nodes.len()).then_some((input, chain))
+}
+
+/// A document's chain in a form that ignores node ids: each stage's
+/// processor (asset paths resolved as the compiler writes them) and which
+/// earlier stage its key listens to.
+fn canonical(
+    document: &RigDocument,
+    directory: &std::path::Path,
+) -> Option<Vec<serde_json::Value>> {
+    let (input, chain) = straight_chain(document)?;
+    let mut position = std::collections::HashMap::from([(input, 0)]);
+    for (i, node) in chain.iter().enumerate() {
+        position.insert(node.id, i + 1);
+    }
+    chain
+        .iter()
+        .map(|node| {
+            let mut p = match node.processor {
+                Processor::External => serde_json::to_value(document.processors.get(&node.id)?),
+                ref other => serde_json::to_value(other),
+            }
+            .ok()?;
+            if let Some(fields) = p.as_object_mut() {
+                // Derived from the octaver's mode, not a setting.
+                fields.remove("extra_hold_frames");
+                if let Some(path) = fields.get("path").and_then(|v| v.as_str()) {
+                    let full = directory.join(path);
+                    fields.insert("path".into(), asset(&full.to_string_lossy()).into());
+                }
+            }
+            let key = match node.key {
+                Some(k) => Some(*position.get(&k)?),
+                None => None,
+            };
+            Some(serde_json::json!({ "p": p, "key": key }))
+        })
+        .collect()
+}
+
+/// The pedalboard state a document stands for, when it is one the board
+/// can express (the stages in the board's order, at most one of each,
+/// with the board's ranges and keys); `None` makes it a custom patch.
+///
+/// Board settings come from the document; everything else (calibration,
+/// rig level, quality, the looper) stays as in `state`. It is checked by
+/// compiling the result again, so a setting not mapped here can only make
+/// a document custom, never change what plays.
+pub fn decompile(
+    patch: &RigDocument,
+    directory: &std::path::Path,
+    state: &EngineState,
+) -> Option<EngineState> {
+    let (_, chain) = straight_chain(patch)?;
+    let resolve = |path: &str| {
+        let full = directory.join(path);
+        std::fs::canonicalize(&full)
+            .unwrap_or(full)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut s = state.clone();
+    for (visible, enabled) in [
+        (&mut s.compressor_visible, &mut s.compressor_enabled),
+        (&mut s.octaver_visible, &mut s.octaver_enabled),
+        (&mut s.demud_visible, &mut s.demud_enabled),
+        (&mut s.dehiss_visible, &mut s.dehiss_enabled),
+        (&mut s.gate_visible, &mut s.gate_enabled),
+        (&mut s.harmonizer_visible, &mut s.harmonizer_enabled),
+        (&mut s.eq_visible, &mut s.eq_enabled),
+        (&mut s.chorus_visible, &mut s.chorus_enabled),
+        (&mut s.flanger_visible, &mut s.flanger_enabled),
+        (&mut s.tremolo_visible, &mut s.tremolo_enabled),
+        (&mut s.delay_visible, &mut s.delay_enabled),
+        (&mut s.reverb_visible, &mut s.reverb_enabled),
+    ] {
+        (*visible, *enabled) = (false, false);
+    }
+    s.pre_model = None;
+    s.model = None;
+    s.cabinet_ir = None;
+    for node in &chain {
+        match node.processor {
+            Processor::Gain { .. } => continue, // the calibration stages
+            Processor::External => {}
+            _ => return None,
+        }
+        match patch.processors.get(&node.id)? {
+            NativeProcessor::Compressor {
+                threshold_db,
+                ratio,
+                attack_ms,
+                release_ms,
+                level_db,
+                mix,
+                auto_makeup,
+                enabled,
+            } => {
+                s.compressor_visible = true;
+                s.compressor_enabled = *enabled;
+                s.compressor_threshold_db = *threshold_db;
+                s.compressor_ratio = *ratio;
+                s.compressor_attack_ms = *attack_ms;
+                s.compressor_release_ms = *release_ms;
+                s.compressor_level_db = *level_db;
+                s.compressor_mix = *mix;
+                s.compressor_auto_makeup = *auto_makeup;
+            }
+            NativeProcessor::Octaver {
+                clean_mode,
+                mix,
+                enabled,
+            } => {
+                s.octaver_visible = true;
+                s.octaver_enabled = *enabled;
+                s.octaver_clean = *clean_mode;
+                s.octaver_mix = *mix;
+            }
+            NativeProcessor::Nam {
+                path,
+                amp,
+                drive,
+                eq,
+                normalize,
+                enabled,
+                ..
+            } => match (amp, drive) {
+                (Some(a), None) => {
+                    s.model = Some(resolve(path));
+                    s.amp_bass_db = a.bass_db;
+                    s.amp_mid_db = a.mid_db;
+                    s.amp_treble_db = a.treble_db;
+                    s.amp_volume_db = a.volume_db;
+                    s.amp_tight_hz = a.tight_hz;
+                    s.amp_eq = (*eq)?;
+                    s.amp_normalize_enabled = *normalize;
+                    s.amp_bypassed = !*enabled;
+                }
+                (None, Some(d)) => {
+                    s.pre_model = Some(resolve(path));
+                    s.pedal_drive_db = d.drive_db;
+                    s.pedal_mix = d.mix;
+                    s.pedal_level_db = d.level_db;
+                    s.pedal_align_enabled = d.align;
+                    s.pedal_eq = (*eq)?;
+                    s.pedal_normalize_enabled = *normalize;
+                    s.pre_bypassed = !*enabled;
+                }
+                _ => return None, // a raw capture: Patch Lab only
+            },
+            NativeProcessor::Cabinet {
+                path,
+                gain_db,
+                low_cut_hz,
+                high_cut_hz,
+                enabled,
+                ..
+            } => {
+                s.cabinet_ir = Some(resolve(path));
+                s.cabinet_gain_db = *gain_db;
+                s.cabinet_low_cut_hz = *low_cut_hz;
+                s.cabinet_high_cut_hz = *high_cut_hz;
+                s.cabinet_enabled = *enabled;
+            }
+            NativeProcessor::Demud {
+                threshold_db,
+                frequency_hz,
+                range_db,
+                enabled,
+            } => {
+                s.demud_visible = true;
+                s.demud_enabled = *enabled;
+                s.demud_threshold_db = *threshold_db;
+                s.demud_frequency_hz = *frequency_hz;
+                s.demud_range_db = *range_db;
+            }
+            NativeProcessor::Dehiss {
+                threshold_db,
+                frequency_hz,
+                range_db,
+                enabled,
+            } => {
+                s.dehiss_visible = true;
+                s.dehiss_enabled = *enabled;
+                s.dehiss_threshold_db = *threshold_db;
+                s.dehiss_frequency_hz = *frequency_hz;
+                s.dehiss_range_db = *range_db;
+            }
+            NativeProcessor::Gate {
+                threshold_db,
+                hysteresis_db,
+                hold_ms,
+                release_ms,
+                range_db,
+                enabled,
+                ..
+            } => {
+                s.gate_visible = true;
+                s.gate_enabled = *enabled;
+                s.gate_threshold_db = *threshold_db;
+                s.gate_hysteresis_db = *hysteresis_db;
+                s.gate_hold_ms = *hold_ms;
+                s.gate_release_ms = *release_ms;
+                s.gate_range_db = *range_db;
+            }
+            NativeProcessor::Harmony {
+                key,
+                scale,
+                steps,
+                mix,
+                enabled,
+            } => {
+                s.harmonizer_visible = true;
+                s.harmonizer_enabled = *enabled;
+                s.harmonizer_key = *key as f32;
+                s.harmonizer_scale = *scale as f32;
+                s.harmonizer_interval = *steps as f32;
+                s.harmonizer_mix = *mix;
+            }
+            NativeProcessor::Eq {
+                low_db,
+                mid_db,
+                high_db,
+                enabled,
+            } => {
+                s.eq_visible = true;
+                s.eq_enabled = *enabled;
+                s.eq_low_db = *low_db;
+                s.eq_mid_db = *mid_db;
+                s.eq_high_db = *high_db;
+            }
+            NativeProcessor::Chorus {
+                rate_hz,
+                depth,
+                mix,
+                enabled,
+            } => {
+                s.chorus_visible = true;
+                s.chorus_enabled = *enabled;
+                s.chorus_rate_hz = *rate_hz;
+                s.chorus_depth = *depth;
+                s.chorus_mix = *mix;
+            }
+            NativeProcessor::Flanger {
+                rate_hz,
+                depth,
+                feedback,
+                mix,
+                enabled,
+            } => {
+                s.flanger_visible = true;
+                s.flanger_enabled = *enabled;
+                s.flanger_rate_hz = *rate_hz;
+                s.flanger_depth = *depth;
+                s.flanger_feedback = *feedback;
+                s.flanger_mix = *mix;
+            }
+            NativeProcessor::Tremolo {
+                rate_hz,
+                depth,
+                enabled,
+            } => {
+                s.tremolo_visible = true;
+                s.tremolo_enabled = *enabled;
+                s.tremolo_rate_hz = *rate_hz;
+                s.tremolo_depth = *depth;
+            }
+            NativeProcessor::Echo {
+                time_ms,
+                feedback,
+                mix,
+                duck,
+                enabled,
+            } => {
+                s.delay_visible = true;
+                s.delay_enabled = *enabled;
+                s.delay_time_ms = *time_ms;
+                s.delay_feedback = *feedback;
+                s.delay_mix = *mix;
+                s.delay_duck = *duck;
+            }
+            NativeProcessor::Reverb {
+                decay_seconds,
+                mix,
+                duck,
+                enabled,
+            } => {
+                s.reverb_visible = true;
+                s.reverb_enabled = *enabled;
+                s.reverb_decay_seconds = *decay_seconds;
+                s.reverb_mix = *mix;
+                s.reverb_duck = *duck;
+            }
+            _ => return None, // creative effects: Patch Lab only
+        }
+    }
+    let rebuilt = document(&s, patch.sample_rate);
+    (canonical(&rebuilt, std::path::Path::new(ASSET_ROOT))? == canonical(patch, directory)?)
+        .then_some(s)
+}
+
+#[cfg(test)]
+mod decompile_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn json(document: &RigDocument) -> serde_json::Value {
+        serde_json::to_value(document).unwrap()
+    }
+    fn parse(value: serde_json::Value) -> RigDocument {
+        serde_json::from_value(value).unwrap()
+    }
+    fn board() -> EngineState {
+        EngineState {
+            compressor_visible: true,
+            compressor_enabled: true,
+            gate_visible: true,
+            gate_enabled: true,
+            octaver_visible: true,
+            octaver_clean: true,
+            harmonizer_visible: true,
+            harmonizer_enabled: true,
+            chorus_visible: true,
+            reverb_visible: true,
+            reverb_enabled: true,
+            reverb_mix: 0.3,
+            ..EngineState::default()
+        }
+    }
+
+    #[test]
+    fn the_compiled_board_decompiles_to_itself() {
+        let state = board();
+        let doc = document(&state, 48_000);
+        let back = decompile(&doc, Path::new(ASSET_ROOT), &state).expect("board");
+        assert_eq!(json(&document(&back, 48_000)), json(&doc));
+        assert!(back.chorus_visible && !back.chorus_enabled);
+        assert!(!back.flanger_visible);
+    }
+
+    #[test]
+    fn a_patch_lab_knob_edit_is_a_board_edit() {
+        let state = board();
+        let mut value = json(&document(&state, 48_000));
+        value["processors"]["45"]["mix"] = 0.55.into();
+        value["processors"]["10"]["enabled"] = false.into();
+        let back = decompile(&parse(value), Path::new(ASSET_ROOT), &state).expect("board");
+        assert!((back.reverb_mix - 0.55).abs() < 1e-6);
+        assert!(back.compressor_visible && !back.compressor_enabled);
+        // Not a board setting: kept.
+        assert_eq!(back.input_trim_db, state.input_trim_db);
+    }
+
+    #[test]
+    fn removing_a_pedal_in_patch_lab_takes_it_off_the_board() {
+        let state = board();
+        let mut value = json(&document(&state, 48_000));
+        let nodes = value["graph"]["nodes"].as_array_mut().unwrap();
+        let at = nodes.iter().position(|n| n["id"] == 41).unwrap();
+        let input = nodes[at]["inputs"].clone();
+        nodes.remove(at);
+        for n in nodes.iter_mut() {
+            if n["inputs"] == serde_json::json!([41]) {
+                n["inputs"] = input.clone();
+            }
+        }
+        value["processors"].as_object_mut().unwrap().remove("41");
+        let back = decompile(&parse(value), Path::new(ASSET_ROOT), &state).expect("board");
+        assert!(!back.chorus_visible);
+    }
+
+    #[test]
+    fn what_the_board_cannot_express_stays_custom() {
+        let state = board();
+        let base = json(&document(&state, 48_000));
+        let swap = |value: &mut serde_json::Value, a: u32, b: u32| {
+            // Swap two stages' processors: the order changes.
+            let p = value["processors"].as_object_mut().unwrap();
+            let (pa, pb) = (p[&a.to_string()].clone(), p[&b.to_string()].clone());
+            p.insert(a.to_string(), pb);
+            p.insert(b.to_string(), pa);
+        };
+        let mut reordered = base.clone();
+        swap(&mut reordered, 41, 45);
+        let mut out_of_range = base.clone();
+        out_of_range["processors"]["45"]["decay_seconds"] = 30.0.into();
+        let mut unkeyed_gate = base.clone();
+        for n in unkeyed_gate["graph"]["nodes"].as_array_mut().unwrap() {
+            if n["id"] == 32 {
+                n.as_object_mut().unwrap().remove("key");
+            }
+        }
+        let mut fuzz = base.clone();
+        fuzz["processors"]["41"] = serde_json::json!({"type":"fuzz","drive_db":12.0,"bias":0.0,"tone":0.5,"mix":1.0,"output_db":0.0});
+        let mut split = base.clone();
+        split["graph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(
+            {"id": 99, "inputs": [1], "processor": {"type": "gain", "db": 0.0}}));
+        for (name, value) in [
+            ("reordered", reordered),
+            ("out of range", out_of_range),
+            ("unkeyed gate", unkeyed_gate),
+            ("fuzz", fuzz),
+            ("split", split),
+        ] {
+            assert!(
+                decompile(&parse(value), Path::new(ASSET_ROOT), &state).is_none(),
+                "{name} should stay custom"
+            );
+        }
     }
 }

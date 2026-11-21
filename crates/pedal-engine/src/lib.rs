@@ -74,9 +74,22 @@ pub struct Response {
     pub payload: Value,
 }
 
+/// A rig the pedalboard can't express (Patch Lab structure: splits,
+/// creative effects, reordered or repeated stages): it plays in place of
+/// the board until you go back to the board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomPatch {
+    /// A `node_document::RigDocument`.
+    pub document: Value,
+    /// Its assets' folder (absolute).
+    pub directory: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_patch: Option<CustomPatch>,
     pub pedal_align_enabled: bool,
     /// Recomputed from the loaded capture, never trusted from a saved file.
     #[serde(skip)]
@@ -223,6 +236,7 @@ pub struct EngineState {
 impl Default for EngineState {
     fn default() -> Self {
         Self {
+            custom_patch: None,
             pedal_align_enabled: true,
             pedal_alignment: None,
             pedal_eq: nam_eq::NamEqSettings::default(),
@@ -483,6 +497,8 @@ impl EngineState {
         snapshot["nam_oversampling"] = json!(self.nam_oversampling);
         snapshot["render_nam_oversampling"] = json!(self.render_nam_oversampling);
         snapshot["pedal_alignment"] = json!(self.pedal_alignment);
+        // The document itself comes from `rig_document`.
+        snapshot["custom_patch"] = json!(self.custom_patch.is_some());
         snapshot
     }
 }

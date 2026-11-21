@@ -393,6 +393,19 @@ pub struct InterleavedLayout {
 }
 
 #[derive(Debug, Default)]
+/// Silence: what plays before the first graph is ready.
+pub struct Silence;
+
+impl MonoProcessor for Silence {
+    fn process(&mut self, samples: &mut [f32]) {
+        samples.fill(0.0);
+    }
+    fn process_stereo(&mut self, samples: &mut [f32], output: &mut [[f32; 2]]) {
+        samples.fill(0.0);
+        output.fill([0.0; 2]);
+    }
+}
+
 pub struct Passthrough;
 
 impl MonoProcessor for Passthrough {

@@ -28,28 +28,36 @@ channel of DSP state, its parameter ranges, and how a live change applies.
 
 So a fix, a new parameter, or a change of sound in a unit reaches both.
 
-## The pedalboard plays as a graph
+## One rig, played as a graph
 
-`pedalboard::document` compiles the pedalboard's state into a straight
-chain of these nodes, in the classic chain's order, and live audio plays
-it. After every control request the engine re-compiles and compares
-(`sync_board` in main.rs): knob and on/off changes are live updates to the
-running graph; adding or removing a pedal or changing a capture prepares a
-new graph and swaps it in (about 70 ms, with a 20 ms fade each way).
+What plays is always a graph document: the pedalboard compiled
+(`pedalboard::document`), or a *custom patch* when Patch Lab builds
+something the board can't express. The board and Patch Lab are both views
+of it (`rig_document`), and both edit it (`set_rig_document`):
 
-- Rig-level stages wrap whatever plays (`rig::finish`): looper, rig level,
-  master bypass, safety limiter; the input squelch sits ahead of the graph.
-- Calibration is a document section, applied once the captures load.
-- A Patch Lab patch applied to the guitar overrides the pedalboard until
-  you return to it (`patch_status.active` is a Patch Lab patch;
-  `pedalboard_graph` is the board).
-- `PEDAL_GRAPH_RIG=0` plays the classic chain instead (fallback).
-- Preview renders use the same graph (`pedalboard::rig`). Tone Lab still
-  renders with the classic chain, because it replays recorded capture
-  outputs inside it; the two agree to float rounding.
+- A document the board can express (its stages in its order, at most one
+  of each, its ranges and keys) is decompiled into the board's settings
+  (`pedalboard::decompile`, checked by compiling again). So a Patch Lab
+  knob edit is a board edit, and presets, captures and every board tool
+  keep working on it.
+- Anything else (splits, mixers, creative effects, reordered or repeated
+  stages) becomes `EngineState::custom_patch`: saved with the state and in
+  presets, played until you go back to the board (`deactivate_patch`).
+- After every control request the engine compares what should play with
+  what does (`sync_rig` in main.rs): knob and on/off changes are live
+  updates; other changes prepare a new graph and swap it in (about 70 ms,
+  with a 20 ms fade each way). A custom patch that can't be prepared is
+  refused and the previous rig keeps playing.
+- Rig-level stages wrap the graph (`rig::finish`): squelch ahead of it;
+  looper, rig level, master bypass, safety limiter after it. Calibration
+  is a document section.
+- The classic chain no longer plays live. A capture the control thread
+  loads to check it is handed to the graph (`OversampledNam::hand_off`),
+  so it loads once. A capture or IR whose file is missing is left out.
+- Preview renders and Tone Lab use the same graph. Tone Lab swaps the
+  captures for recordings of their output (`prepare_with_models`).
 - `tests/pedalboard_graph.rs` proves the graph sample-identical to the
-  classic chain (to about -190 dB) for your presets (opt-in) and for every
-  pedal at once, and that everyday edits are live updates.
+  classic chain (`rig::build`, kept as the reference) to about -190 dB.
 
 ## Key inputs
 
@@ -73,7 +81,7 @@ a graph that's a `gate` or `harmony` after the amp with `"key": <input id>`.
 - Rig-level stages that wrap the whole pedalboard rather than one effect:
   input calibration (reference level, trim, the drive-to-amp hand-off),
   rig level, the safety DC blocker/limiter, master bypass, and the looper.
-  Phase 2 puts these around the graph's output (and input) instead.
+  They wrap the graph's output (and input) from outside.
 - The pedalboard's fixed order and its single drive -> amp -> cab chain.
 - Measured equivalence: the effects above give identical samples on both
   sides; the full NAM amp + EQ + level matching + cab rig agrees with the

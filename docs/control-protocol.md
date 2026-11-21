@@ -4,19 +4,11 @@
 
 - `patch_status`: reports `available`, `active`, `faulted`, `switching`; when
 
-`patch_status.active` is true for a Patch Lab patch applied to the guitar; `pedalboard_graph` is true while the pedalboard itself is playing as a compiled graph (the default).
+`rig_document` (alias `board_document`) returns `{document, directory, custom}`: what the rig plays, as a graph document (the pedalboard compiled, stable node ids per stage, or the custom patch).
 
-`board_document` returns `{document, directory}`: the pedalboard as the graph document it plays (stable node ids per stage). The board's view is drawn from it.
-  available, includes device `sample_rate`, global `bypassed`, and selected patch
-  `latency_samples` (nominal added algorithmic latency).
-- `apply_patch`: payload contains version-1 `document` and absolute asset
-  `directory`. Prepares off the audio thread and queues a faded route exchange.
-  Requires matching device rate and at most 64 samples of added algorithmic latency. A successful
-  `{queued:true}` response means accepted, not yet audible; poll status.
-- `deactivate_patch`: queues return to the existing pedalboard.
-- `render_patch`: same payload, plus optional absolute WAV `path` (default:
-  bundled test clip). Renders up to 30 seconds plus 3-second tail; response
-  includes `path`, `duration_seconds`, and audition `attenuation_db`.
+`set_rig_document {document, directory}` makes a document what the rig plays (`apply_patch` and `update_patch` do the same). One the pedalboard can express becomes the board's settings; anything else becomes the custom patch, saved with the state and in presets. Returns `{custom, revision, state}`; a custom patch that can't be prepared is an error and changes nothing. `deactivate_patch` drops the custom patch (back to the board).
+
+`patch_status`: `custom` is true while a custom patch is the rig; `active` while it plays; `pedalboard_graph` while the board plays; `error` is the last preparation failure.
 
 Success responses use type `patch`; failures use `error` / `patch_failed`.
 Meters include `patch_active` so clients can show the live route outside the

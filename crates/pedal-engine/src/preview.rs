@@ -1,6 +1,6 @@
 use crate::EngineState;
 use crate::audio_file::{AudioFile, resample, write_float_wav};
-use crate::dsp::{AmpProcessor, MonoProcessor, RealtimeTelemetry};
+use crate::dsp::{MonoProcessor, RealtimeTelemetry};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -225,29 +225,6 @@ fn append_tails(processor: &mut impl MonoProcessor, s: &EngineState, samples: &m
             *sample *= 1.0 - i as f32 / fade.saturating_sub(1).max(1) as f32;
         }
     }
-}
-
-pub(crate) fn load_model(
-    path: Option<&str>,
-    bypassed: bool,
-    quality: nam_bridge::NamQuality,
-    alignment: bool,
-    oversampling: u8,
-) -> Result<AmpProcessor, String> {
-    if bypassed || path.is_none() {
-        return Ok(AmpProcessor::Clean);
-    }
-    let path = path.expect("checked above");
-    crate::quality::load_nam(
-        path,
-        f64::from(SAMPLE_RATE),
-        BLOCK_FRAMES,
-        quality,
-        alignment,
-        oversampling,
-    )
-    .map(AmpProcessor::Nam)
-    .map_err(|error| format!("could not prepare preview model {path}: {error}"))
 }
 
 fn guitar_riff() -> Vec<f32> {

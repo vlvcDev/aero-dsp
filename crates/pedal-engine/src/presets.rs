@@ -7,6 +7,9 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PresetRig {
+    /// Patch Lab structure the board can't express (see `EngineState`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_patch: Option<crate::CustomPatch>,
     #[serde(default)]
     pub pedal_normalize_enabled: bool,
     #[serde(default)]
@@ -204,6 +207,7 @@ impl PresetRig {
             harmonizer_scale: state.harmonizer_scale,
             harmonizer_interval: state.harmonizer_interval,
             harmonizer_mix: state.harmonizer_mix,
+            custom_patch: state.custom_patch.clone(),
         }
     }
 
@@ -300,6 +304,7 @@ impl PresetRig {
         state.harmonizer_scale = self.harmonizer_scale;
         state.harmonizer_interval = self.harmonizer_interval;
         state.harmonizer_mix = self.harmonizer_mix;
+        state.custom_patch = self.custom_patch.clone();
     }
 }
 

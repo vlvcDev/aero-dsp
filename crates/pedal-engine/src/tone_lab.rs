@@ -19,9 +19,10 @@
 
 use crate::{
     EngineState,
-    cabinet::CabinetImpulse,
-    dsp::{AmpProcessor, MonoProcessor, RealtimeTelemetry},
-    quality, rig,
+    dsp::{MonoProcessor, RealtimeTelemetry},
+    nam_oversampling::OversampledNam,
+    pedalboard, rig,
+    units::{CustomNam, NamLoader, NamModel},
 };
 use nam_bridge::{ModelMetadata, alignment::AlignmentEstimate};
 use rustfft::{FftPlanner, num_complex::Complex32};
@@ -499,24 +500,30 @@ struct View {
     align: Option<AlignmentEstimate>,
 }
 
+/// Where one capture's output lands while recording: its samples and the
+/// capture's level data and alignment.
+#[derive(Default)]
+struct Tap {
+    data: Mutex<Vec<f32>>,
+    info: Mutex<(Option<ModelMetadata>, Option<AlignmentEstimate>)>,
+}
+
 /// Runs a capture and records its raw output (materializes the view).
 struct Recorder {
-    inner: AmpProcessor,
-    log: Arc<Mutex<Vec<f32>>>,
+    inner: OversampledNam,
+    tap: Arc<Tap>,
 }
 impl MonoProcessor for Recorder {
     fn dry_wet_alignment(&self) -> Option<AlignmentEstimate> {
-        self.inner.dry_wet_alignment()
+        self.inner.alignment()
     }
     fn model_metadata(&self) -> Option<ModelMetadata> {
-        self.inner.model_metadata()
-    }
-    fn discontinuity(&mut self) {
-        self.inner.discontinuity();
+        Some(self.inner.metadata())
     }
     fn process(&mut self, samples: &mut [f32]) {
-        self.inner.process(samples);
-        self.log
+        self.inner.process_realtime(samples);
+        self.tap
+            .data
             .lock()
             .expect("view log")
             .extend_from_slice(samples);
@@ -544,60 +551,92 @@ impl MonoProcessor for Replay {
     }
 }
 
-fn load(state: &EngineState, pedal: bool) -> Result<AmpProcessor, String> {
-    let (path, bypassed) = if pedal {
-        (
-            state.pre_model.as_deref(),
-            state.pre_bypassed || state.bypassed,
-        )
-    } else {
-        (state.model.as_deref(), state.amp_bypassed || state.bypassed)
-    };
-    crate::preview::load_model(
-        path,
-        bypassed,
-        quality::render_nam_size(state),
-        pedal,
-        quality::render_nam_oversampling(state),
-    )
+/// What plays one NAM node of the rig.
+enum Capture {
+    /// The capture itself.
+    Run,
+    /// The capture, recording its output.
+    Record(Arc<Tap>),
+    /// A stored output, with no model loaded.
+    Replay(View),
+}
+
+impl Capture {
+    fn replay(view: &View) -> Self {
+        Self::Replay(view.clone())
+    }
+
+    /// The node's model: `load` loads the capture, if this stage needs it.
+    fn model(&self, load: NamLoader<'_>) -> Result<NamModel, String> {
+        match self {
+            Self::Run => load().map(NamModel::Loaded),
+            Self::Record(tap) => {
+                let inner = load()?;
+                *tap.info.lock().expect("view info") = (Some(inner.metadata()), inner.alignment());
+                Ok(NamModel::Custom(CustomNam {
+                    metadata: inner.metadata(),
+                    processor: Box::new(Recorder {
+                        inner,
+                        tap: Arc::clone(tap),
+                    }),
+                }))
+            }
+            Self::Replay(view) => Ok(NamModel::Custom(CustomNam {
+                metadata: view.meta.ok_or("the stored view has no capture data")?,
+                processor: Box::new(Replay {
+                    view: view.clone(),
+                    position: 0,
+                }),
+            })),
+        }
+    }
 }
 
 /// Renders `input` through the rig in `state`, with the given pedal and amp
-/// stages. Same processor graph, rate and block size as the offline preview.
+/// captures. It plays the pedalboard's graph, as live audio does, at the
+/// offline render quality (capture size, oversampling, IR length).
 fn render(
     state: &EngineState,
-    pedal: impl MonoProcessor,
-    amp: impl MonoProcessor,
+    pedal: Capture,
+    amp: Capture,
     input: &[f32],
 ) -> Result<Vec<[f32; 2]>, String> {
-    let profile = if state.render_quality_profile == 3 {
-        state.quality_profile
-    } else {
-        state.render_quality_profile
-    };
-    let cabinet = match state.cabinet_ir.as_deref() {
-        Some(path) => Some(CabinetImpulse::load_with_duration(
-            Path::new(path),
-            RATE,
-            quality::ir_seconds(profile),
-        )?),
-        None => None,
-    };
-    let mut chain = rig::build(
-        pedal,
-        amp,
-        cabinet,
-        rig::RigControls::from_state_at_rate(state, RATE),
-        RATE,
-        BLOCK,
-        Arc::new(RealtimeTelemetry::default()),
-    );
+    let mut chain = rig_with(state, pedal, amp)?;
     let mut samples = input.to_vec();
     let mut output = vec![[0.0f32; 2]; samples.len()];
     for (block, out) in samples.chunks_mut(BLOCK).zip(output.chunks_mut(BLOCK)) {
         chain.process_stereo(block, out);
     }
     Ok(output)
+}
+
+/// `pedalboard::rig` for Tone Lab: the same graph and rig-level stages, with
+/// each NAM node's model chosen by `pedal` and `amp`.
+fn rig_with(
+    state: &EngineState,
+    pedal: Capture,
+    amp: Capture,
+) -> Result<impl MonoProcessor, String> {
+    let controls = rig::RigControls::from_state_at_rate(state, RATE);
+    let document = pedalboard::document(&pedalboard::render_state(state), RATE);
+    let mut hook = |id: u32, load: NamLoader<'_>| match id {
+        id if id == pedalboard::Stage::Drive as u32 => pedal.model(load),
+        id if id == pedalboard::Stage::Amp as u32 => amp.model(load),
+        _ => load().map(NamModel::Loaded),
+    };
+    let graph = document.prepare_with_models(
+        Path::new(pedalboard::ASSET_ROOT),
+        &controls.effects,
+        &mut hook,
+    )?;
+    Ok(rig::finish(
+        pedalboard::GraphProcessor::new(graph).with_squelch(Arc::clone(&controls.effects), RATE),
+        controls.effects,
+        controls.calibration,
+        controls.bypass,
+        RATE,
+        Arc::new(RealtimeTelemetry::default()),
+    ))
 }
 
 /// Stored outputs of both captures for one capture input.
@@ -610,39 +649,26 @@ struct Views {
 /// Full render of `input` through `state` that also records both captures'
 /// outputs (materializes the views).
 fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), String> {
-    let pedal_log = Arc::new(Mutex::new(Vec::with_capacity(input.len())));
-    let amp_log = Arc::new(Mutex::new(Vec::with_capacity(input.len())));
-    let (pedal, amp) = (load(state, true)?, load(state, false)?);
-    let meta = (
-        (pedal.model_metadata(), pedal.dry_wet_alignment()),
-        (amp.model_metadata(), amp.dry_wet_alignment()),
-    );
+    let (pedal, amp) = (Arc::new(Tap::default()), Arc::new(Tap::default()));
     let output = render(
         state,
-        Recorder {
-            inner: pedal,
-            log: Arc::clone(&pedal_log),
-        },
-        Recorder {
-            inner: amp,
-            log: Arc::clone(&amp_log),
-        },
+        Capture::Record(Arc::clone(&pedal)),
+        Capture::Record(Arc::clone(&amp)),
         input,
     )?;
-    let take =
-        |log: Arc<Mutex<Vec<f32>>>| Arc::new(std::mem::take(&mut *log.lock().expect("view log")));
+    // A stage with no capture in the rig never ran: an empty view.
+    let take = |tap: Arc<Tap>| {
+        let (meta, align) = *tap.info.lock().expect("view info");
+        View {
+            data: Arc::new(std::mem::take(&mut *tap.data.lock().expect("view log"))),
+            meta,
+            align,
+        }
+    };
     Ok((
         Views {
-            pedal: View {
-                data: take(pedal_log),
-                meta: meta.0.0,
-                align: meta.0.1,
-            },
-            amp: View {
-                data: take(amp_log),
-                meta: meta.1.0,
-                align: meta.1.1,
-            },
+            pedal: take(pedal),
+            amp: take(amp),
         },
         output,
     ))
@@ -650,11 +676,12 @@ fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), 
 
 /// Renders `state` with both captures replayed from `views`.
 fn replay_with(state: &EngineState, views: &Views, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
-    let replay = |view: &View| Replay {
-        view: view.clone(),
-        position: 0,
-    };
-    render(state, replay(&views.pedal), replay(&views.amp), input)
+    render(
+        state,
+        Capture::replay(&views.pedal),
+        Capture::replay(&views.amp),
+        input,
+    )
 }
 
 /// Everything the captures' inputs depend on: `state` minus the settings
@@ -855,20 +882,16 @@ impl ToneLab {
 
     /// Answers a what-if with a given plan (tests use `Full` as the reference).
     pub fn evaluate_with(&self, next: &EngineState, plan: Plan) -> Result<Evaluation, String> {
-        let replay = |view: &View| Replay {
-            view: view.clone(),
-            position: 0,
-        };
         let clock = Instant::now();
         let output = match plan {
             Plan::AmpView => replay_with(next, &self.views, &self.input)?,
             Plan::PedalView => render(
                 next,
-                replay(&self.views.pedal),
-                load(next, false)?,
+                Capture::replay(&self.views.pedal),
+                Capture::Run,
                 &self.input,
             )?,
-            Plan::Full => render(next, load(next, true)?, load(next, false)?, &self.input)?,
+            Plan::Full => render(next, Capture::Run, Capture::Run, &self.input)?,
         };
         let milliseconds = clock.elapsed().as_secs_f64() * 1e3;
         Ok(Evaluation {
@@ -1968,16 +1991,195 @@ mod tests {
         }
     }
 
+    /// A tiny linear NAM capture standing in for the amp: the graph has no
+    /// amp stage (so no tone stack) without one.
+    fn linear_amp() -> String {
+        static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        PATH.get_or_init(|| {
+            let path =
+                std::env::temp_dir().join(format!("aero-tone-lab-{}.nam", std::process::id()));
+            std::fs::write(
+                &path,
+                r#"{"version":"0.5.0","architecture":"Linear","sample_rate":48000,
+                    "metadata":{"loudness":-12.0},
+                    "config":{"receptive_field":3,"bias":false},"weights":[0.6,-0.2,0.1]}"#,
+            )
+            .unwrap();
+            path.to_string_lossy().into_owned()
+        })
+        .clone()
+    }
+
     fn rig_without_captures() -> EngineState {
         EngineState {
             pre_model: None,
-            model: None,
+            model: Some(linear_amp()),
             cabinet_ir: None,
             reverb_enabled: true,
             demud_enabled: true,
             gate_enabled: true,
             ..EngineState::default()
         }
+    }
+
+    fn db_vs_signal(a: &[[f32; 2]], b: &[[f32; 2]]) -> f64 {
+        let skip = RATE as usize / 2;
+        let (mut err, mut sig) = (0.0f64, 0.0f64);
+        for (x, y) in a[skip..].iter().zip(&b[skip..]) {
+            for c in 0..2 {
+                err += f64::from(x[c] - y[c]).powi(2);
+                sig += f64::from(y[c]).powi(2);
+            }
+        }
+        10.0 * (err.max(1e-30) / sig).log10()
+    }
+
+    fn impulse_response() -> String {
+        static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        PATH.get_or_init(|| {
+            let path =
+                std::env::temp_dir().join(format!("aero-tone-lab-{}.wav", std::process::id()));
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: RATE,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&path, spec).unwrap();
+            for i in 0..2400 {
+                let t = i as f32 / RATE as f32;
+                w.write_sample((-t * 900.0).exp() * (std::f32::consts::TAU * 2_000.0 * t).cos())
+                    .unwrap();
+            }
+            w.finalize().unwrap();
+            path.to_string_lossy().into_owned()
+        })
+        .clone()
+    }
+
+    /// The classic chain (`rig::build`) as Tone Lab rendered before it played
+    /// the graph.
+    fn classic(state: &EngineState, input: &[f32]) -> Vec<[f32; 2]> {
+        let load = |path: &Option<String>, alignment: bool| -> Box<dyn MonoProcessor + Send> {
+            let Some(path) = path else {
+                return Box::new(crate::dsp::AmpProcessor::Clean);
+            };
+            Box::new(
+                crate::quality::load_nam(
+                    path,
+                    f64::from(RATE),
+                    128,
+                    crate::quality::render_nam_size(state),
+                    alignment,
+                    crate::quality::render_nam_oversampling(state),
+                )
+                .unwrap(),
+            )
+        };
+        let profile = if state.render_quality_profile == 3 {
+            state.quality_profile
+        } else {
+            state.render_quality_profile
+        };
+        let cabinet = state.cabinet_ir.as_deref().map(|p| {
+            crate::cabinet::CabinetImpulse::load_with_duration(
+                Path::new(p),
+                RATE,
+                crate::quality::ir_seconds(profile),
+            )
+            .unwrap()
+        });
+        let mut chain = rig::build(
+            load(&state.pre_model, true),
+            load(&state.model, false),
+            cabinet,
+            rig::RigControls::from_state_at_rate(state, RATE),
+            RATE,
+            BLOCK,
+            Arc::new(RealtimeTelemetry::default()),
+        );
+        let mut samples = input.to_vec();
+        let mut output = vec![[0.0f32; 2]; samples.len()];
+        for (block, out) in samples.chunks_mut(BLOCK).zip(output.chunks_mut(BLOCK)) {
+            chain.process_stereo(block, out);
+        }
+        output
+    }
+
+    fn graph_state() -> EngineState {
+        EngineState {
+            pre_model: Some(linear_amp()),
+            model: Some(linear_amp()),
+            cabinet_ir: Some(impulse_response()),
+            cabinet_enabled: true,
+            cabinet_gain_db: -2.0,
+            cabinet_low_cut_hz: 90.0,
+            cabinet_high_cut_hz: 6_000.0,
+            squelch_enabled: false,
+            pedal_drive_db: 6.0,
+            pedal_mix: 0.7,
+            amp_bass_db: 3.0,
+            amp_mid_db: -4.0,
+            amp_treble_db: 2.0,
+            amp_volume_db: -3.0,
+            amp_tight_hz: 120.0,
+            amp_normalize_enabled: true,
+            pedal_normalize_enabled: true,
+            ..EngineState::default()
+        }
+    }
+
+    #[test]
+    fn graph_render_matches_the_classic_chain() {
+        let take = tone(&[(82.0, 0.2), (300.0, 0.2), (2_000.0, 0.05)], 2.0);
+        for (name, state) in [
+            ("pedal + amp + cab", graph_state()),
+            // Pedal controls do nothing without a pedal in the graph (the
+            // classic chain still applied them to a clean pass-through), so
+            // they are neutral here.
+            (
+                "amp + cab",
+                EngineState {
+                    pre_model: None,
+                    pedal_drive_db: 0.0,
+                    pedal_level_db: 0.0,
+                    pedal_mix: 1.0,
+                    ..graph_state()
+                },
+            ),
+        ] {
+            let graph = render(&state, Capture::Run, Capture::Run, &take).unwrap();
+            let db = db_vs_signal(&graph, &classic(&state, &take));
+            eprintln!("graph vs classic ({name}): {db:.1} dB");
+            assert!(db < -120.0, "{name}: {db} dB");
+        }
+    }
+
+    #[test]
+    fn replayed_views_match_the_real_captures_through_the_graph() {
+        let take = tone(&[(82.0, 0.2), (300.0, 0.2), (2_000.0, 0.05)], 2.0);
+        let state = graph_state();
+        let real = render(&state, Capture::Run, Capture::Run, &take).unwrap();
+        let (views, recorded) = record(&state, &take).unwrap();
+        assert_eq!(recorded, real, "recording changes the output");
+        assert_eq!(views.pedal.data.len(), take.len());
+        let replayed = replay_with(&state, &views, &take).unwrap();
+        assert_eq!(replayed, real);
+        // The replay loads no model: with captures that cannot be loaded the
+        // real render fails, and the replay still gives the same audio.
+        let broken =
+            std::env::temp_dir().join(format!("aero-tone-lab-{}.broken", std::process::id()));
+        std::fs::write(&broken, "not a capture").unwrap();
+        let broken = broken.to_string_lossy().into_owned();
+        let unloadable = EngineState {
+            pre_model: Some(broken.clone()),
+            model: Some(broken),
+            ..state
+        };
+        assert!(render(&unloadable, Capture::Run, Capture::Run, &take).is_err());
+        let db = db_vs_signal(&replay_with(&unloadable, &views, &take).unwrap(), &real);
+        eprintln!("replay without loading models vs real: {db:.1} dB");
+        assert!(db < -120.0);
     }
 
     #[test]

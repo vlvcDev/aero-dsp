@@ -1,8 +1,7 @@
 use pedal_engine::audio::{AudioConfig, probe, run_processor_with_telemetry};
 use pedal_engine::cabinet::{CabinetImpulse, CabinetParameters};
 use pedal_engine::dsp::{
-    AmpParameters, AmpProcessor, PedalParameters, RealtimeTelemetry, SafetyProcessor, SwapMailbox,
-    SwappableProcessor,
+    AmpParameters, AmpProcessor, PedalParameters, RealtimeTelemetry, SafetyProcessor,
 };
 use pedal_engine::effects::{EffectsParameters, LooperMode};
 use pedal_engine::metronome::{MetronomeParameters, MetronomeProcessor};
@@ -28,10 +27,38 @@ const DEFAULT_PREVIEW_FILE: &str = "/tmp/pedal-preview.wav";
 const DEFAULT_TEST_AUDIO_FILE: &str = "/usr/share/pedal/test-audio/guitarjam-184.wav";
 const DEFAULT_RIFF_DIRECTORY: &str = "/var/lib/pedal/riffs";
 
+/// Where the control thread puts a capture it loaded (to check it): the
+/// graph that plays it takes it from there rather than loading it again
+/// (`OversampledNam::hand_off`). IRs are cheap and simply reloaded.
+#[derive(Default)]
 struct ModelMailboxes {
-    pre: Arc<SwapMailbox<AmpProcessor>>,
-    amp: Arc<SwapMailbox<AmpProcessor>>,
-    cabinet: Arc<SwapMailbox<Option<CabinetImpulse>>>,
+    pre: CaptureHandoff,
+    amp: CaptureHandoff,
+    cabinet: IrHandoff,
+}
+
+#[derive(Default)]
+struct CaptureHandoff {
+    /// Captures handed on so far (tests check a failed load hands none).
+    handed: std::sync::atomic::AtomicUsize,
+}
+impl CaptureHandoff {
+    fn stage(&self, capture: AmpProcessor) {
+        if let AmpProcessor::Nam(model) = capture {
+            self.handed.fetch_add(1, Ordering::Relaxed);
+            model.hand_off();
+        }
+    }
+    #[cfg(test)]
+    fn handed(&self) -> usize {
+        self.handed.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+struct IrHandoff;
+impl IrHandoff {
+    fn stage(&self, _ir: Option<CabinetImpulse>) {}
 }
 
 struct BypassFlags {
@@ -78,73 +105,125 @@ struct ControlContext {
 
 /// What `sync_board` last sent to the audio engine.
 struct BoardSync {
-    /// Off with PEDAL_GRAPH_RIG=0: the classic chain plays instead.
-    enabled: bool,
-    /// A Patch Lab patch is applied; it overrides the pedalboard.
-    user_patch: bool,
-    /// The document playing (as JSON) and its revision.
+    /// What plays (its document) and its revision.
     playing: Option<(serde_json::Value, String)>,
-    /// A document that failed to prepare, not retried until it changes.
+    /// A document that could not be prepared, not retried until it changes.
     failed: Option<serde_json::Value>,
+    /// Why, for patch_status.
+    error: Option<String>,
 }
 
-/// Keeps the audio engine playing the pedalboard's state as a graph: a
-/// live update when only knobs or on/off switches changed, otherwise a
-/// newly prepared graph (which loads the captures). Runs after every
-/// request, so the UI's regular polling also retries a switch that was
-/// still in progress.
-fn sync_board(context: &ControlContext) {
-    let Ok(mut board) = context.board.lock() else {
-        return;
-    };
-    if !board.enabled || board.user_patch {
-        return;
+/// What the rig plays: the custom patch when there is one (and it can be
+/// read), else the pedalboard compiled to a graph. With its assets' folder.
+fn rig_document(
+    state: &EngineState,
+    rate: u32,
+) -> (pedal_engine::node_document::RigDocument, PathBuf, bool) {
+    if let Some(custom) = &state.custom_patch
+        && let Ok(document) = serde_json::from_value(custom.document.clone())
+    {
+        return (document, PathBuf::from(&custom.directory), true);
     }
-    let Ok(guard) = context.patch.lock() else {
-        return;
+    (
+        pedal_engine::pedalboard::document(state, rate),
+        PathBuf::from(pedal_engine::pedalboard::ASSET_ROOT),
+        false,
+    )
+}
+
+/// Plays what the state says: knob and on/off changes are live updates to
+/// the running graph; anything else prepares a new graph and swaps it in.
+/// A custom patch that can't be prepared falls back to the board.
+fn sync_board(context: &ControlContext) {
+    let _ = sync_rig(
+        &context.board,
+        &context.patch,
+        &context.state,
+        &context.dsp_parameters.effects,
+        true,
+    );
+}
+
+fn sync_rig(
+    board: &Mutex<BoardSync>,
+    patch: &Mutex<Option<pedal_engine::node_live::PatchControl>>,
+    state: &Mutex<EngineState>,
+    effects: &Arc<pedal_engine::effects::EffectsParameters>,
+    fallback: bool,
+) -> Result<(), String> {
+    let Ok(mut board) = board.lock() else {
+        return Ok(());
+    };
+    let Ok(guard) = patch.lock() else {
+        return Ok(());
     };
     let Some(control) = guard.as_ref() else {
         board.playing = None;
-        return;
+        return Ok(());
     };
-    let state = context.state.lock().expect("control state").clone();
-    let document = pedal_engine::pedalboard::document(&state, control.sample_rate);
-    let Ok(json) = serde_json::to_value(&document) else {
-        return;
-    };
-    let root = Path::new(pedal_engine::pedalboard::ASSET_ROOT);
+    let state = state.lock().expect("control state").clone();
     let (_, _, switching) = control.status();
     if switching {
-        return; // retried on a later request
+        return Ok(()); // retried on a later request
     }
-    if let Some((last, revision)) = &board.playing
-        && control.revision().as_deref() == Some(revision.as_str())
-    {
-        if *last == json {
-            return;
-        }
-        if control.update(revision, &document, root).is_ok() {
-            let revision = revision.clone();
-            board.playing = Some((json, revision));
-            return;
-        }
+    let (custom, directory, is_custom) = rig_document(&state, control.sample_rate);
+    let mut candidates = vec![(custom, directory)];
+    if is_custom && fallback {
+        candidates.push((
+            pedal_engine::pedalboard::document(&state, control.sample_rate),
+            PathBuf::from(pedal_engine::pedalboard::ASSET_ROOT),
+        ));
     }
-    if board.failed.as_ref() == Some(&json) {
-        return;
-    }
-    match document.prepare_with_telemetry(root, &context.dsp_parameters.effects) {
-        Ok(prepared) => match control.submit(Some(prepared)) {
-            Ok(revision) => {
-                board.playing = Some((json, revision.to_string()));
-                board.failed = None;
+    for (first, (document, root)) in candidates.into_iter().enumerate().map(|(i, c)| (i == 0, c)) {
+        let Ok(json) = serde_json::to_value(&document) else {
+            continue;
+        };
+        if let Some((last, revision)) = &board.playing
+            && control.revision().as_deref() == Some(revision.as_str())
+        {
+            if *last == json {
+                return Ok(());
             }
-            Err(error) => eprintln!("pedalboard graph not switched yet: {error}"),
-        },
-        Err(error) => {
-            eprintln!("pedalboard graph could not be prepared: {error}");
-            board.failed = Some(json);
+            if control.update(revision, &document, &root).is_ok() {
+                let revision = revision.clone();
+                board.playing = Some((json, revision));
+                if first {
+                    (board.failed, board.error) = (None, None);
+                }
+                return Ok(());
+            }
+        }
+        if board.failed.as_ref() == Some(&json) {
+            if !fallback {
+                return Err(board.error.clone().unwrap_or_default());
+            }
+            continue;
+        }
+        match document.prepare_with_telemetry(&root, effects) {
+            Ok(prepared) => match control.submit(Some(prepared)) {
+                Ok(revision) => {
+                    board.playing = Some((json, revision.to_string()));
+                    if first {
+                        (board.failed, board.error) = (None, None);
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    eprintln!("rig graph not switched yet: {error}");
+                    return Ok(());
+                }
+            },
+            Err(error) => {
+                eprintln!("rig graph could not be prepared: {error}");
+                board.failed = Some(json);
+                board.error = Some(error.clone());
+                if !fallback {
+                    return Err(error);
+                }
+            }
         }
     }
+    Ok(())
 }
 
 impl DspParameters {
@@ -267,18 +346,20 @@ fn main() -> std::io::Result<()> {
         let state = state.lock().expect("control state lock poisoned");
         Arc::new(DspParameters::from_state(&state))
     };
-    let model_mailboxes = Arc::new(ModelMailboxes {
-        pre: Arc::new(SwapMailbox::default()),
-        amp: Arc::new(SwapMailbox::default()),
-        cabinet: Arc::new(SwapMailbox::default()),
-    });
+    let model_mailboxes = Arc::new(ModelMailboxes::default());
     let telemetry = Arc::new(RealtimeTelemetry::default());
     let tuner_telemetry = Arc::new(TunerTelemetry::default());
     let riff_vault = Arc::new(Mutex::new(RiffVault::new(48_000, DEFAULT_SECONDS)));
     let transport = Arc::new(pedal_engine::timeline::Transport::default());
     let patch = Arc::new(Mutex::new(None));
+    let board = Arc::new(Mutex::new(BoardSync {
+        playing: None,
+        failed: None,
+        error: None,
+    }));
     if audio_is_enabled() {
         spawn_audio_worker(AudioWorkerContext {
+            board: Arc::clone(&board),
             patch: Arc::clone(&patch),
             transport: Arc::clone(&transport),
             state: Arc::clone(&state),
@@ -311,12 +392,7 @@ fn main() -> std::io::Result<()> {
         riff_vault,
         riff_directory,
         tone_lab: Arc::new(Mutex::new(None)),
-        board: Arc::new(Mutex::new(BoardSync {
-            enabled: std::env::var("PEDAL_GRAPH_RIG").map_or(true, |v| v != "0"),
-            user_patch: false,
-            playing: None,
-            failed: None,
-        })),
+        board,
     };
     eprintln!("pedal-engine listening on {}", socket_path.display());
 
@@ -393,13 +469,13 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
             );
             response.payload["demud_reduction_db"] =
                 serde_json::json!(context.dsp_parameters.effects.take_demud_reduction_db());
-            // A Patch Lab patch, not the pedalboard playing as a graph.
-            let user_patch = context
-                .board
+            // A custom patch (Patch Lab structure the board can't show).
+            let custom = context
+                .state
                 .lock()
-                .map_or(false, |b| b.user_patch || !b.enabled);
+                .is_ok_and(|state| state.custom_patch.is_some());
             response.payload["patch_active"] = serde_json::json!(
-                user_patch
+                custom
                     && context
                         .patch
                         .lock()
@@ -761,6 +837,8 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
                 request.message_type.as_str(),
                 "patch_status"
                     | "board_document"
+                    | "rig_document"
+                    | "set_rig_document"
                     | "apply_patch"
                     | "update_patch"
                     | "deactivate_patch"
@@ -1091,6 +1169,99 @@ fn audio_is_enabled() -> bool {
     env::var("PEDAL_AUDIO_ENABLED").map_or(true, |value| value != "0")
 }
 
+/// Makes `document` what the rig plays. One the pedalboard can express
+/// becomes the board's settings (so the board, presets and every board
+/// tool see it); anything else becomes the custom patch. Knob and on/off
+/// changes are live updates; a custom patch that fails to prepare changes
+/// nothing and reports why.
+fn set_rig_document(
+    context: &ControlContext,
+    document: pedal_engine::node_document::RigDocument,
+    value: serde_json::Value,
+    directory: &Path,
+) -> Result<serde_json::Value, String> {
+    let rate = context
+        .patch
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .ok_or("Live audio is unavailable")?
+        .sample_rate;
+    if document.sample_rate != rate {
+        return Err(format!(
+            "Patch is {} Hz; your audio device is {} Hz",
+            document.sample_rate, rate
+        ));
+    }
+    let commit = |state: &EngineState| {
+        context.dsp_parameters.update(state);
+        if let Err(error) = pedal_engine::state::save_atomic(&context.state_path, state) {
+            eprintln!("could not persist engine state: {error}");
+        }
+    };
+    let before = {
+        let mut state = context.state.lock().map_err(|e| e.to_string())?;
+        let before = state.clone();
+        match pedal_engine::pedalboard::decompile(&document, directory, &state) {
+            Some(board) => {
+                *state = EngineState {
+                    custom_patch: None,
+                    ..board
+                }
+            }
+            None => {
+                state.custom_patch = Some(pedal_engine::CustomPatch {
+                    document: value,
+                    directory: directory.to_string_lossy().into_owned(),
+                })
+            }
+        }
+        if *state != before {
+            mark_preset_dirty(&mut state);
+            context
+                .bypass_flags
+                .pre
+                .store(state.pre_bypassed, Ordering::Relaxed);
+            context
+                .bypass_flags
+                .amp
+                .store(state.amp_bypassed, Ordering::Relaxed);
+            commit(&state);
+        }
+        before
+    };
+    let played = sync_rig(
+        &context.board,
+        &context.patch,
+        &context.state,
+        &context.dsp_parameters.effects,
+        false,
+    );
+    if let Err(error) = played {
+        // Nothing changes: what played before keeps playing.
+        let mut state = context.state.lock().map_err(|e| e.to_string())?;
+        *state = before;
+        commit(&state);
+        return Err(error);
+    }
+    let state = context.state.lock().map_err(|e| e.to_string())?.clone();
+    let (expected, _, custom) = rig_document(&state, rate);
+    let expected = serde_json::to_value(&expected).map_err(|e| e.to_string())?;
+    let board = context.board.lock().map_err(|e| e.to_string())?;
+    let revision = board
+        .playing
+        .as_ref()
+        .filter(|(json, _)| *json == expected)
+        .map(|(_, revision)| revision.clone());
+    Ok(serde_json::json!({
+        "queued": true,
+        "updated": true,
+        "custom": custom,
+        "revision": revision,
+        "state": state.snapshot(),
+    }))
+}
+
 fn handle_patch_request(
     request: &Request,
     context: &ControlContext,
@@ -1100,26 +1271,29 @@ fn handle_patch_request(
         node_document::RigDocument,
     };
     if request.message_type == "patch_status" {
-        // `active` is a Patch Lab patch; the pedalboard playing as a graph
-        // through the same route is reported as `pedalboard_graph`.
-        let user_patch = context
-            .board
+        // `active`: a custom patch plays; `pedalboard_graph`: the board does.
+        let custom = context
+            .state
             .lock()
-            .map_or(false, |b| b.user_patch || !b.enabled);
+            .is_ok_and(|state| state.custom_patch.is_some());
+        let error = context.board.lock().ok().and_then(|b| b.error.clone());
         let guard = context.patch.lock().map_err(|e| e.to_string())?;
         return Ok(match guard.as_ref() {
             Some(control) => {
                 let (active, faulted, switching) = control.status();
-                serde_json::json!({"available":true,"active":active && user_patch,"pedalboard_graph":active && !user_patch,"faulted":faulted,"switching":switching,"revision":control.revision(),"sample_rate":control.sample_rate,"latency_samples":control.latency_samples(),"bypassed":context.bypass_flags.all.load(Ordering::Relaxed)})
+                serde_json::json!({"available":true,"active":active && custom,"pedalboard_graph":active && !custom,"custom":custom,"error":error,"faulted":faulted,"switching":switching,"revision":control.revision(),"sample_rate":control.sample_rate,"latency_samples":control.latency_samples(),"bypassed":context.bypass_flags.all.load(Ordering::Relaxed)})
             }
             None => {
-                serde_json::json!({"available":false,"active":false,"faulted":false,"switching":false})
+                serde_json::json!({"available":false,"active":false,"custom":custom,"faulted":false,"switching":false})
             }
         });
     }
-    if request.message_type == "board_document" {
-        // The pedalboard as the graph it plays (see pedalboard::document):
-        // the board's view is drawn from it.
+    if matches!(
+        request.message_type.as_str(),
+        "rig_document" | "board_document"
+    ) {
+        // What the rig plays, as a graph document: the board and Patch Lab
+        // are both drawn from it.
         let rate = context
             .patch
             .lock()
@@ -1127,24 +1301,25 @@ fn handle_patch_request(
             .and_then(|p| p.as_ref().map(|c| c.sample_rate))
             .unwrap_or_else(|| context.state.lock().expect("state").sample_rate);
         let state = context.state.lock().expect("state").clone();
-        let document = pedal_engine::pedalboard::document(&state, rate);
+        let (document, directory, custom) = rig_document(&state, rate);
         return Ok(serde_json::json!({
             "document": document,
-            "directory": pedal_engine::pedalboard::ASSET_ROOT,
+            "directory": directory,
+            "custom": custom,
         }));
     }
     if request.message_type == "deactivate_patch" {
-        let guard = context.patch.lock().map_err(|e| e.to_string())?;
-        guard
-            .as_ref()
-            .ok_or("Live audio is unavailable")?
-            .submit(None)?;
-        drop(guard);
-        // The pedalboard plays again (sync_board resubmits it).
-        if let Ok(mut board) = context.board.lock() {
-            board.user_patch = false;
-            board.playing = None;
+        // Back to the pedalboard.
+        {
+            let mut state = context.state.lock().map_err(|e| e.to_string())?;
+            if state.custom_patch.take().is_some() {
+                mark_preset_dirty(&mut state);
+                if let Err(error) = pedal_engine::state::save_atomic(&context.state_path, &state) {
+                    eprintln!("could not persist engine state: {error}");
+                }
+            }
         }
+        sync_board(context);
         return Ok(serde_json::json!({"queued":true}));
     }
     if request.message_type == "render_patch_comparison" {
@@ -1218,38 +1393,14 @@ fn handle_patch_request(
         .and_then(|v| v.as_str())
         .ok_or("Choose the folder containing your patch assets")?;
     let directory = Path::new(directory);
-    if request.message_type == "update_patch" {
-        let revision = request
-            .payload
-            .get("revision")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("Missing active rig revision")?;
-        let guard = context.patch.lock().map_err(|e| e.to_string())?;
-        guard
-            .as_ref()
-            .ok_or("Live audio is unavailable")?
-            .update(revision, &document, directory)?;
-        return Ok(serde_json::json!({"updated":true,"revision":revision}));
-    }
     if !directory.is_absolute() || !directory.is_dir() {
         return Err("Asset folder must be an existing absolute path".into());
     }
-    if request.message_type == "apply_patch" {
-        let prepared = document.prepare(directory)?;
-        let guard = context.patch.lock().map_err(|e| e.to_string())?;
-        let control = guard.as_ref().ok_or("Live audio is unavailable")?;
-        if document.sample_rate != control.sample_rate {
-            return Err(format!(
-                "Patch is {} Hz; your audio device is {} Hz",
-                document.sample_rate, control.sample_rate
-            ));
-        }
-        let revision = control.submit(Some(prepared))?;
-        if let Ok(mut board) = context.board.lock() {
-            board.user_patch = true;
-            board.playing = None;
-        }
-        return Ok(serde_json::json!({"queued":true,"revision":revision.to_string()}));
+    if matches!(
+        request.message_type.as_str(),
+        "set_rig_document" | "apply_patch" | "update_patch"
+    ) {
+        return set_rig_document(context, document, value.clone(), directory);
     }
     let _guard = context.preview_lock.lock().map_err(|e| e.to_string())?;
     let source_path = request
@@ -1302,6 +1453,7 @@ fn handle_patch_request(
 }
 
 struct AudioWorkerContext {
+    board: Arc<Mutex<BoardSync>>,
     patch: Arc<Mutex<Option<pedal_engine::node_live::PatchControl>>>,
     transport: Arc<pedal_engine::timeline::Transport>,
     state: Arc<Mutex<EngineState>>,
@@ -1438,43 +1590,16 @@ fn run_audio_worker(context: &AudioWorkerContext) -> Result<(), String> {
             eprintln!("could not persist disabled cabinet state: {error}");
         }
     }
-    let pre = SwappableProcessor::new(
-        pre,
-        Arc::clone(&model_mailboxes.pre),
-        negotiated.sample_rate,
-    );
-    let amp = SwappableProcessor::new(
-        amp,
-        Arc::clone(&model_mailboxes.amp),
-        negotiated.sample_rate,
-    );
-    // Recompile EQ for the negotiated rate before starting the callback.
+    // The captures restored above wait for the first graph.
+    model_mailboxes.pre.stage(pre);
+    model_mailboxes.amp.stage(amp);
+    model_mailboxes.cabinet.stage(cabinet);
     dsp_parameters.update(&shared_state.lock().expect("control state"));
-    let chain = pedal_engine::rig::build_core(
-        pre,
-        amp,
-        cabinet,
-        pedal_engine::rig::RigControls {
-            pedal_eq: Arc::clone(&dsp_parameters.pedal_eq),
-            amp_eq: Arc::clone(&dsp_parameters.amp_eq),
-            calibration: Arc::clone(&dsp_parameters.calibration),
-            pedal: Arc::clone(&dsp_parameters.pedal),
-            amp: Arc::clone(&dsp_parameters.amp),
-            cabinet: Arc::clone(&dsp_parameters.cabinet),
-            effects: Arc::clone(&dsp_parameters.effects),
-            pre_bypass: Arc::clone(&bypass_flags.pre),
-            amp_bypass: Arc::clone(&bypass_flags.amp),
-            bypass: Arc::clone(&bypass_flags.all),
-            cabinet_mailbox: Arc::clone(&model_mailboxes.cabinet),
-        },
-        negotiated.sample_rate,
-        negotiated.period_frames as usize,
-    );
-    // The pedalboard's graph (or a Patch Lab patch) plays in place of the
-    // classic chain when one is active; both sit inside the same rig-level
-    // stages (looper, rig level, master bypass, safety limiter).
+    // What plays is a graph: the pedalboard compiled, or a custom patch
+    // (sync_rig). Silent until the first one is ready; the rig-level stages
+    // (squelch, looper, rig level, master bypass, safety limiter) wrap it.
     let (chain, patch_control) = pedal_engine::node_live::PatchRoute::new(
-        chain,
+        pedal_engine::dsp::Silence,
         negotiated.sample_rate,
         Arc::new(AtomicBool::new(false)),
     );
@@ -1490,6 +1615,16 @@ fn run_audio_worker(context: &AudioWorkerContext) -> Result<(), String> {
         Arc::clone(&telemetry),
     );
     *context.patch.lock().expect("patch control") = Some(patch_control);
+    if let Ok(mut board) = context.board.lock() {
+        board.playing = None;
+    }
+    let _ = sync_rig(
+        &context.board,
+        &context.patch,
+        &context.state,
+        &dsp_parameters.effects,
+        true,
+    );
     let chain = TunerTapProcessor::new(
         chain,
         Arc::clone(&dsp_parameters.tuner),
@@ -2873,18 +3008,15 @@ mod tests {
             "error"
         );
         assert_eq!(state, before);
-        let mut active = AmpProcessor::Clean;
-        assert!(!mailboxes.pre.swap_pending(&mut active));
-        assert!(!mailboxes.amp.swap_pending(&mut active));
+        assert_eq!(mailboxes.pre.handed() + mailboxes.amp.handed(), 0);
         state.model = state.pre_model.clone();
         assert_eq!(
             handle(&mut state, request, &mailboxes).message_type,
             "state"
         );
         assert_eq!(state.nam_quality, 0);
-        assert!(mailboxes.pre.swap_pending(&mut active));
-        assert!(matches!(active, AmpProcessor::Nam(_)));
-        assert!(mailboxes.amp.swap_pending(&mut active));
+        assert_eq!(mailboxes.pre.handed(), 1);
+        assert_eq!(mailboxes.amp.handed(), 1);
         for (name, maximum) in [("nam_quality", 1.0), ("render_nam_quality", 2.0)] {
             for invalid in [-1.0, 0.5, maximum + 1.0, f32::NAN, f32::INFINITY] {
                 assert!(set_control(&mut state, name, invalid).is_err());
@@ -2983,11 +3115,7 @@ mod tests {
     }
 
     fn mailboxes() -> ModelMailboxes {
-        ModelMailboxes {
-            pre: Arc::new(SwapMailbox::default()),
-            amp: Arc::new(SwapMailbox::default()),
-            cabinet: Arc::new(SwapMailbox::default()),
-        }
+        ModelMailboxes::default()
     }
 
     fn handle(state: &mut EngineState, line: &str, mailboxes: &ModelMailboxes) -> Response {

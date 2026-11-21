@@ -1309,22 +1309,58 @@ impl DriveControls {
     }
 }
 
+/// What plays a NAM node's capture: the loaded model, or a stand-in the
+/// caller supplies (a recorder around the model, a replay of stored output).
+pub enum NamModel {
+    Loaded(crate::nam_oversampling::OversampledNam),
+    Custom(CustomNam),
+}
+
+/// A caller's stand-in for a capture. Its alignment comes from the
+/// processor; `metadata` is the capture's level data (calibration).
+pub struct CustomNam {
+    pub processor: Box<dyn crate::dsp::MonoProcessor + Send>,
+    pub metadata: nam_bridge::ModelMetadata,
+}
+
+/// Loads a NAM node's model on demand (only the hook decides if it is needed).
+pub type NamLoader<'a> =
+    &'a mut dyn FnMut() -> Result<crate::nam_oversampling::OversampledNam, String>;
+
+/// Chooses the model of the NAM node with the given id when a document is
+/// prepared (see `RigDocument::prepare_with_models`).
+pub type NamHook<'a> = &'a mut dyn FnMut(u32, NamLoader<'_>) -> Result<NamModel, String>;
+
 /// Reports a NAM fault to the graph and fails closed (silence).
 struct FaultWatch {
-    model: crate::nam_oversampling::OversampledNam,
+    model: NamModel,
     failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl crate::dsp::MonoProcessor for FaultWatch {
     fn dry_wet_alignment(&self) -> Option<nam_bridge::alignment::AlignmentEstimate> {
-        self.model.alignment()
+        match &self.model {
+            NamModel::Loaded(m) => m.alignment(),
+            NamModel::Custom(c) => c.processor.dry_wet_alignment(),
+        }
     }
     fn model_metadata(&self) -> Option<nam_bridge::ModelMetadata> {
-        Some(self.model.metadata())
+        match &self.model {
+            NamModel::Loaded(m) => Some(m.metadata()),
+            NamModel::Custom(c) => Some(c.metadata),
+        }
     }
     fn process(&mut self, samples: &mut [f32]) {
         use std::sync::atomic::Ordering;
-        if self.failed.load(Ordering::Relaxed) || !self.model.process_realtime(samples) {
+        let ok = !self.failed.load(Ordering::Relaxed)
+            && match &mut self.model {
+                NamModel::Loaded(m) => m.process_realtime(samples),
+                NamModel::Custom(c) => {
+                    c.processor.process(samples);
+                    true
+                }
+            };
+        if !ok {
             self.failed.store(true, Ordering::Relaxed);
             samples.fill(0.0);
         }
@@ -1367,15 +1403,28 @@ impl NamRigNode {
         lite: bool,
         enabled: bool,
     ) -> Result<Self, String> {
-        use std::sync::{Arc, atomic::AtomicBool};
-        if amp.is_some() && drive.is_some() {
-            return Err("A NAM node is an amp or a drive, not both".into());
-        }
-        if amp.is_some_and(|a| !a.valid()) || drive.is_some_and(|d| !d.valid()) {
-            return Err("Invalid NAM controls".into());
-        }
-        // As the pedalboard loads them: lite or full size, and a drive
-        // estimates its dry/wet alignment.
+        let model = Self::open(path, rate, oversampling, drive.is_some(), lite)?;
+        Self::assemble(
+            NamModel::Loaded(model),
+            rate,
+            source,
+            amp,
+            drive,
+            eq,
+            normalize,
+            enabled,
+        )
+    }
+
+    /// Loads a capture as the pedalboard does: lite or full size, and a
+    /// drive estimates its dry/wet alignment.
+    pub fn open(
+        path: &std::path::Path,
+        rate: u32,
+        oversampling: u8,
+        alignment: bool,
+        lite: bool,
+    ) -> Result<crate::nam_oversampling::OversampledNam, String> {
         let model = crate::nam_oversampling::OversampledNam::load(
             path,
             rate as f64,
@@ -1385,14 +1434,39 @@ impl NamRigNode {
             } else {
                 nam_bridge::NamQuality::Full
             },
-            drive.is_some(),
+            alignment,
             oversampling,
         )
         .map_err(|e| e.to_string())?;
         if model.expected_sample_rate() != rate as f64 {
             return Err("Node NAM requires its declared native sample rate".into());
         }
-        let metadata = model.metadata();
+        Ok(model)
+    }
+
+    /// The node around an already chosen `model`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn assemble(
+        model: NamModel,
+        rate: u32,
+        source: crate::node_runtime::MonoSource,
+        amp: Option<AmpControls>,
+        drive: Option<DriveControls>,
+        eq: Option<crate::nam_eq::NamEqSettings>,
+        normalize: bool,
+        enabled: bool,
+    ) -> Result<Self, String> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        if amp.is_some() && drive.is_some() {
+            return Err("A NAM node is an amp or a drive, not both".into());
+        }
+        if amp.is_some_and(|a| !a.valid()) || drive.is_some_and(|d| !d.valid()) {
+            return Err("Invalid NAM controls".into());
+        }
+        let metadata = match &model {
+            NamModel::Loaded(m) => m.metadata(),
+            NamModel::Custom(c) => c.metadata,
+        };
         let failed = Arc::new(AtomicBool::new(false));
         // Built in its real state, so a bypassed slot doesn't fade out.
         let bypassed = Arc::new(AtomicBool::new(!enabled));

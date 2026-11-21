@@ -114,7 +114,24 @@ pub struct OversampledNam {
     /// `max_frames * factor` oversampled samples.
     upsampled: Vec<f32>,
     faulted: bool,
+    /// What it was loaded as, so the control thread can hand it on.
+    origin: Origin,
 }
+
+#[derive(Clone, PartialEq)]
+struct Origin {
+    path: std::path::PathBuf,
+    rate_bits: u64,
+    quality: NamQuality,
+    alignment: bool,
+    requested_factor: u8,
+}
+
+/// Models the control thread loaded to check a capture, waiting for the
+/// graph that plays it, so a capture change loads it once (see
+/// [`OversampledNam::hand_off`]). A few at most; the oldest go first.
+static HANDOFF: std::sync::Mutex<Vec<OversampledNam>> = std::sync::Mutex::new(Vec::new());
+const HANDOFF_LIMIT: usize = 4;
 
 impl OversampledNam {
     /// Not real-time safe: loads and prewarms `factor` model instances, and
@@ -135,6 +152,20 @@ impl OversampledNam {
                 status: 1,
                 message: format!("unsupported oversampling factor {requested_factor}"),
             });
+        }
+        let origin = Origin {
+            path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()),
+            rate_bits: sample_rate.to_bits(),
+            quality,
+            alignment,
+            requested_factor,
+        };
+        if let Ok(mut waiting) = HANDOFF.lock()
+            && let Some(at) = waiting
+                .iter()
+                .position(|m| m.origin == origin && m.max_frames >= max_frames)
+        {
+            return Ok(waiting.remove(at));
         }
         let factor = if requested_factor > 1 && model_is_phase_safe(path) {
             usize::from(requested_factor)
@@ -165,7 +196,20 @@ impl OversampledNam {
             max_frames,
             upsampled: vec![0.0; max_frames * factor],
             faulted: false,
+            origin,
         })
+    }
+
+    /// Keeps this freshly loaded (never run) model for the next `load` of
+    /// the same capture with the same settings, instead of loading it again.
+    pub fn hand_off(self) {
+        if let Ok(mut waiting) = HANDOFF.lock() {
+            waiting.retain(|m| m.origin != self.origin);
+            if waiting.len() >= HANDOFF_LIMIT {
+                waiting.remove(0);
+            }
+            waiting.push(self);
+        }
     }
 
     /// Run phases on `pool`, or serially on the calling thread with `None`.
