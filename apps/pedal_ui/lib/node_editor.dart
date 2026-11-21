@@ -100,6 +100,82 @@ class PatchDocument extends ChangeNotifier {
     return reaches(source) ? 'Feedback connections are not supported.' : null;
   }
 
+  static bool _inRange(Object? v, num lo, num hi) =>
+      v is num && v.isFinite && v >= lo && v <= hi;
+
+  static String? _checkCabinet(Map native) {
+    for (final e in {
+      'gain_db': [-24, 12],
+    }.entries) {
+      if (native.containsKey(e.key) &&
+          !_inRange(native[e.key], e.value[0], e.value[1])) {
+        return 'Cabinet ${e.key} is outside its supported range.';
+      }
+    }
+    final low = native['low_cut_hz'], high = native['high_cut_hz'];
+    if (native.containsKey('low_cut_hz') &&
+        !(low == 0 || _inRange(low, 20, 500))) {
+      return 'Cabinet low cut must be off or 20–500 Hz.';
+    }
+    if (native.containsKey('high_cut_hz') &&
+        !(high == 0 || _inRange(high, 1000, 20000))) {
+      return 'Cabinet high cut must be off or 1000–20000 Hz.';
+    }
+    return null;
+  }
+
+  static String? _checkNam(Map native) {
+    if (native.containsKey('amp') && native.containsKey('drive')) {
+      return 'A NAM node cannot be both an amp and a drive.';
+    }
+    if (native.containsKey('normalize') && native['normalize'] is! bool) {
+      return 'NAM normalize must be on or off.';
+    }
+    if (native.containsKey('eq') && native['eq'] is! Map) {
+      return 'NAM EQ must be an object.';
+    }
+    final amp = native['amp'];
+    if (native.containsKey('amp')) {
+      if (amp is! Map ||
+          amp.keys.any((k) => ![
+                'bass_db',
+                'mid_db',
+                'treble_db',
+                'volume_db',
+                'tight_hz'
+              ].contains(k))) {
+        return 'Invalid NAM amp settings.';
+      }
+      for (final k in ['bass_db', 'mid_db', 'treble_db']) {
+        if (!_inRange(amp[k], -12, 12)) return 'NAM amp $k is out of range.';
+      }
+      if (!_inRange(amp['volume_db'], -24, 24)) {
+        return 'NAM amp volume_db is out of range.';
+      }
+      final tight = amp['tight_hz'];
+      if (!(tight == 0 || _inRange(tight, 20, 300))) {
+        return 'NAM tight must be off or 20–300 Hz.';
+      }
+    }
+    final drive = native['drive'];
+    if (native.containsKey('drive')) {
+      if (drive is! Map ||
+          drive.keys.any(
+              (k) => !['drive_db', 'mix', 'level_db', 'align'].contains(k))) {
+        return 'Invalid NAM drive settings.';
+      }
+      if (!_inRange(drive['drive_db'], -24, 24) ||
+          !_inRange(drive['mix'], 0, 1) ||
+          !_inRange(drive['level_db'], -24, 24)) {
+        return 'NAM drive settings are out of range.';
+      }
+      if (drive.containsKey('align') && drive['align'] is! bool) {
+        return 'NAM drive align must be on or off.';
+      }
+    }
+    return null;
+  }
+
   String? validate({int depth = 0, List<int>? budget, int? expectedRate}) {
     budget ??= [0, 0];
     try {
@@ -131,7 +207,7 @@ class PatchDocument extends ChangeNotifier {
       var delays = 0;
       for (final raw in nodes) {
         final node = raw as Map;
-        keys(node, {'id', 'inputs', 'processor'});
+        keys(node, {'id', 'inputs', 'processor', 'key'});
         final id = node['id'] as int;
         if (id < 0 || id > 0xffffffff || byId.containsKey(id)) {
           return 'Node IDs must be unique unsigned integers.';
@@ -192,7 +268,10 @@ class PatchDocument extends ChangeNotifier {
             'compressor',
             'eq',
             'gate',
-            'echo'
+            'echo',
+            'dehiss',
+            'demud',
+            'harmony'
           ].contains(kind)) {
             return 'Unsupported native processor.';
           }
@@ -207,8 +286,19 @@ class PatchDocument extends ChangeNotifier {
               'macros',
               'document'
             ],
-            if (kind == 'nam') 'input',
-            if (kind == 'cabinet') 'duration_seconds',
+            if (kind == 'nam') ...['input', 'amp', 'drive', 'eq', 'normalize'],
+            if (kind == 'cabinet') ...[
+              'duration_seconds',
+              'gain_db',
+              'low_cut_hz',
+              'high_cut_hz'
+            ],
+            if (kind == 'dehiss' || kind == 'demud') ...[
+              'threshold_db',
+              'frequency_hz',
+              'range_db'
+            ],
+            if (kind == 'harmony') ...['key', 'scale', 'steps', 'mix'],
             if (kind == 'reverb') ...['decay_seconds', 'mix', 'duck'],
             if (kind == 'compressor') ...[
               'threshold_db',
@@ -298,6 +388,22 @@ class PatchDocument extends ChangeNotifier {
               'hold_ms': [0, 500],
               'release_ms': [5, 1000],
               'range_db': [0, 90]
+            },
+            'dehiss': {
+              'threshold_db': [-100, -30],
+              'frequency_hz': [1500, 8000],
+              'range_db': [0, 40]
+            },
+            'demud': {
+              'threshold_db': [-12, 6],
+              'frequency_hz': [120, 500],
+              'range_db': [0, 12]
+            },
+            'harmony': {
+              'key': [0, 11],
+              'scale': [0, 5],
+              'steps': [-7, 7],
+              'mix': [0, 1]
             },
             'echo': {
               'time_ms': [20, 1800],
@@ -392,6 +498,20 @@ class PatchDocument extends ChangeNotifier {
               }
             }
           }
+          if (kind == 'harmony' &&
+              (native['key'] is! int ||
+                  native['scale'] is! int ||
+                  native['steps'] is! int)) {
+            return 'Harmony key, scale and steps must be whole numbers.';
+          }
+          if (kind == 'cabinet') {
+            final cabError = _checkCabinet(native);
+            if (cabError != null) return cabError;
+          }
+          if (kind == 'nam') {
+            final namError = _checkNam(native);
+            if (namError != null) return namError;
+          }
           if (kind == 'compressor' && native['auto_makeup'] is! bool) {
             return 'Select a compressor makeup mode.';
           }
@@ -439,6 +559,18 @@ class PatchDocument extends ChangeNotifier {
               !['left', 'right', 'average'].contains(native['input'])) {
             return 'Select a NAM input channel.';
           }
+        }
+      }
+      for (final raw in nodes) {
+        final node = raw as Map;
+        if (!node.containsKey('key')) continue;
+        final key = node['key'];
+        if (key is! int ||
+            node['processor']['type'] != 'external' ||
+            key == node['id'] ||
+            !byId.containsKey(key) ||
+            byId[key]!['processor']['type'] == 'output') {
+          return 'Node ${node['id']} listens to a node that cannot be used as a key.';
         }
       }
       budget[1] += delays;
@@ -657,6 +789,7 @@ class _PatchEditorState extends State<PatchEditor> {
             'ring_mod' => 'Ring modulator',
             'slicer' => 'Rhythmic slicer',
             'echo' => 'Delay',
+            'demud' => 'De-mud',
             _ => kind.replaceAll('_', ' '),
           };
     return "${n['id']} · $name".toUpperCase();
@@ -712,7 +845,10 @@ class _PatchEditorState extends State<PatchEditor> {
           'compressor',
           'eq',
           'gate',
-          'echo'
+          'echo',
+          'dehiss',
+          'demud',
+          'harmony'
         ].contains(type);
         _spliceIn(id, {
           'id': id,
@@ -794,6 +930,22 @@ class _PatchEditorState extends State<PatchEditor> {
               'hold_ms': 30.0,
               'release_ms': 200.0,
               'range_db': 25.0
+            },
+            if (type == 'dehiss') ...{
+              'threshold_db': -58.0,
+              'frequency_hz': 4000.0,
+              'range_db': 18.0
+            },
+            if (type == 'demud') ...{
+              'threshold_db': -3.0,
+              'frequency_hz': 250.0,
+              'range_db': 6.0
+            },
+            if (type == 'harmony') ...{
+              'key': 0,
+              'scale': 0,
+              'steps': 2,
+              'mix': .5
             },
             if (type == 'echo') ...{
               'time_ms': 375.0,
@@ -1168,6 +1320,7 @@ class _PatchEditorState extends State<PatchEditor> {
                             doc.processors.remove('$id');
                             for (final n in doc.nodes) {
                               (n['inputs'] as List).remove(id);
+                              if (n['key'] == id) n.remove('key');
                             }
                           })),
               ]),
@@ -1227,6 +1380,78 @@ class _PatchEditorState extends State<PatchEditor> {
                 number(native, 'release_ms', 'Release · ms', 5, 1000),
                 number(native, 'range_db', 'Range · dB', 0, 90),
               ],
+              if (native?['type'] == 'dehiss' ||
+                  native?['type'] == 'demud') ...[
+                number(
+                    native!,
+                    'threshold_db',
+                    'Threshold · dB',
+                    native['type'] == 'dehiss' ? -100 : -12,
+                    native['type'] == 'dehiss' ? -30 : 6),
+                number(
+                    native,
+                    'frequency_hz',
+                    'Frequency · Hz',
+                    native['type'] == 'dehiss' ? 1500 : 120,
+                    native['type'] == 'dehiss' ? 8000 : 500),
+                number(native, 'range_db', 'Range · dB', 0,
+                    native['type'] == 'dehiss' ? 40 : 12),
+              ],
+              if (native?['type'] == 'harmony') ...[
+                DropdownButton<int>(
+                    value: native!['key'] as int,
+                    items: [
+                      for (var i = 0; i < scaleKeyNames.length; i++)
+                        DropdownMenuItem(
+                            value: i, child: Text('Key: ${scaleKeyNames[i]}'))
+                    ],
+                    onChanged: (v) => edit(() => native['key'] = v)),
+                DropdownButton<int>(
+                    value: native['scale'] as int,
+                    items: [
+                      for (var i = 0; i < harmonizerScaleNames.length; i++)
+                        DropdownMenuItem(
+                            value: i,
+                            child: Text('Scale: ${harmonizerScaleNames[i]}'))
+                    ],
+                    onChanged: (v) => edit(() => native['scale'] = v)),
+                DropdownButton<int>(
+                    value: native['steps'] as int,
+                    items: [
+                      for (var i = 0; i < harmonizerIntervalNames.length; i++)
+                        DropdownMenuItem(
+                            value: i - 7,
+                            child:
+                                Text('Interval: ${harmonizerIntervalNames[i]}'))
+                    ],
+                    onChanged: (v) => edit(() => native['steps'] = v)),
+                number(native, 'mix', 'Mix · wet', 0, 1, percent: true),
+              ],
+              if (native?['type'] == 'gate' || native?['type'] == 'harmony')
+                DropdownButton<int?>(
+                    key: ValueKey('listens-$id'),
+                    isExpanded: true,
+                    value: node['key'] as int?,
+                    items: [
+                      const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('Listens to: Its own input')),
+                      for (final other in doc.nodes)
+                        if (other['id'] != id &&
+                            other['processor']['type'] != 'output')
+                          DropdownMenuItem<int?>(
+                              value: other['id'] as int,
+                              child: Text(
+                                  'Listens to: ${other['processor']['type'] == 'input' ? 'Clean guitar (Input)' : label(other as Map)}',
+                                  overflow: TextOverflow.ellipsis)),
+                    ],
+                    onChanged: (v) => edit(() {
+                          if (v == null) {
+                            node.remove('key');
+                          } else {
+                            node['key'] = v;
+                          }
+                        })),
               if (native?['type'] == 'echo') ...[
                 number(native!, 'time_ms', 'Time · ms', 20, 1800),
                 number(native, 'feedback', 'Feedback', 0, .92, percent: true),
@@ -1391,15 +1616,104 @@ class _PatchEditorState extends State<PatchEditor> {
                 ]),
                 if (native['type'] == 'nam')
                   DropdownButton<String>(
+                      isExpanded: true,
                       value: native['input'] as String,
                       items: [
                         for (final v in ['left', 'right', 'average'])
                           DropdownMenuItem(value: v, child: Text('Input: $v'))
                       ],
                       onChanged: (v) => edit(() => native['input'] = v)),
-                if (native['type'] == 'cabinet')
+                if (native['type'] == 'nam') ...[
+                  const Text('ROLE'),
+                  SegmentedButton<String>(
+                      key: ValueKey('nam-role-$id'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 'raw', label: Text('RAW')),
+                        ButtonSegment(value: 'amp', label: Text('AMP')),
+                        ButtonSegment(value: 'drive', label: Text('DRIVE')),
+                      ],
+                      selected: {
+                        native['amp'] is Map
+                            ? 'amp'
+                            : native['drive'] is Map
+                                ? 'drive'
+                                : 'raw'
+                      },
+                      onSelectionChanged: (v) => edit(() {
+                            native.remove('amp');
+                            native.remove('drive');
+                            if (v.first == 'amp') {
+                              native['amp'] = {
+                                'bass_db': 0.0,
+                                'mid_db': 0.0,
+                                'treble_db': 0.0,
+                                'volume_db': 0.0,
+                                'tight_hz': 0.0
+                              };
+                            } else if (v.first == 'drive') {
+                              native['drive'] = {
+                                'drive_db': 0.0,
+                                'mix': 1.0,
+                                'level_db': 0.0,
+                                'align': true
+                              };
+                            }
+                          })),
+                  if (native['amp'] is Map) ...[
+                    number(
+                        native['amp'] as Map, 'bass_db', 'Bass · dB', -12, 12),
+                    number(native['amp'] as Map, 'mid_db', 'Mid · dB', -12, 12),
+                    number(native['amp'] as Map, 'treble_db', 'Treble · dB',
+                        -12, 12),
+                    number(native['amp'] as Map, 'volume_db', 'Volume · dB',
+                        -24, 24),
+                    number(native['amp'] as Map, 'tight_hz',
+                        'Tight · Hz (0 = off)', 0, 300),
+                  ],
+                  if (native['drive'] is Map) ...[
+                    number(native['drive'] as Map, 'drive_db', 'Drive · dB',
+                        -24, 24),
+                    number(native['drive'] as Map, 'mix', 'Mix · wet', 0, 1,
+                        percent: true),
+                    number(native['drive'] as Map, 'level_db', 'Level · dB',
+                        -24, 24),
+                    SwitchListTile(
+                      title: const Text('Align to capture'),
+                      value: (native['drive'] as Map)['align'] != false,
+                      onChanged: (value) =>
+                          edit(() => (native['drive'] as Map)['align'] = value),
+                    ),
+                  ],
+                  SwitchListTile(
+                    title: const Text('Normalize level'),
+                    value: native['normalize'] == true,
+                    onChanged: (value) =>
+                        edit(() => native['normalize'] = value),
+                  ),
+                ],
+                if (native['type'] == 'cabinet') ...[
                   number(native, 'duration_seconds', 'IR length · seconds', .02,
                       1),
+                  number(native, 'gain_db', 'Gain · dB', -24, 12,
+                      fallback: 0.0),
+                  SwitchListTile(
+                    title: const Text('Low cut'),
+                    value: ((native['low_cut_hz'] ?? 0) as num) > 0,
+                    onChanged: (on) =>
+                        edit(() => native['low_cut_hz'] = on ? 80.0 : 0.0),
+                  ),
+                  if (((native['low_cut_hz'] ?? 0) as num) > 0)
+                    number(native, 'low_cut_hz', 'Low cut · Hz', 20, 500),
+                  SwitchListTile(
+                    title: const Text('High cut'),
+                    value: ((native['high_cut_hz'] ?? 0) as num) > 0,
+                    onChanged: (on) =>
+                        edit(() => native['high_cut_hz'] = on ? 8000.0 : 0.0),
+                  ),
+                  if (((native['high_cut_hz'] ?? 0) as num) > 0)
+                    number(native, 'high_cut_hz', 'High cut · Hz', 1000, 20000),
+                ],
               ],
               if (type == 'input')
                 const Text('Stereo source • native sample rate'),
@@ -1436,7 +1750,13 @@ class _PatchEditorState extends State<PatchEditor> {
                       itemBuilder: (_) => [
                             for (final category in <String, List<String>>{
                               'Mixing': ['gain', 'mixer', 'delay'],
-                              'Dynamics & EQ': ['compressor', 'gate', 'eq'],
+                              'Dynamics & EQ': [
+                                'compressor',
+                                'gate',
+                                'eq',
+                                'dehiss',
+                                'demud'
+                              ],
                               'Drive': ['overdrive', 'fuzz'],
                               'Modulation': [
                                 'chorus',
@@ -1449,7 +1769,7 @@ class _PatchEditorState extends State<PatchEditor> {
                                 'envelope_filter',
                                 'bitcrusher'
                               ],
-                              'Pitch': ['transpose', 'octaver'],
+                              'Pitch': ['transpose', 'octaver', 'harmony'],
                               'Amp & cabinet': ['edge_amp', 'nam', 'cabinet'],
                               'Space': ['reverb', 'echo'],
                               'Library': ['my_nodes'],
@@ -1461,18 +1781,20 @@ class _PatchEditorState extends State<PatchEditor> {
                                     value: type,
                                     child: Text(type == 'my_nodes'
                                         ? 'My Nodes'
-                                        : type == 'slicer'
-                                            ? 'RHYTHMIC SLICER'
-                                            : type == 'ring_mod'
-                                                ? 'RING MODULATOR'
-                                                : type == 'echo'
-                                                    ? 'DELAY'
-                                                    : type == 'delay'
-                                                        ? 'DELAY LINE'
-                                                        : type
-                                                            .replaceAll(
-                                                                '_', ' ')
-                                                            .toUpperCase())),
+                                        : type == 'demud'
+                                            ? 'DE-MUD'
+                                            : type == 'slicer'
+                                                ? 'RHYTHMIC SLICER'
+                                                : type == 'ring_mod'
+                                                    ? 'RING MODULATOR'
+                                                    : type == 'echo'
+                                                        ? 'DELAY'
+                                                        : type == 'delay'
+                                                            ? 'DELAY LINE'
+                                                            : type
+                                                                .replaceAll(
+                                                                    '_', ' ')
+                                                                .toUpperCase())),
                             ],
                           ],
                       child: const Padding(

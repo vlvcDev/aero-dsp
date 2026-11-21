@@ -273,6 +273,17 @@ Iterable<_Control> _macroTargets(PatchDocument doc) sync* {
           ('mix', 'Mix', 0, 1, true),
           ('duck', 'Duck', 0, 1, true)
         ],
+      'dehiss' => [
+          ('threshold_db', 'Threshold (dB)', -100, -30, false),
+          ('frequency_hz', 'Frequency (Hz)', 1500, 8000, false),
+          ('range_db', 'Range (dB)', 0, 40, false)
+        ],
+      'demud' => [
+          ('threshold_db', 'Threshold (dB)', -12, 6, false),
+          ('frequency_hz', 'Frequency (Hz)', 120, 500, false),
+          ('range_db', 'Range (dB)', 0, 12, false)
+        ],
+      'harmony' => [('mix', 'Mix', 0, 1, true)],
       'cabinet' => [('duration_seconds', 'Impulse length (s)', .02, 1, false)],
       'fuzz' => [
           ('drive_db', 'Drive (dB)', 0, 36, false),

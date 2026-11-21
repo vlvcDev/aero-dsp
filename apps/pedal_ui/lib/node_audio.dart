@@ -56,6 +56,21 @@ class PatchLiveController extends ChangeNotifier {
       'range_db'
     },
     'echo': {'time_ms', 'feedback', 'mix', 'duck'},
+    'dehiss': {'threshold_db', 'frequency_hz', 'range_db'},
+    'demud': {'threshold_db', 'frequency_hz', 'range_db'},
+    'harmony': {'mix'},
+    'cabinet': {'gain_db'},
+    // Nested amp/drive objects inherit the parent's type when compared;
+    // tight_hz and align stay structural.
+    'nam': {
+      'bass_db',
+      'mid_db',
+      'treble_db',
+      'volume_db',
+      'drive_db',
+      'mix',
+      'level_db'
+    },
     'envelope_filter': {
       'sensitivity',
       'base_hz',

@@ -475,6 +475,53 @@ mod tests {
         assert_eq!(control.status(), (true, false, false));
     }
     #[test]
+    fn nam_amp_knobs_and_keyed_gate_update_live() {
+        let directory = std::env::temp_dir().join(format!("aero-live-nam-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("amp.nam"),
+            r#"{"version":"0.5.0","architecture":"Linear","sample_rate":48000,"config":{"receptive_field":1,"bias":false},"weights":[0.5]}"#,
+        )
+        .unwrap();
+        // Input -> NAM amp -> gate listening to the clean input -> Output.
+        let mut data = serde_json::json!({"version":1,"sample_rate":48000,
+          "graph":{"version":1,"nodes":[
+            {"id":1,"inputs":[],"processor":{"type":"input"}},
+            {"id":3,"inputs":[1],"processor":{"type":"external"}},
+            {"id":4,"inputs":[3],"key":1,"processor":{"type":"external"}},
+            {"id":2,"inputs":[4],"processor":{"type":"output"}}]},
+          "processors":{
+            "3":{"type":"nam","path":"amp.nam","input":"left",
+                 "amp":{"bass_db":0.0,"mid_db":0.0,"treble_db":0.0,"volume_db":0.0}},
+            "4":{"type":"gate","threshold_db":-50.0,"hysteresis_db":6.0,"hold_ms":30.0,"release_ms":200.0,"range_db":25.0}}});
+        let doc: RigDocument = serde_json::from_value(data.clone()).unwrap();
+        let (route, control) = PatchRoute::new(Board, 48000, Arc::new(AtomicBool::new(false)));
+        let mut route = route.without_dc_blocker();
+        let rev = control
+            .submit(Some(doc.prepare(&directory).unwrap()))
+            .unwrap()
+            .to_string();
+        route.process_stereo(&mut [0.; 2048], &mut [[0.; 2]; 2048]);
+        // Nested amp knobs and gate knobs are live; the key stays.
+        data["processors"]["3"]["amp"]["bass_db"] = serde_json::json!(6.0);
+        data["processors"]["4"]["threshold_db"] = serde_json::json!(-40.0);
+        control
+            .update(
+                &rev,
+                &serde_json::from_value(data.clone()).unwrap(),
+                &directory,
+            )
+            .unwrap();
+        // Switching TIGHT on is apply-only.
+        data["processors"]["3"]["amp"]["tight_hz"] = serde_json::json!(120.0);
+        assert!(
+            control
+                .update(&rev, &serde_json::from_value(data).unwrap(), &directory)
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    #[test]
     fn fuzz_latency_is_reported_and_bypass_uses_matching_delay() {
         let document = serde_json::json!({"version":1,"sample_rate":48000,
           "graph":{"version":1,"nodes":[
