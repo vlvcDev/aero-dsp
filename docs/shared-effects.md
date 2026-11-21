@@ -13,6 +13,12 @@ channel of DSP state, its parameter ranges, and how a live change applies.
 | `Delay` | DELAY | `echo` (a graph `delay` is a plain delay line) |
 | `Reverb` | REVERB | `reverb` (`mix` defaults to 1, a wet return) |
 | `octaver::Octaver` | OCTAVER | `octaver` |
+| `dehiss::Dehiss` (stereo-linked) | DEHISS | `dehiss` |
+| `demud::Demud` (stereo-linked) | DE-MUD | `demud` |
+| `harmonizer::Harmonizer` (stereo-linked) | HARMONY (tracks the clean input) | `harmony` (tracks its key input, or its own input) |
+| `NamEqProcessor` + `AmpControlProcessor` | NAM amp slot | `nam` with `amp` (+ optional `eq`, `normalize`) |
+| `NamEqProcessor` + `PedalControlProcessor` | NAM drive slot | `nam` with `drive` (+ optional `eq`, `normalize`) |
+| `cabinet::CabinetProcessor` | CAB IR | `cabinet` (+ `gain_db`, `low_cut_hz`, `high_cut_hz`) |
 
 - **Pedalboard** (`effects.rs`): `EffectChainProcessor` holds one unit per
   effect per channel and copies its atomic controls into the unit every block
@@ -21,6 +27,13 @@ channel of DSP state, its parameter ranges, and how a live change applies.
   as a graph node; live tweaks go through `Unit::set`, which validates.
 
 So a fix, a new parameter, or a change of sound in a unit reaches both.
+
+## Key inputs
+
+A graph node can name a `key`: another node it listens to without
+processing (a sidechain), latency-aligned with its inputs. The pedalboard's
+gate and harmony listen to the clean guitar while acting after the amp; in
+a graph that's a `gate` or `harmony` after the amp with `"key": <input id>`.
 
 ## Keeping it that way
 
@@ -34,10 +47,12 @@ So a fix, a new parameter, or a change of sound in a unit reaches both.
 
 ## Not shared yet
 
-These still exist only on the pedalboard, or are built differently in the
-two places: DEHISS, DE-MUD, HARMONY, the looper, and the NAM drive/amp and
-cab IR stages (the pedalboard's amp has tone-stack EQ, TIGHT, volume and
-level matching that Patch Lab's `nam` node doesn't). The pedalboard's fixed
-order and single drive → amp → cab chain also differ from Patch Lab's free
-graph. Folding those in, and eventually running the pedalboard itself as a
-graph, would make the two fully identical.
+- Rig-level stages that wrap the whole pedalboard rather than one effect:
+  input calibration (reference level, trim, the drive-to-amp hand-off),
+  rig level, the safety DC blocker/limiter, master bypass, and the looper.
+  Phase 2 puts these around the graph's output (and input) instead.
+- The pedalboard's fixed order and its single drive -> amp -> cab chain.
+- Measured equivalence: the effects above give identical samples on both
+  sides; the full NAM amp + EQ + level matching + cab rig agrees with the
+  same Patch Lab document to within float rounding (about -92 dB worst),
+  from the rig's bypass/calibration plumbing multiplying by 1.0.
