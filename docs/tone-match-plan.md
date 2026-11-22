@@ -3,7 +3,8 @@
 Rebuild the tone of a guitar recording as an aero-dsp rig, by matching it
 note for note against your own playing.
 
-Status: **plan**, version 1 scope. Nothing is built yet.
+Status: **plan**. Version 1 is the first build; version 2 (training the rig)
+follows if version 1 leaves a gap. Nothing is built yet.
 
 ## The idea in one paragraph
 
@@ -245,6 +246,80 @@ UI, so the hard question, whether the matching works, is answered first.
 | Reverb or delay is not readable (no clean stops) | Leave them at the estimate from other snippets or off, and say so |
 | Too slow on the Pi | Desktop first; on the Pi it runs in the background, with a smaller capture pool and fewer refinement steps |
 
+## Version 2: train the rig (differentiable refinement)
+
+The graph can be treated like a small neural network whose weights are the
+rig's real controls: render the clean DI through it, compare with the target,
+work out how the difference changes with each control, nudge every control
+downhill, repeat. This is differentiable DSP, or gray-box modelling (review:
+[arXiv 2308.15422](https://arxiv.org/pdf/2308.15422); blind effect estimation
+with it: [Peladeau & Peeters](https://arxiv.org/html/2310.11781v1),
+[TAPE](https://arxiv.org/pdf/2610.40759)). Unlike a black-box model, the result
+is still a rig you can edit, because the "weights" are knobs.
+
+It **adds a stage** to version 1; it does not replace the search.
+
+1. **Search picks what can't be learned:** structure, capture, cab (version 1,
+   stages 1 to 3).
+2. **Gradients tune every continuous control together:** input level, tone
+   stack, amp EQ, TIGHT, cab cuts, compressor, reverb and delay mix. Delay time
+   and reverb decay stay at their tail estimates (stage 1) and are only
+   fine-tuned, because their gradients point nowhere until they're close.
+3. **Learned nodes absorb what's left (optional):** new node types designed to
+   be trained, cheap enough to run live:
+   - **Learned EQ:** a high-resolution filter (dozens of bands) for mic,
+     room and guitar differences the regular EQ can't reach.
+   - **Learned waveshaper:** a smooth curve before or after a capture, to nudge
+     distortion character.
+
+   They appear on the board and in advanced mode like any node, with a
+   readable summary, and can be switched off to hear what they add.
+
+### How
+
+- **A differentiable twin in Python.** Our DSP is Rust without automatic
+  differentiation, so each unit used by Tone Match gets a twin in PyTorch (or
+  JAX) in the catalog service, which already has a Python environment. Each
+  twin is **proved against the Rust render** before it's trusted, the same way
+  the graph was proved against the classic chain (`tests/unit_golden.rs`). The
+  alternative, Rust's experimental `#[autodiff]` (Enzyme, nightly only), is
+  worth revisiting if it stabilises.
+- **NAM captures stay frozen** at first: the twin runs the capture's WaveNet
+  forward and passes gradients through it to the controls in front of it.
+  Fine-tuning a capture itself overfits a few seconds of audio easily; if ever
+  tried, only with a tiny step size and a check on held-out snippets.
+- **Recursive parts** (compressor envelope, IIR filters, delay feedback) are
+  slow and unstable to backpropagate through sample by sample. We use the
+  known workarounds: frequency-domain filter responses for EQ and filters,
+  shortened backpropagation through time for envelopes, and smooth stand-ins
+  for hard decisions (the gate's open/closed).
+- **The loss depends on the data:**
+  - *Note-matched snippets* (you played it, not them): timing and picking
+    differ, so compare time-averaged spectra, envelopes and the distortion
+    profile, which are differentiable too.
+  - *Exact pairs* (Riff Vault takes, a reamp of the same DI): frame-by-frame
+    multi-resolution STFT distance, which trains much more strongly.
+- **The final word stays with the Rust render and your ears:** the trained
+  settings are written back to the rig, rendered by the real engine, scored,
+  and offered through the blind check like any other candidate.
+
+### When it pays off
+
+With version 1's 20 to 40 continuous controls, CMA-ES should do about as well
+with far less machinery. Gradients win when there are many parameters: learned
+nodes, many nodes at once, or (cautiously) captures. So version 2 is worth
+building once version 1 shows a consistent gap that the regular controls can't
+close; the Riff Vault evaluation measures exactly that gap.
+
+### Milestones (version 2)
+
+1. **Twins and their proof.** Differentiable twins of gain, tone stack, amp EQ,
+   cab cuts and reverb/delay mix, each matched against Rust renders.
+2. **Gradient refinement** after the version 1 search, compared with CMA-ES on
+   the Riff Vault takes (score, audio distance, time).
+3. **Learned EQ and waveshaper nodes** in the engine (Rust, real-time) and the
+   twin, then trained on the takes where a gap remains; judged by blind A/B.
+
 ## Open questions
 
 - Should results be allowed to become **custom patches** (for example, two
@@ -252,6 +327,8 @@ UI, so the hard question, whether the matching works, is answered first.
   stays on the board.
 - When version 2 searches **TONE3000**, captures download during the search,
   which needs your TONE3000 login and network access. Opt-in per search?
-- Should a version 2 add a **learned first guess** (a small network trained on
-  renders of our own captures, in the spirit of TAPE) to make the search faster?
-  Only if search time turns out to be the bottleneck.
+- Should a later version add a **learned first guess** (a small network trained
+  on renders of our own captures, in the spirit of TAPE) to make the search
+  faster? Only if search time turns out to be the bottleneck.
+- PyTorch or JAX for the differentiable twin? PyTorch has the larger audio
+  ecosystem (auraloss, torchaudio); JAX is faster for small custom kernels.
