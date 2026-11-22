@@ -14,7 +14,10 @@ void expectNoOverlap(Map<int, Offset> positions) {
     for (var j = i + 1; j < entries.length; j++) {
       final a = entries[i].value;
       final b = entries[j].value;
-      expect((a.dx - b.dx).abs() >= 220 || (a.dy - b.dy).abs() >= 132, isTrue,
+      expect(
+          (a.dx - b.dx).abs() >= patchNodeWidth ||
+              (a.dy - b.dy).abs() >= patchNodeHeight,
+          isTrue,
           reason: '${entries[i].key} overlaps ${entries[j].key}');
     }
   }

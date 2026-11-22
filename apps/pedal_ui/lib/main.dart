@@ -28,6 +28,7 @@ part 'help.dart';
 part 'tone_lab.dart';
 part 'board.dart';
 part 'board_view.dart';
+part 'node_face.dart';
 part 'deck_panels.dart';
 part 'deck_sliders.dart';
 part 'deck_graphs.dart';

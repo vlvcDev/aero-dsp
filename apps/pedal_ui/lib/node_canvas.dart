@@ -1,5 +1,18 @@
 part of 'main.dart';
 
+/// A node card on the canvas (compact: icon tile, name, summary).
+const patchNodeWidth = 240.0;
+const patchNodeHeight = 66.0;
+
+/// Where cables meet a node: its input on the left edge, its output on the
+/// right, both at mid-height.
+const patchInputAnchor = Offset(0, patchNodeHeight / 2);
+const patchOutputAnchor = Offset(patchNodeWidth, patchNodeHeight / 2);
+
+/// Column and row pitch of the automatic layout (room for cables between).
+const patchColumnPitch = patchNodeWidth + 64;
+const patchRowPitch = patchNodeHeight + 46;
+
 /// Signal-flow columns, parallel rows, and wrapped bands for long chains.
 /// Works on incomplete drafts too; it never changes audio connections.
 Map<int, Offset> arrangePatchNodes(List nodes, {int columns = 6}) {
@@ -56,11 +69,11 @@ Map<int, Offset> arrangePatchNodes(List nodes, {int columns = 6}) {
     for (var column = 0; column < band.length; column++) {
       final layer = band[column];
       for (var row = 0; row < layer.length; row++) {
-        positions[layer[row]] = Offset(
-            32 + column * 300, top + ((height - layer.length) / 2 + row) * 200);
+        positions[layer[row]] = Offset(32 + column * patchColumnPitch,
+            top + ((height - layer.length) / 2 + row) * patchRowPitch);
       }
     }
-    top += height * 200 + 100;
+    top += height * patchRowPitch + 60;
   }
   return positions;
 }
@@ -87,8 +100,11 @@ class PatchCanvas extends StatefulWidget {
 
 class _PatchCanvasState extends State<PatchCanvas> {
   static const _extent = 6000.0;
-  static const _width = 220.0;
-  static const _height = 132.0;
+  static const _width = patchNodeWidth;
+  static const _height = patchNodeHeight;
+
+  /// Sockets reach this far past the card's edges (their touch area).
+  static const _reach = 18.0;
   final _view = TransformationController();
   final _viewport = GlobalKey();
   int? _connecting;
@@ -183,13 +199,21 @@ class _PatchCanvasState extends State<PatchCanvas> {
   Widget socket(int id, bool output) {
     final active = output && _connecting == id;
     final icon = Container(
-        width: 48,
-        height: 44,
+        width: _reach * 2,
+        height: _reach * 2,
         alignment: Alignment.center,
-        child: Icon(
-            output ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-            size: 24,
-            color: active ? LostChrome.lime : LostChrome.ice));
+        child: Container(
+          width: 16,
+          height: 16,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: output
+                ? (active ? LostChrome.lime : LostChrome.ice)
+                : LostChrome.midnight,
+            border: Border.all(
+                color: active ? LostChrome.lime : LostChrome.ice, width: 2.5),
+          ),
+        ));
     if (output) {
       return Draggable<int>(
         key: ValueKey('patch-output-$id'),
@@ -241,19 +265,166 @@ class _PatchCanvasState extends State<PatchCanvas> {
     );
   }
 
+  /// One node: the card (drag to move, tap to edit) with its sockets on
+  /// the edges.
+  Widget _node(
+      Map node, BoardView view, double canvasWidth, double canvasHeight) {
+    final doc = widget.document;
+    final id = node['id'] as int;
+    final type = node['processor']['type'];
+    final face = nodeFace(doc, node, view: view);
+    final selected = widget.selected == id;
+    final card = Opacity(
+      opacity: face.on ? 1 : .55,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          color: const Color(0xff0d2a55),
+          border: Border.all(
+              color:
+                  selected ? LostChrome.lime : face.color.withValues(alpha: .9),
+              width: selected ? 2.5 : 1.5),
+          boxShadow: selected
+              ? const [BoxShadow(color: Color(0x66c9ff68), blurRadius: 14)]
+              : null,
+        ),
+        child: Row(children: [
+          Container(
+            width: 62,
+            decoration: BoxDecoration(
+              borderRadius:
+                  const BorderRadius.horizontal(left: Radius.circular(12)),
+              gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(face.color, Colors.white, .18)!,
+                    face.color
+                  ]),
+            ),
+            child: Icon(face.icon, size: 34, color: Colors.white),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Flexible(
+                      child: Text(face.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: LostChrome.pearl,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13,
+                              letterSpacing: .6)),
+                    ),
+                    if (face.number != null) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                            color: LostChrome.lime,
+                            borderRadius: BorderRadius.circular(8)),
+                        child: Text('#${face.number}',
+                            style: const TextStyle(
+                                color: LostChrome.navy,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900)),
+                      ),
+                    ],
+                  ]),
+                  if (face.summary.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(face.summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: LostChrome.ice, fontSize: 10.5)),
+                  ],
+                ]),
+          ),
+          if (face.switchable)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Container(
+                width: 9,
+                height: 9,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: face.on ? LostChrome.lime : const Color(0xff27405f),
+                  boxShadow: face.on
+                      ? const [BoxShadow(color: LostChrome.lime, blurRadius: 6)]
+                      : null,
+                ),
+              ),
+            )
+          else
+            const SizedBox(width: 12),
+        ]),
+      ),
+    );
+    return Stack(clipBehavior: Clip.none, children: [
+      Positioned(
+        left: _reach,
+        top: 0,
+        width: _width,
+        height: _height,
+        child: Semantics(
+          label: widget.label(node),
+          child: Draggable<Offset>(
+            key: ValueKey('patch-handle-$id'),
+            data: doc.positions[id],
+            onDragStarted: widget.onMoveStart,
+            feedback: const SizedBox.shrink(),
+            dragAnchorStrategy: (_, __, global) {
+              _grab = world(global) - doc.positions[id]!;
+              return Offset.zero;
+            },
+            onDragUpdate: (d) => setState(() {
+              final position = world(d.globalPosition) - _grab;
+              doc.positions[id] = Offset(
+                  position.dx.clamp(16, canvasWidth - _width - 16),
+                  position.dy.clamp(16, canvasHeight - _height - 16));
+            }),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => widget.onSelect(id),
+                  child: card),
+            ),
+          ),
+        ),
+      ),
+      if (type != 'input')
+        Positioned(
+            left: 0, top: _height / 2 - _reach, child: socket(id, false)),
+      if (type != 'output')
+        Positioned(
+            right: 0, top: _height / 2 - _reach, child: socket(id, true)),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final doc = widget.document;
     for (var i = 0; i < doc.nodes.length; i++) {
       final id = doc.nodes[i]['id'] as int;
       doc.positions.putIfAbsent(
-          id, () => Offset(32 + (i % 8) * 300, 32 + (i ~/ 8) * 210));
+          id,
+          () => Offset(
+              32 + (i % 8) * patchColumnPitch, 32 + (i ~/ 8) * patchRowPitch));
     }
     final positions = <int, Offset>{
       for (final node in doc.nodes)
         node['id'] as int: doc.positions[node['id']]!,
     };
     final routes = routesFor(positions, _edges);
+    final view = BoardView.fromDocument(doc.data);
     var canvasWidth = positions.values.fold(
         _extent, (size, position) => math.max(size, position.dx + _width + 32));
     var canvasHeight = positions.values.fold(_extent,
@@ -280,7 +451,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
         Expanded(
             child: Text(
                 _connecting == null
-                    ? 'Drag titles to move • connect sockets • tap a node to edit'
+                    ? 'Drag a node to move it • drag from an output dot to an input to connect • tap a node to edit'
                     : 'Choose an input socket',
                 style: const TextStyle(color: LostChrome.ice, fontSize: 12))),
         if (_connecting != null)
@@ -317,111 +488,12 @@ class _PatchCanvasState extends State<PatchCanvas> {
                         for (final node in doc.nodes)
                           Positioned(
                               key: ValueKey('patch-node-${node['id']}'),
-                              left: positions[node['id']]!.dx,
+                              left: positions[node['id']]!.dx - _reach,
                               top: positions[node['id']]!.dy,
-                              width: _width,
+                              width: _width + _reach * 2,
                               height: _height,
-                              child: Material(
-                                  color: Colors.transparent,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(16),
-                                        border: Border.all(
-                                            color: widget.selected == node['id']
-                                                ? LostChrome.lime
-                                                : LostChrome.ice),
-                                        gradient: const LinearGradient(
-                                            begin: Alignment.topLeft,
-                                            end: Alignment.bottomRight,
-                                            colors: [
-                                              LostChrome.cobalt,
-                                              LostChrome.navy
-                                            ])),
-                                    child: Column(children: [
-                                      Draggable<Offset>(
-                                          key: ValueKey(
-                                              'patch-handle-${node['id']}'),
-                                          data: doc.positions[node['id']],
-                                          onDragStarted: widget.onMoveStart,
-                                          feedback: const SizedBox.shrink(),
-                                          dragAnchorStrategy: (_, __, global) {
-                                            _grab = world(global) -
-                                                doc.positions[node['id']]!;
-                                            return Offset.zero;
-                                          },
-                                          onDragUpdate: (d) => setState(() {
-                                                final position =
-                                                    world(d.globalPosition) -
-                                                        _grab;
-                                                doc.positions[
-                                                        node['id'] as int] =
-                                                    Offset(
-                                                        position.dx.clamp(
-                                                            16,
-                                                            canvasWidth -
-                                                                _width -
-                                                                16),
-                                                        position.dy.clamp(
-                                                            16,
-                                                            canvasHeight -
-                                                                _height -
-                                                                16));
-                                              }),
-                                          child: GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
-                                              onTap: () => widget
-                                                  .onSelect(node['id'] as int),
-                                              child: SizedBox(
-                                                  height: 48,
-                                                  child: Row(children: [
-                                                    const SizedBox(width: 10),
-                                                    const Icon(
-                                                        Icons.drag_indicator,
-                                                        size: 18),
-                                                    const SizedBox(width: 8),
-                                                    Expanded(
-                                                        child: Text(
-                                                            widget.label(
-                                                                node as Map),
-                                                            style: const TextStyle(
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold,
-                                                                color: LostChrome
-                                                                    .pearl)))
-                                                  ])))),
-                                      SizedBox(
-                                          height: 44,
-                                          child: Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment
-                                                      .spaceBetween,
-                                              children: [
-                                                if (node['processor']['type'] !=
-                                                    'input')
-                                                  socket(
-                                                      node['id'] as int, false)
-                                                else
-                                                  const SizedBox(width: 48),
-                                                const Text('STEREO',
-                                                    style: TextStyle(
-                                                        color: LostChrome.ice,
-                                                        fontSize: 10)),
-                                                if (node['processor']['type'] !=
-                                                    'output')
-                                                  socket(
-                                                      node['id'] as int, true)
-                                                else
-                                                  const SizedBox(width: 48),
-                                              ])),
-                                      SizedBox(
-                                          height: 38,
-                                          child: TextButton(
-                                              onPressed: () => widget
-                                                  .onSelect(node['id'] as int),
-                                              child: const Text('CONTROLS'))),
-                                    ]),
-                                  ))),
+                              child: _node(node as Map, view, canvasWidth,
+                                  canvasHeight)),
                       ])),
                 ),
               ))),
@@ -463,7 +535,7 @@ class _PatchCablePainter extends CustomPainter {
     final from = positions[connecting];
     if (from != null && pointer != null) {
       paint.color = LostChrome.lime;
-      cable(from + const Offset(196, 70), pointer!);
+      cable(from + patchOutputAnchor, pointer!);
     }
   }
 

@@ -8,8 +8,8 @@ void main() {
   void checkRoute(Map<int, Offset> nodes, int from, int to) {
     final path = routePatchCable(nodes, from, to);
     final metric = path.computeMetrics().single;
-    final start = nodes[from]! + const Offset(196, 70);
-    final end = nodes[to]! + const Offset(24, 70);
+    final start = nodes[from]! + patchOutputAnchor;
+    final end = nodes[to]! + patchInputAnchor;
     expect(metric.getTangentForOffset(0)!.position, start);
     expect((metric.getTangentForOffset(metric.length)!.position - end).distance,
         lessThan(.1));
@@ -17,7 +17,10 @@ void main() {
       final p = metric.getTangentForOffset(d)!.position;
       for (final entry in nodes.entries) {
         if (entry.key == from || entry.key == to) continue;
-        expect((entry.value & const Size(220, 132)).inflate(10).contains(p),
+        expect(
+            (entry.value & const Size(patchNodeWidth, patchNodeHeight))
+                .inflate(10)
+                .contains(p),
             isFalse,
             reason: 'Cable intersects node ${entry.key} at $p');
       }
@@ -47,50 +50,50 @@ void main() {
   }
 
   test('retains the ordinary curve between unobstructed ports', () {
-    const nodes = {0: Offset(32, 32), 1: Offset(332, 32)};
+    const nodes = {0: Offset(32, 32), 1: Offset(32 + patchColumnPitch, 32)};
     final metric = routePatchCable(nodes, 0, 1).computeMetrics().single;
-    expect(metric.length, closeTo(128, .1));
+    expect(metric.length, closeTo(patchColumnPitch - patchNodeWidth, .1));
     checkRoute(nodes, 0, 1);
   });
   test('routes dry bypass around the effect node', () {
-    expectBends(
-        const {0: Offset(32, 32), 1: Offset(332, 32), 2: Offset(632, 32)},
-        0,
-        2,
-        4);
+    expectBends({
+      0: Offset(32, 32),
+      1: Offset(32 + patchColumnPitch, 32),
+      2: Offset(32 + 2 * patchColumnPitch, 32)
+    }, 0, 2, 4);
   });
   test('routes around multiple obstacles', () {
-    checkRoute(const {
+    checkRoute({
       0: Offset(32, 32),
-      1: Offset(332, 32),
-      2: Offset(632, 32),
-      3: Offset(932, 32)
+      1: Offset(32 + patchColumnPitch, 32),
+      2: Offset(32 + 2 * patchColumnPitch, 32),
+      3: Offset(32 + 3 * patchColumnPitch, 32)
     }, 0, 3);
   });
   test('uses one outside lane around staggered blockers after small moves', () {
     for (final shift in [0.0, 1.0, 3.0, 6.0]) {
       expectBends({
         0: const Offset(32, 32),
-        1: Offset(332, 32 + shift),
-        2: Offset(632, 62 - shift),
-        3: const Offset(932, 32),
+        1: Offset(32 + patchColumnPitch, 32 + shift),
+        2: Offset(32 + 2 * patchColumnPitch, 62 - shift),
+        3: Offset(32 + 3 * patchColumnPitch, 32),
       }, 0, 3, 4);
     }
   });
   test('keeps an unobstructed slightly offset connection smooth', () {
-    const nodes = {0: Offset(32, 32), 1: Offset(332, 35)};
+    const nodes = {0: Offset(32, 32), 1: Offset(32 + patchColumnPitch, 35)};
     final metric = routePatchCable(nodes, 0, 1).computeMetrics().single;
-    expect(metric.length, lessThan(129));
+    expect(metric.length, lessThan(patchColumnPitch - patchNodeWidth + 1));
     checkRoute(nodes, 0, 1);
   });
   test('routes wrapped connections around unrelated nodes', () {
-    expectBends(const {
+    expectBends({
       0: Offset(32, 32),
-      1: Offset(332, 32),
-      2: Offset(632, 32),
-      3: Offset(32, 232),
-      4: Offset(332, 232),
-      5: Offset(632, 232)
+      1: Offset(32 + patchColumnPitch, 32),
+      2: Offset(32 + 2 * patchColumnPitch, 32),
+      3: Offset(32, 32 + patchRowPitch),
+      4: Offset(32 + patchColumnPitch, 32 + patchRowPitch),
+      5: Offset(32 + 2 * patchColumnPitch, 32 + patchRowPitch)
     }, 2, 3, 4);
   });
   test('returns an empty path for missing nodes', () {

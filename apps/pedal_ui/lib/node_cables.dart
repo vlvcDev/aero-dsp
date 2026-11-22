@@ -5,14 +5,14 @@ Path routePatchCable(Map<int, Offset> positions, int source, int destination) {
   final from = positions[source];
   final to = positions[destination];
   if (from == null || to == null) return Path();
-  final start = from + const Offset(196, 70);
-  final end = to + const Offset(24, 70);
+  final start = from + patchOutputAnchor;
+  final end = to + patchInputAnchor;
   final reach = math.max(60.0, (end.dx - start.dx).abs() * .45);
   final direct = Path()
     ..moveTo(start.dx, start.dy)
     ..cubicTo(
         start.dx + reach, start.dy, end.dx - reach, end.dy, end.dx, end.dy);
-  Rect nodeRect(Offset p) => p & const Size(220, 132);
+  Rect nodeRect(Offset p) => p & const Size(patchNodeWidth, patchNodeHeight);
   final otherRects = positions.entries
       .where((entry) => entry.key != source && entry.key != destination)
       .map((entry) => nodeRect(entry.value).inflate(12))
@@ -45,7 +45,7 @@ Path routePatchCable(Map<int, Offset> positions, int source, int destination) {
   // clearance around every rectangle allows corners to be rounded safely.
   final obstacles =
       positions.values.map((p) => nodeRect(p).inflate(18)).toList();
-  final a = Offset(from.dx + 238, start.dy);
+  final a = Offset(from.dx + patchNodeWidth + 18, start.dy);
   final b = Offset(to.dx - 18, end.dy);
   final xs = <double>{a.dx, b.dx};
   final ys = <double>{a.dy, b.dy};
