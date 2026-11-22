@@ -1291,7 +1291,7 @@ class _RigScreenState extends State<RigScreen> {
                           data: IconButtonThemeData(
                             style: IconButton.styleFrom(
                               // The Pi's 480px-wide touch display needs all primary
-                              // controls in one row, including Daily Drill.
+                              // controls in one row.
                               minimumSize: Size.square(compactHeader ? 34 : 48),
                               padding: EdgeInsets.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1370,23 +1370,16 @@ class _RigScreenState extends State<RigScreen> {
                                         color: LostChrome.lime),
                                   ),
                                 const SizedBox(width: 8),
-                                IconButton(
-                                  tooltip: 'Tuner (T)',
-                                  onPressed:
-                                      _engine.connected ? _showTuner : null,
-                                  icon: Icon(
-                                    Icons.speed,
-                                    color: _engine.tunerEnabled
-                                        ? LostChrome.lime
-                                        : null,
+                                // The tuner lives in PRACTICE (and on T); this
+                                // only shows while it's running.
+                                if (_engine.tunerEnabled)
+                                  IconButton(
+                                    tooltip: 'Tuner is on (T)',
+                                    onPressed:
+                                        _engine.connected ? _showTuner : null,
+                                    icon: const Icon(Icons.speed,
+                                        color: LostChrome.lime),
                                   ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Daily Drill',
-                                  onPressed: () =>
-                                      _openPractice(PracticeSection.drill),
-                                  icon: const Icon(Icons.school_outlined),
-                                ),
                                 IconButton(
                                   tooltip: 'AI Tone Maker',
                                   onPressed: _showToneMaker,
@@ -2450,15 +2443,6 @@ class _RigScreenState extends State<RigScreen> {
         // The next engine connection starts with the tuner disabled.
       }
     }
-  }
-
-  /// The PRACTICE workspace at [section].
-  void _openPractice(PracticeSection section) {
-    setState(() {
-      _chordsWorkspace = true;
-      _tracksWorkspace = false;
-    });
-    _practice.currentState?.show(section);
   }
 
   /// Tone Lab on the take used last (a recording, a Riff Vault take, or the
