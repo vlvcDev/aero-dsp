@@ -20,8 +20,12 @@ class PatchDocument extends ChangeNotifier {
     assetDirectory = directory;
     final ids = {for (final n in nodes) n['id'] as int};
     positions.removeWhere((id, _) => !ids.contains(id));
-    if (ids.any((id) => !positions.containsKey(id))) {
+    final fresh = ids.where((id) => !positions.containsKey(id)).length;
+    if (fresh > 0) {
       final arranged = arrangePatchNodes(nodes);
+      // Mostly new (the first load, a preset): lay it all out in signal
+      // order; a few new nodes go in among the ones you placed.
+      if (fresh * 2 > ids.length) positions.clear();
       for (final id in ids) {
         if (arranged[id] case final at?) positions.putIfAbsent(id, () => at);
       }
@@ -729,8 +733,12 @@ class PatchEditor extends StatefulWidget {
       this.client,
       this.library,
       this.sync,
-      this.legacyDraft});
+      this.legacyDraft,
+      this.onSimple});
   final PatchDocument document;
+
+  /// Shows the ADVANCED toggle (on here); back to the simple pedalboard.
+  final VoidCallback? onSimple;
 
   /// Shared with the board, which edits the same rig; this editor leaves it
   /// running when it closes. Made here when [client] is given without one.
@@ -773,9 +781,9 @@ class _PatchEditorState extends State<PatchEditor> {
     final ok = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-              title: const Text('Back to the pedalboard?'),
+              title: const Text('Discard the custom patch?'),
               content: const Text(
-                  "This patch can't be shown as a pedalboard. Going back plays your pedalboard again; save the patch as a preset first to keep it."),
+                  "This rig can't be shown as simple pedals. Discarding it plays your last simple pedalboard again; save it as a preset first to keep it."),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(context, false),
@@ -783,7 +791,7 @@ class _PatchEditorState extends State<PatchEditor> {
                 FilledButton(
                     key: const Key('confirm-back-to-board'),
                     onPressed: () => Navigator.pop(context, true),
-                    child: const Text('Back to pedalboard')),
+                    child: const Text('Discard custom patch')),
               ],
             ));
     if (ok != true || !mounted) return;
@@ -830,7 +838,7 @@ class _PatchEditorState extends State<PatchEditor> {
         key: const Key('legacy-draft-banner'),
         backgroundColor: LostChrome.ocean,
         content: const Text(
-            'Your Patch Lab draft from before is saved. Open it to play it, then save it as a preset to keep it.',
+            'Your advanced-mode draft from before is saved. Open it to play it, then save it as a preset to keep it.',
             style: TextStyle(color: LostChrome.pearl)),
         actions: [
           TextButton(
@@ -851,13 +859,14 @@ class _PatchEditorState extends State<PatchEditor> {
                 child: Chip(
                     key: const Key('rig-kind-chip'),
                     visualDensity: VisualDensity.compact,
-                    label: Text(sync.custom ? 'CUSTOM PATCH' : 'PEDALBOARD'))),
+                    label:
+                        Text(sync.custom ? 'CUSTOM PATCH' : 'SIMPLE PEDALS'))),
             if (sync.custom)
               TextButton.icon(
                   key: const Key('back-to-board'),
                   onPressed: _backToBoard,
                   icon: const Icon(Icons.dashboard_outlined),
-                  label: const Text('BACK TO PEDALBOARD')),
+                  label: const Text('DISCARD CUSTOM PATCH')),
             Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Text(sync.status,
@@ -1813,14 +1822,26 @@ class _PatchEditorState extends State<PatchEditor> {
       final compact = constraints.maxHeight < 350;
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (_legacy != null && _sync != null) _legacyBanner(_legacy!),
-        if (!compact)
+        if (!compact || widget.onSimple != null)
           Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                  widget.client == null
-                      ? 'OFFLINE PATCH LAB — export JSON to keep your draft.'
-                      : 'This is your rig: every edit plays on the guitar. Save a preset to keep it.',
-                  style: const TextStyle(color: LostChrome.ice))),
+              padding: EdgeInsets.fromLTRB(
+                  12, compact ? 4 : 10, 12, compact ? 4 : 10),
+              child: Row(children: [
+                Expanded(
+                  child: compact
+                      ? const SizedBox.shrink()
+                      : Text(
+                          widget.client == null
+                              ? 'OFFLINE — export JSON to keep your draft.'
+                              : 'Every node of your rig: every edit plays on the guitar. Save a preset to keep it.',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: LostChrome.ice)),
+                ),
+                if (widget.onSimple != null)
+                  AdvancedToggle(
+                      value: true, onChanged: (_) => widget.onSimple!()),
+              ])),
         Scrollbar(
             controller: _toolbarScroll,
             thumbVisibility: true,
@@ -1897,7 +1918,7 @@ class _PatchEditorState extends State<PatchEditor> {
                       icon: const Icon(Icons.play_circle_outline),
                       label: const Text('Preview'),
                       onPressed: () => showAeroControlBay<void>(context,
-                          title: 'PATCH PREVIEW',
+                          title: 'PREVIEW',
                           icon: Icons.graphic_eq,
                           child: SingleChildScrollView(
                               child: PatchAudioControls(
@@ -1956,7 +1977,7 @@ class _PatchEditorState extends State<PatchEditor> {
         Padding(
             padding: EdgeInsets.symmetric(
                 horizontal: 12, vertical: compact ? 2 : 12),
-            child: Text(error ?? 'Routing valid • ready for offline rendering',
+            child: Text(error ?? 'Routing valid',
                 maxLines: compact ? 1 : null,
                 overflow: compact ? TextOverflow.ellipsis : null,
                 style: TextStyle(

@@ -631,17 +631,11 @@ class _WorkspaceTabs extends StatelessWidget {
     required this.onTracks,
     required this.chordsSelected,
     required this.onChords,
-    required this.patchSelected,
-    required this.patchActive,
-    required this.onPatch,
   });
 
   final bool compact;
   final bool tracksSelected;
   final bool chordsSelected;
-  final bool patchSelected;
-  final bool patchActive;
-  final VoidCallback onPatch;
   final VoidCallback onChords;
   final VoidCallback onPedalboard;
   final VoidCallback onTracks;
@@ -658,18 +652,11 @@ class _WorkspaceTabs extends StatelessWidget {
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           _WorkspaceTabButton(
-            selected: !tracksSelected && !chordsSelected && !patchSelected,
+            selected: !tracksSelected && !chordsSelected,
             compact: compact,
             icon: Icons.electric_bolt_rounded,
             label: 'PEDALS',
             onTap: onPedalboard,
-          ),
-          _WorkspaceTabButton(
-            selected: patchSelected,
-            compact: compact,
-            icon: Icons.account_tree_outlined,
-            label: patchActive ? 'PATCH • CUSTOM' : 'PATCH',
-            onTap: onPatch,
           ),
           _WorkspaceTabButton(
             selected: tracksSelected,
@@ -1110,7 +1097,9 @@ class _RigScreenState extends State<RigScreen> {
   bool _previewPlaying = false;
   bool _tracksWorkspace = false;
   bool _chordsWorkspace = false;
-  bool _patchWorkspace = false;
+
+  /// The pedals screen shows every node (advanced) instead of pedals.
+  bool _advanced = false;
 
   /// The rig, as the graph document the engine plays: the board and Patch
   /// Lab are both views of it, kept in step with the engine by [_rigSync].
@@ -1319,26 +1308,15 @@ class _RigScreenState extends State<RigScreen> {
                                   compact: compactHeader,
                                   tracksSelected: _tracksWorkspace,
                                   chordsSelected: _chordsWorkspace,
-                                  patchSelected: _patchWorkspace,
-                                  // A custom patch is the rig.
-                                  patchActive: _custom || _patchActive,
-                                  onPatch: () => setState(() {
-                                    _patchWorkspace = true;
-                                    _tracksWorkspace = false;
-                                    _chordsWorkspace = false;
-                                  }),
                                   onPedalboard: () => setState(() {
-                                    _patchWorkspace = false;
                                     _tracksWorkspace = false;
                                     _chordsWorkspace = false;
                                   }),
                                   onTracks: () => setState(() {
-                                    _patchWorkspace = false;
                                     _tracksWorkspace = true;
                                     _chordsWorkspace = false;
                                   }),
                                   onChords: () => setState(() {
-                                    _patchWorkspace = false;
                                     _tracksWorkspace = false;
                                     _chordsWorkspace = true;
                                   }),
@@ -1532,18 +1510,18 @@ class _RigScreenState extends State<RigScreen> {
                           child: Stack(children: [
                             Positioned.fill(
                                 child: IndexedStack(
-                              index: _patchWorkspace
-                                  ? 3
-                                  : _chordsWorkspace
-                                      ? 2
-                                      : _tracksWorkspace
-                                          ? 1
+                              index: _chordsWorkspace
+                                  ? 2
+                                  : _tracksWorkspace
+                                      ? 1
+                                      : _advanced
+                                          ? 3
                                           : 0,
                               children: [
                                 TickerMode(
                                   enabled: !_tracksWorkspace &&
                                       !_chordsWorkspace &&
-                                      !_patchWorkspace,
+                                      !_advanced,
                                   child: RepaintBoundary(
                                     child: ListenableBuilder(
                                       listenable: Listenable.merge(
@@ -1595,13 +1573,16 @@ class _RigScreenState extends State<RigScreen> {
                                   ),
                                 ),
                                 TickerMode(
-                                  enabled: _patchWorkspace,
+                                  enabled: _advanced &&
+                                      !_tracksWorkspace &&
+                                      !_chordsWorkspace,
                                   child: RepaintBoundary(
                                     child: PatchEditor(
                                         document: _patchDocument,
                                         client: _client,
                                         sync: _rigSync,
-                                        legacyDraft: _legacyDraft),
+                                        legacyDraft: _legacyDraft,
+                                        onSimple: () => _setAdvanced(false)),
                                   ),
                                 ),
                               ],
@@ -1644,6 +1625,7 @@ class _RigScreenState extends State<RigScreen> {
       _boardFraction = (m.get<num>('layout:board') ?? .6).toDouble();
       _controlsFraction = m.get<num>('layout:deck')?.toDouble();
       _pedalSize = (m.get<num>('layout:pedal') ?? pedalSizes[1]).toDouble();
+      _advanced = m.get<bool>('pedals:advanced') ?? false;
     });
   }
 
@@ -1783,11 +1765,18 @@ class _RigScreenState extends State<RigScreen> {
     };
   }
 
-  void _openPatchLab() => setState(() {
-        _patchWorkspace = true;
-        _tracksWorkspace = false;
-        _chordsWorkspace = false;
-      });
+  /// ADVANCED on the pedals screen: every node of the rig, or the simple
+  /// pedals. Remembered.
+  void _setAdvanced(bool on) {
+    setState(() {
+      _advanced = on;
+      _tracksWorkspace = false;
+      _chordsWorkspace = false;
+    });
+    PracticeMemory.instance.set('pedals:advanced', on);
+  }
+
+  void _openPatchLab() => _setAdvanced(true);
 
   void _toggleNode(int id) => _patchDocument.toggleNode(id);
 
@@ -1857,8 +1846,8 @@ class _RigScreenState extends State<RigScreen> {
   /// edit); nodes on a split are left to Patch Lab.
   bool _removeNode(int id, String title) {
     if (!_patchDocument.removeChainNode(id)) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Open in Patch Lab to remove this one')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Turn on ADVANCED to remove this one')));
       return false;
     }
     setState(() => _selectedItem = null);
@@ -1894,6 +1883,7 @@ class _RigScreenState extends State<RigScreen> {
               _patchDocument.setNodeParam(id, key, value);
             },
             onOpenPatchLab: _openPatchLab,
+            onAdvanced: () => _setAdvanced(true),
             snapshot: _engine,
             selected: deck ? _selectedItem : null,
             pedalSize: _pedalSize,
@@ -2467,7 +2457,6 @@ class _RigScreenState extends State<RigScreen> {
     setState(() {
       _chordsWorkspace = true;
       _tracksWorkspace = false;
-      _patchWorkspace = false;
     });
     _practice.currentState?.show(section);
   }

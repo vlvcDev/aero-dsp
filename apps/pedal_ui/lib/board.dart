@@ -77,6 +77,7 @@ class SplitPedalboard extends StatelessWidget {
     this.onNodeToggle,
     this.onNodeParam,
     this.onOpenPatchLab,
+    this.onAdvanced,
     super.key,
   });
 
@@ -92,6 +93,9 @@ class SplitPedalboard extends StatelessWidget {
 
   /// Opens the Patch Lab workspace (the PATCH LAB tile).
   final VoidCallback? onOpenPatchLab;
+
+  /// Shows the ADVANCED toggle (off here); turns advanced mode on.
+  final VoidCallback? onAdvanced;
 
   /// Knobs on the drive and amp slabs; none when null.
   final Future<void> Function(String key, double value)? onControlChanged;
@@ -137,6 +141,7 @@ class SplitPedalboard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 640;
     final disabled = !snapshot.connected;
     return Listener(
       onPointerSignal: _scrollSize,
@@ -180,7 +185,12 @@ class SplitPedalboard extends StatelessWidget {
                       ),
                     ),
                   const Spacer(),
-                  if (!_empty) _sizeButtons(),
+                  if (onAdvanced != null) ...[
+                    AdvancedToggle(
+                        value: false, onChanged: (_) => onAdvanced!()),
+                    SizedBox(width: narrow ? 6 : 12),
+                  ],
+                  if (!_empty) _sizeButtons(narrow),
                 ]),
                 const SizedBox(height: 6),
                 Expanded(
@@ -213,9 +223,12 @@ class SplitPedalboard extends StatelessWidget {
     );
   }
 
-  Widget _sizeButtons() => Row(mainAxisSize: MainAxisSize.min, children: [
-        const Text('PEDAL SIZE ',
-            style: TextStyle(color: Color(0xff9ed9ff), fontSize: 10)),
+  Widget _sizeButtons(bool narrow) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        // On a small screen the S/M/L buttons speak for themselves.
+        if (!narrow)
+          const Text('PEDAL SIZE ',
+              style: TextStyle(color: Color(0xff9ed9ff), fontSize: 10)),
         for (final (label, size) in [
           ('S', pedalSizes[0]),
           ('M', pedalSizes[1]),
@@ -755,7 +768,7 @@ class _PatchLabTile extends StatelessWidget {
                   Icon(Icons.hub_outlined,
                       size: small ? 20 : 30, color: LostChrome.lime),
                   const SizedBox(height: 4),
-                  const Text('PATCH LAB',
+                  const Text('ADVANCED',
                       style: TextStyle(
                           color: LostChrome.lime,
                           fontSize: 14,

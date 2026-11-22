@@ -648,11 +648,74 @@ class _NodeParamsPanelState extends State<NodeParamsPanel> {
                     ),
                   ]),
               if (params.isEmpty)
-                const Text('Open Patch Lab to edit this node.'),
+                const Text('Turn on ADVANCED to edit this node.'),
             ]),
           ),
         ],
       ),
     );
   }
+}
+
+/// ADVANCED on the pedals screen: the board's simple pedals, or every node
+/// of the same rig (the graph editor). Same place in both views.
+class AdvancedToggle extends StatelessWidget {
+  const AdvancedToggle(
+      {super.key, required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: value
+            ? 'Back to the simple pedalboard'
+            : 'Every node of your rig: splits, mixers, creative effects',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const Key('advanced-toggle'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => onChanged(!value),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: value ? LostChrome.lime : const Color(0x22c9ff68),
+                border: Border.all(color: LostChrome.lime),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text('ADVANCED',
+                    style: TextStyle(
+                        color: value ? LostChrome.navy : LostChrome.lime,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.2)),
+                const SizedBox(width: 6),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 26,
+                  height: 14,
+                  alignment:
+                      value ? Alignment.centerRight : Alignment.centerLeft,
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(7),
+                    color: value ? LostChrome.navy : const Color(0x55000000),
+                  ),
+                  child: Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: value ? LostChrome.lime : LostChrome.ice,
+                    ),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      );
 }

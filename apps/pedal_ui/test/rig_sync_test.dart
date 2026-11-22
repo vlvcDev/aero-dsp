@@ -374,8 +374,8 @@ void main() {
     testWidgets('no apply, no LIVE switch: the board rig is just live',
         (tester) async {
       await pumpLab(tester);
-      expect(find.text('PEDALBOARD'), findsOneWidget);
-      expect(find.text('BACK TO PEDALBOARD'), findsNothing);
+      expect(find.text('SIMPLE PEDALS'), findsOneWidget);
+      expect(find.text('DISCARD CUSTOM PATCH'), findsNothing);
       expect(find.text('LIVE'), findsNothing);
       expect(find.text('Apply to guitar'), findsNothing);
       expect(find.byKey(const Key('rig-status')), findsOneWidget);
@@ -386,16 +386,16 @@ void main() {
     testWidgets('a custom patch can go back to the pedalboard', (tester) async {
       final (doc, client) = await pumpLab(tester, custom: true);
       expect(find.text('CUSTOM PATCH'), findsOneWidget);
-      await tester.tap(find.text('BACK TO PEDALBOARD'));
+      await tester.tap(find.text('DISCARD CUSTOM PATCH'));
       await tester.pumpAndSettle();
-      expect(find.textContaining("can't be shown as a pedalboard"),
+      expect(find.textContaining("can't be shown as simple pedals"),
           findsOneWidget);
       await tester.tap(find.byKey(const Key('confirm-back-to-board')));
       await tester.pumpAndSettle();
       expect(client.requests, contains('deactivate_patch'));
       expect(doc.data, board());
-      expect(find.text('PEDALBOARD'), findsOneWidget);
-      expect(find.text('BACK TO PEDALBOARD'), findsNothing);
+      expect(find.text('SIMPLE PEDALS'), findsOneWidget);
+      expect(find.text('DISCARD CUSTOM PATCH'), findsNothing);
       expect(client.sent, isEmpty);
       await finish(tester);
     });
@@ -496,6 +496,43 @@ void main() {
     final sent = client.sent.last['document'] as Map;
     expect(mixOf(sent, 11), lessThan(.6));
     expect(mixOf(sent, 5), .2);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('ADVANCED on the pedals screen replaces the PATCH tab',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = RigTestClient();
+    await tester.pumpWidget(PedalApp(client: client));
+    await tester.pump();
+    client.changedElsewhere(board());
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('PATCH'), findsNothing);
+    expect(find.textContaining('PATCH LAB'), findsNothing);
+    expect(find.text('SIGNAL PATH'), findsOneWidget);
+    expect(find.byType(PatchEditor), findsNothing);
+
+    await tester.tap(find.byKey(const Key('advanced-toggle')));
+    await tester.pump();
+    expect(find.byType(PatchEditor), findsOneWidget);
+    expect(find.text('SIGNAL PATH'), findsNothing);
+
+    // Other workspaces and back: still advanced.
+    await tester.tap(find.text('STUDIO'));
+    await tester.pump();
+    await tester.tap(find.text('PEDALS'));
+    await tester.pump();
+    expect(find.byType(PatchEditor), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('advanced-toggle')));
+    await tester.pump();
+    expect(find.text('SIGNAL PATH'), findsOneWidget);
+    expect(find.byType(PatchEditor), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });
