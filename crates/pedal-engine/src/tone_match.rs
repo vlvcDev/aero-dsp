@@ -1,4 +1,5 @@
-//! Tone Match, milestone 1: the match score (docs/tone-match-plan.md).
+//! Tone Match: the match score (milestone 1) and the search (milestone 2,
+//! [`search`]); see docs/tone-match-plan.md.
 //!
 //! Compares a candidate rendering with a target recording over a few
 //! **snippets** and says how far apart they sound. Lower is better; identical
@@ -25,6 +26,14 @@
 //! The total is a weighted sum ([`WEIGHTS_EXACT`], [`WEIGHTS_REPLAYED`]); the
 //! weights were set on the Riff Vault takes by `examples/tonematch_eval.rs`
 //! (results at the end of docs/tone-match-plan.md).
+
+pub mod cmaes;
+pub mod search;
+
+pub use search::{
+    Candidate, Effects, Library, LibraryCapture, Progress, SearchOptions, SearchReport, Stage,
+    evaluate, render_snippets, search, summary,
+};
 
 use crate::tone_lab::{self, Attribute, Attributes};
 use rustfft::{FftPlanner, num_complex::Complex32};
@@ -501,10 +510,19 @@ fn db(power: f64) -> f32 {
     (10.0 * power.max(1e-30).log10()) as f32
 }
 
-/// a. 1/6-octave band levels (dB) from 60 Hz, each band the mean of the power
-/// spectrum sampled across it (linear interpolation between bins, so narrow
-/// low bands still get a value), minus the curve's mean.
+/// a. 1/6-octave band levels (dB) from 60 Hz, minus the curve's mean (see
+/// [`band_levels`]).
 fn bands(power: &[f64]) -> Vec<f32> {
+    let mut levels = band_levels(power);
+    let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+    levels.iter_mut().for_each(|l| *l -= mean);
+    levels
+}
+
+/// 1/6-octave band levels (dB) from 60 Hz, each band the mean of the power
+/// spectrum sampled across it (linear interpolation between bins, so narrow
+/// low bands still get a value).
+fn band_levels(power: &[f64]) -> Vec<f32> {
     let bins = power.len();
     let fft = 2 * (bins - 1);
     let at = |hz: f64| {
@@ -515,7 +533,7 @@ fn bands(power: &[f64]) -> Vec<f32> {
         power[k] * (1.0 - frac) + power[next] * frac
     };
     const POINTS: usize = 16;
-    let mut levels: Vec<f32> = (0..BANDS)
+    (0..BANDS)
         .map(|i| {
             let centre = BAND_LOW_HZ * 2f64.powf(i as f64 / 6.0);
             let (low, high) = (
@@ -527,10 +545,7 @@ fn bands(power: &[f64]) -> Vec<f32> {
                 .sum();
             db(sum / POINTS as f64)
         })
-        .collect();
-    let mean = levels.iter().sum::<f32>() / levels.len() as f32;
-    levels.iter_mut().for_each(|l| *l -= mean);
-    levels
+        .collect()
 }
 
 fn hann(size: usize) -> Vec<f32> {

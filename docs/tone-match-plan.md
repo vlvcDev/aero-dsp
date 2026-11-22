@@ -3,8 +3,9 @@
 Rebuild the tone of a guitar recording as an aero-dsp rig, by matching it
 note for note against your own playing.
 
-Status: **plan**. Version 1 is the first build; version 2 (training the rig)
-follows if version 1 leaves a gap. Nothing is built yet.
+Status: **milestones 1 and 2 built** (the match score and the search; results
+at the end). Version 1 is the first build; version 2 (training the rig)
+follows if version 1 leaves a gap.
 
 ## The idea in one paragraph
 
@@ -425,3 +426,307 @@ run takes under 4 minutes.
   mostly by the tail, which needs a clean stop. Without one, reverb mix ±0.15
   still wins 99 %, through the spectrum and the gaps between notes, but it is
   the smallest margin of any class (median 0.41).
+
+## Milestone 2 results
+
+Built: `tone_match::search` (`src/tone_match/search.rs`), a small CMA-ES
+(`src/tone_match/cmaes.rs`), and the evaluation `examples/tonematch_search.rs`
+(the takes, snippets and seeded true rigs are shared with `tonematch_eval`
+through `examples/tonematch_common/`). Tone Lab's capture views (`record`,
+`replay_with`, `Capture`) are now `pub(crate)` so the search can use them.
+
+```sh
+cargo run --release --example tonematch_search -- [--quick] [--takes N] \
+    [--modes replayed,exact] [--conditions a,b] [--rigs preset,random] \
+    [--pack 6] [--budget 300] [--first 60] [--threads 16] [--indices 0,5,11] \
+    [--take NAME] [--out DIR]
+```
+
+### API
+
+```rust
+pub fn search(
+    target: &[f32], di: &[f32], snippets: &[Snippet],   // mono, 48 kHz
+    base: &EngineState, library: &Library, options: &SearchOptions,
+    progress: &(dyn Fn(&Progress) + Sync), cancel: &AtomicBool,
+) -> Result<SearchReport, String>                       // Err("cancelled")
+```
+
+- `Library::scan(models, irs)`: every `.nam`, and every `.wav` in the IR
+  folder and its subfolders. `Library::without(paths)` removes captures (condition B).
+- `SearchReport`: `candidates` (best first; each an `EngineState`, its exact
+  `Score` with per-snippet scores, capture / drive / cab, a one-line summary
+  and Tone Lab's readable comparison), the tail estimate, stage 2's ranking,
+  seconds per stage, render counts, and a trace of the best score after
+  each step.
+- `Progress { stage, fraction, best }` for the later background job;
+  `cancel` is checked at every job boundary.
+- `evaluate` and `render_snippets` render and score any rig exactly the way
+  the search does (used for the true rigs and the listening pack).
+- A candidate is the base state with every setting the search controls set
+  explicitly: captures, trim, TIGHT, tone stack, amp EQ (post, the base's band
+  layout), cab and cuts, compressor (threshold and ratio; attack, release and
+  make-up stay the base's), reverb, delay. Modulation, pitch effects and the
+  EQ pedal are switched off (out of scope). The base's gate, DE-MUD and DEHISS
+  are kept (`keep_cleanup`, on by default): they are the player's cleanup for
+  their own guitar, not part of the recording's tone.
+
+### How each stage works, as built
+
+1. **Tails.** The target's clean stops (milestone 1's tail feature) are
+   compared with a table of tails rendered through the engine: a plucked
+   note that stops dead, played through the post-capture chain (with the
+   base's gate, which shortens tails as it does on the real rig), for no
+   effect, 20 reverbs (decay 0.6–10 s × mix 0.1–0.5) and, when the target's
+   tail has an echo, 16 delays at the echo's time (feedback 0–0.7 × mix
+   0.1–0.5), then the best reverb with the best delay. The closest entry seeds
+   stage 3. Without a tail both effects start off. About 40 short renders,
+   under 0.2 s.
+   *Deviation:* matching a rendered table instead of reading feedback and mix
+   off the envelope with formulas. The table uses the engine's own reverb,
+   delay and gate, so it needs no calibration.
+2. **Capture and input level.** Every amp capture at −9, 0 and +9 dB of input
+   trim, with a neutral cab (the library cab closest to the median cab
+   response; none for captures that include a cab), neutral EQ and no
+   cleanup, on each snippet's first 1.5 s (0.25 s pre-roll). *Deviations, for
+   speed:* lite capture size and the 64 ms IR in this stage only. Each render
+   is **EQ-matched** to the target before scoring (a zero-phase filter with
+   the target's 1/6-octave envelope), so the score asks how close the capture
+   can get once cab and EQ are fitted: distortion profile, flatness,
+   dynamics, the STFT's fine structure and the qualities, plus 0.25 × the raw
+   spectrum distance ("spectrum loosely"). The tail part is left out because
+   excerpts cut the tails. A second pass tries the best 12 amps at their level
+   ±4.5 dB and with TIGHT at 180 Hz. Each amp is then at its best setting,
+   and the best 5 amps are kept.
+   **Drives:** told from amps by NAM metadata (`gear_type: pedal`, 38 of the
+   132 captures). Every drive is tried in front of the best 2 amps at two
+   input levels, and a drive is kept only if it beats that amp alone by
+   max(0.3, 8 %). Two things showed up while building this. First, with only
+   three input levels and no TIGHT in this stage, drives won about half the
+   time for the wrong reason: a bass-cutting pedal ("Mud Remover") stood in
+   for TIGHT, and a level-normalized drive stood in for an input level
+   between the grid's. The second pass removed most of those false drives.
+   Second, the plan's gate ("try a drive only when the target is richer than
+   any amp reaches") was not built. Trying the drives on the 2 best amps
+   costs 152 short renders (about 3 s), and the margin decides. The result is
+   measured below as "drive yes/no right".
+3. **Cab and EQ.** Each kept capture is recorded once at full quality (Tone
+   Lab's capture view). Every cab's power response is measured by rendering
+   an impulse through the cab alone, and the cab cuts' responses the same way.
+   The tone stack and the cab cuts, plus the amp EQ when it improves the
+   fit by 0.15 dB, are fitted by coordinate descent on gain grids (0.5 dB
+   steps; 9 low cuts, 8 high cuts). The objective is the score's band
+   distance per snippet, computed as capture-output spectrum × cab × filter
+   responses. A test checks this estimate against real renders: 0.2 dB mean
+   band error with the cab, tone stack, amp EQ and cuts. Each capture's 3 best
+   cabs (of 20 and none) are then rendered exactly from the view, and the
+   best is kept.
+   *Deviation:* the cab cuts are fitted here too, because they are linear.
+   CMA-ES's small steps could not reach a 500 Hz low cut from "off".
+4. **Refine.** First, effects on or off, by exact replays. Then the settings
+   before the capture, which need new recordings, by grids, as the plan
+   suggested ("grouping"):
+   - for all 5 captures, a line search on the input trim (±3 dB, more 3 dB
+     steps while they help, then ±1.5 dB);
+   - CMA-ES over the settings after the capture (tone stack, amp EQ, cab
+     cuts, reverb decay and mix, delay time, feedback and mix) for 60
+     evaluations each;
+   - for the best 3, TIGHT (0/100/150/200/250 Hz), the compressor (off,
+     −35 dB 3:1, −20 dB 6:1; switched on together with the trim lowered by
+     0, 6 or 12 dB, because its make-up gain raises the level into the amp
+     and the two cannot be found one at a time), the drive's level
+     (−6/0/+6/+12 dB), and the trim ±1.5 dB again;
+   - CMA-ES for the remaining 240 evaluations (300 per finalist);
+   - a last check of switching each effect off.
+
+   Each pre-capture variant is recorded, its EQ and cuts are re-fitted on the
+   new capture output, and it is scored exactly. CMA-ES works in the unit box
+   (cuts and effect times on log scales), with a starting step of 0.04 of each
+   range. Every evaluation replays the stored capture output.
+   *Deviation, for speed:* CMA-ES evaluates with the 64 ms IR (twice as fast).
+   Its best point is then rendered exactly and kept only if it beats the
+   starting point exactly.
+   *Deviation:* trim, TIGHT, the compressor and the drive level are not CMA-ES
+   dimensions. They would need a new recording at almost every point, so they
+   are searched by grids instead. A coarse trim grid with cached recordings
+   was the plan's suggestion; this is that idea, done coordinate-wise.
+5. **Choose.** The best 3, each with a different amp capture. Stage 2 keeps
+   one entry per amp, so they already are.
+
+Parallel throughout (`std::thread::scope`, `SearchOptions::threads`, 16 by
+default). One search makes about 470 stage 2 renders, 70 recordings and
+1,080 replays. The CMA-ES is
+the tutorial's (μ/μ_w, λ) with rank-one and rank-μ updates and CSA. Its tests
+(a 6-D quadratic in 400 evaluations; Rosenbrock from (−1, 1) in 900, 10 of 12
+seeds to 1e-4) were set against a NumPy transcription of the tutorial's
+reference code, which does the same on these functions.
+
+### Evaluation as run
+
+The plan was all 46 takes × 2 true rigs × {Replayed, Exact} × {A, B}, 368
+searches. That sweep was **deferred because of CPU cost**: at roughly 1 to
+1.5 minutes per search it keeps the machine at full load for 6 hours or more.
+What ran instead:
+
+- **Exact, A and B:** the `--quick` 8 takes, 16 threads (32 searches,
+  41 min).
+- **Replayed, A and B:** 12 takes (the quick 8 plus takes 2, 14, 31 and 44),
+  `nice -n 19`, 6 threads (48 searches, 83 min). Its timings are therefore
+  slower than a normal search. Use the Exact run for timing.
+
+The true rigs are the same as milestone 1's full run: seeded by a take's index
+among all 46, now also with `--quick`, so the quick 8 here are the same rigs as
+those takes in the 46-take run. Replayed is the main condition, Exact the
+reference. Scores are this plan's match score (lower is better). "MR-STFT" is
+the frame-wise multi-resolution STFT distance of the best match against the
+target, with both rendered from the *original* DI (the best match's trim moved
+by the replay's gain, which the search had matched). "Another true rig" is the
+same distance between the take's two true rigs, for scale.
+
+To run the deferred sweep (about 6 to 8 hours):
+
+```sh
+nice -n 19 cargo run --release --example tonematch_search -- \
+    --modes replayed,exact --conditions a,b --pack 6 --threads 6 --out OUT_DIR
+```
+
+**Score and audio distance**
+
+| | n | found score (median) | true rig | found − true | found / true | found ≤ true | MR-STFT best vs target (dB) | another true rig (dB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Replayed A, 12 takes | 24 | 3.85 | 1.50 | +2.29 | 2.7 | 0 % | 2.15 | 7.33 |
+| Replayed B, 12 takes | 24 | 5.07 | 1.50 | +2.98 | 3.4 | 0 % | 2.37 | 7.33 |
+| Replayed A, quick 8 | 16 | 3.91 | 1.44 | +2.31 | 3.1 | 0 % | 2.02 | 7.87 |
+| Replayed B, quick 8 | 16 | 5.07 | 1.44 | +3.57 | 3.4 | 0 % | 2.32 | 7.87 |
+| Exact A, quick 8 | 16 | 5.11 | 0 | +5.11 | – | 0 % | 2.07 | 7.87 |
+| Exact B, quick 8 | 16 | 5.95 | 0 | +5.95 | – | 0 % | 2.08 | 7.87 |
+
+**Parts recovered** (best candidate; "right" means the same as the true rig)
+
+| | true capture best | in top 3 | in stage 2's kept 5 | cab right | reverb on/off | delay on/off | delay time ≤ 20 ms | compressor on/off | drive yes/no |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Replayed A, 12 takes | 38 % (9/24) | 38 % | 42 % | 91 % (20/22) | 50 % | 79 % | 2/9 | 50 % | 54 % |
+| Replayed B, 12 takes | – | – | – | 95 % (21/22) | 58 % | 79 % | 2/9 | 54 % | 54 % |
+| Exact A, quick 8 | 44 % (7/16) | 50 % | 56 % | 100 % (15/15) | 81 % | 69 % | 2/5 | 44 % | 56 % |
+| Exact B, quick 8 | – | – | – | 100 % (15/15) | 75 % | 81 % | 5/6 | 50 % | 62 % |
+
+By rig type (Replayed A, 12 takes): the true capture is in the top 3 for 6 of
+12 random rigs but only 3 of 12 presets. Found − true is +2.31 for random
+rigs and +2.17 for presets. The input trim is off by a median of 4.9 dB
+(absolute).
+
+**Where the score goes** (Replayed A, median of the best score after each
+step): cab + EQ fit 6.72 → effects on/off 4.93 → trim 4.72 → CMA-ES (all)
+4.72 → TIGHT 4.19 → compressor 4.19 → drive level 4.19 → trim ±1.5 4.05 →
+CMA-ES (finalists) 3.85. The parts of the best match against the true rig's
+(medians): spectrum 0.99 / 0.30, STFT 0.60 / 0.13, distortion 0.69 / 0.40,
+flatness 1.16 / 0.51, envelope dynamics 1.47 / 0.98, qualities 0.67 / 0.23.
+
+**Time per search**
+
+| | median / max (s) | tails | captures | cabs | refine | stage 2 renders / recordings / replays |
+|---|---:|---:|---:|---:|---:|---:|
+| Exact, quick 8 (16 threads) | 77 / 103 | 0.0 | 14.5 | 3.2 | 58 | 470 / 70 / 1,078 |
+| Replayed, 12 takes (6 threads, nice 19) | 95 / 142 | 0.0 | 21.4 | 3.3 | 73 | 470 / 70 / 1,078 |
+
+Snippets total 8 to 11 s per take, with 1 s of pre-roll before each. **The
+60 s target is not met.** At 16 threads a search takes 77 s (median),
+and the dev runs on the same build took 55 to 75 s. Refinement is
+three quarters of it. Every replay plays the 0.5 s cab IR through the
+zero-latency partitioned convolver on both channels of the stereo graph,
+which is 85 % of a replay's cost. Stage 2 is the rest (lite captures; about
+470 short renders).
+
+**Listening pack:**
+`/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2/replayed12/pack/`.
+Six takes (Replayed, A, alternating random and preset rigs). Each folder has
+`target.wav`, `true-rig.wav` (the true rig on the replayed DI), `match-1..3.wav`
+(the candidates on the replayed DI), a blind pair `blind-A.wav` /
+`blind-B.wav` (true rig against match 1, in random order), and a README with
+both rigs' settings. All files are at the target's loudness (BS.1770). The
+answers are in `answer_key.json`, one level up. Not yet listened to.
+
+### Failure cases, with diagnosis
+
+1. **The true capture is not in stage 2's kept 5 (the main failure: 58 % of
+   Replayed A searches).** Stage 2 screens amps alone, lite size, on 1.5 s
+   excerpts, with no drive, compressor or effects. It fails most on presets
+   whose sound depends on what is in front of the amp. Every preset with a
+   drive (GorppenGrop: ENGL Savage + TS808 at pedal mix 0.21;
+   APP-SD1-Drive-II: E530 + SD1; mid-dist: 5153 Ivory Blue IV + TS808) ranked
+   its true amp 15th to 39th. A blended drive (mix 0.21) is not even
+   expressible: the search keeps pedal mix at 1. The library also has 28 near
+   twins (the APP 5153 Ivory Red/Blue/Green family). Choosing "Red VII"
+   for "Red X" counts as a miss, though the audio is close (MR-STFT 3.6 dB
+   against 7.3 dB for a different rig).
+2. **Right capture and cab, still far from the truth (e.g. JC120 clean: 9.14
+   against 1.41; Mesa Rectifier: 8.52 against 2.33).** The dynamics and
+   flatness parts dominate. The true rigs compress hard before the amp (JC120:
+   −33 dB at 8.7:1, random attack and release), and the search's
+   compressor is a 3-point grid that keeps the base's attack, release and
+   make-up. The trim line search then makes up for the missing compression
+   with gain (JC120: +22.5 dB against +5.6). In the Mesa case a tail-less
+   target got a reverb (0.5 s, 47 %) that CMA-ES found useful for the
+   dynamics part. The tail part then cost 5.8.
+3. **Presets with settings outside the search space.** "cleenfendr" has a
+   flanger, and its 500 Hz low cut and 8 kHz high cut are extreme. The search
+   finds the capture and cab, but scores 6 to 7 against 1 to 3. It also
+   reaches for a TS9, TIGHT, a compressor and a big trim to imitate the
+   flanger.
+4. **Time effects are mostly decided without tails.** Only 9 of 24 Replayed
+   searches had a snippet with a clean stop. Delay on/off is 79 % right, but
+   the delay time is within 20 ms only 2 times in 9. Without a tail, CMA-ES
+   moves the delay time freely to shape the gaps between notes. Reverb on/off
+   is a coin flip (50 %).
+5. **Condition B is close to A** (median found score 5.07 against 3.85). With
+   the true amp removed, the nearest relative in the library does about as
+   well as a wrong pick in A. The large family of similar captures makes the
+   library forgiving.
+
+### Conclusions
+
+- **The search works end to end and finds rigs that sound much closer than an
+  unrelated rig, but not yet close to the truth.** The best match's audio
+  distance from the target is about 2.1 dB MR-STFT (median), against 7.3 dB
+  between two different rigs. Its match score is 2.7× the true rig's in
+  Replayed mode, and it never beats the truth. On this evidence, the plan's
+  version 1 target ("you can't reliably tell the match from the original")
+  is not met. The listening pack is there to check that by ear.
+- **The linear part is solved.** Given the capture's output, the cab is
+  right 91 to 100 % of the time, and the spectral fit of tone stack, cuts and
+  amp EQ predicts the render within 0.2 dB per band. Cab + EQ fitting is the
+  largest single gain in the trace.
+- **The non-linear, pre-capture part is not.** Capture identity, drive,
+  compressor and input level are found badly: the true capture is in the top
+  3 only 38 % of the time, the trim is off by about 5 dB, and the compressor
+  and drive are right about half the time. Their effects trade off against
+  each other (compressor make-up against trim, drive against TIGHT and level),
+  and stage 2 judges captures without them.
+- **CMA-ES is not the bottleneck.** It took the median from 4.05 to 3.85.
+  A starting step of 0.12 made it useless (every sample worse than the fitted
+  start), and 0.04 works. The score's landscape is rough around good points,
+  and the remaining gap is structural.
+
+### What to change before milestone 3
+
+1. **Stage 2 with the front of the rig:** screen each amp with a few
+   pre-amp configurations (TIGHT, compressor, a boost at blend) and on
+   full-length snippets for the top 20 at full size. Or screen hierarchically,
+   by capture family: cluster near-identical captures by their render, screen
+   one per cluster, then search within the best clusters. Report the top 3 by
+   family, not by file.
+2. **Pre-capture controls searched jointly, not one at a time:** a small
+   CMA-ES (or a 2-D grid) over trim × compressor threshold, ratio and attack,
+   with recordings cached on a coarse lattice. Allow pedal mix below 1.
+3. **Effects only on evidence:** without a tail, keep reverb and delay off
+   unless switching them on improves the spectrum or STFT parts, not just
+   the dynamics. Fix the delay time when no echo was measured.
+4. **Speed:** offline renders could use a block FFT convolver and a mono path
+   for the cab (both channels are identical here). That is about 2× on
+   replays, and brings a search near 40 s. Stage 2 can drop to two levels plus
+   a refinement.
+5. **Milestone 3's real second performances** will be harder than these
+   replays (milestone 1). The capture and pre-amp failures above need fixing
+   first, and the score weights should be revisited there.
+6. **Run the deferred 46-take sweep** (command above) once the fixes are in, at
+   low priority.

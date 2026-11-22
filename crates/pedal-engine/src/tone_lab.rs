@@ -494,8 +494,8 @@ fn mono(output: &[[f32; 2]]) -> Vec<f32> {
 // ---------------------------------------------------------------- views
 
 #[derive(Clone)]
-struct View {
-    data: Arc<Vec<f32>>,
+pub(crate) struct View {
+    pub(crate) data: Arc<Vec<f32>>,
     meta: Option<ModelMetadata>,
     align: Option<AlignmentEstimate>,
 }
@@ -503,7 +503,7 @@ struct View {
 /// Where one capture's output lands while recording: its samples and the
 /// capture's level data and alignment.
 #[derive(Default)]
-struct Tap {
+pub(crate) struct Tap {
     data: Mutex<Vec<f32>>,
     info: Mutex<(Option<ModelMetadata>, Option<AlignmentEstimate>)>,
 }
@@ -552,7 +552,7 @@ impl MonoProcessor for Replay {
 }
 
 /// What plays one NAM node of the rig.
-enum Capture {
+pub(crate) enum Capture {
     /// The capture itself.
     Run,
     /// The capture, recording its output.
@@ -562,7 +562,7 @@ enum Capture {
 }
 
 impl Capture {
-    fn replay(view: &View) -> Self {
+    pub(crate) fn replay(view: &View) -> Self {
         Self::Replay(view.clone())
     }
 
@@ -595,7 +595,7 @@ impl Capture {
 /// Renders `input` through the rig in `state`, with the given pedal and amp
 /// captures. It plays the pedalboard's graph, as live audio does, at the
 /// offline render quality (capture size, oversampling, IR length).
-fn render(
+pub(crate) fn render(
     state: &EngineState,
     pedal: Capture,
     amp: Capture,
@@ -641,14 +641,14 @@ fn rig_with(
 
 /// Stored outputs of both captures for one capture input.
 #[derive(Clone)]
-struct Views {
-    pedal: View,
-    amp: View,
+pub(crate) struct Views {
+    pub(crate) pedal: View,
+    pub(crate) amp: View,
 }
 
 /// Full render of `input` through `state` that also records both captures'
 /// outputs (materializes the views).
-fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), String> {
+pub(crate) fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), String> {
     let (pedal, amp) = (Arc::new(Tap::default()), Arc::new(Tap::default()));
     let output = render(
         state,
@@ -675,7 +675,11 @@ fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), 
 }
 
 /// Renders `state` with both captures replayed from `views`.
-fn replay_with(state: &EngineState, views: &Views, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
+pub(crate) fn replay_with(
+    state: &EngineState,
+    views: &Views,
+    input: &[f32],
+) -> Result<Vec<[f32; 2]>, String> {
     render(
         state,
         Capture::replay(&views.pedal),
