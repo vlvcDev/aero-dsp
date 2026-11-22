@@ -20,12 +20,17 @@ class PatchDocument extends ChangeNotifier {
     assetDirectory = directory;
     final ids = {for (final n in nodes) n['id'] as int};
     positions.removeWhere((id, _) => !ids.contains(id));
-    final fresh = ids.where((id) => !positions.containsKey(id)).length;
-    if (fresh > 0) {
+    if (ids.any((id) => !positions.containsKey(id))) {
       final arranged = arrangePatchNodes(nodes);
-      // Mostly new (the first load, a preset): lay it all out in signal
-      // order; a few new nodes go in among the ones you placed.
-      if (fresh * 2 > ids.length) positions.clear();
+      // Only Input/Output placed so far (the empty starting document): lay
+      // the rig out in signal order; otherwise new nodes go in among the
+      // ones already placed.
+      final placedOnlyEnds = positions.keys.every((id) {
+        final type =
+            nodes.firstWhere((n) => n['id'] == id)['processor']['type'];
+        return type == 'input' || type == 'output';
+      });
+      if (placedOnlyEnds) positions.clear();
       for (final id in ids) {
         if (arranged[id] case final at?) positions.putIfAbsent(id, () => at);
       }
