@@ -184,4 +184,78 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('dragging a node the engine renames or removes mid-drag',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final doc = PatchDocument();
+    doc.data['graph']['nodes'] = <dynamic>[
+      {
+        'id': 1,
+        'inputs': <int>[],
+        'processor': {'type': 'input'}
+      },
+      node(46, [1]),
+      {
+        'id': 2,
+        'inputs': [46],
+        'processor': {'type': 'output'}
+      },
+    ];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: ListenableBuilder(
+      // As the editor does: the canvas follows the document.
+      listenable: doc,
+      builder: (context, _) => PatchCanvas(
+        document: doc,
+        label: (node) => '${node['id']}',
+        onSelect: (_) {},
+        onConnect: (_, __) {},
+        onMoveStart: () {},
+      ),
+    ))));
+    await tester.pump();
+    final at = tester.getCenter(find.byKey(const ValueKey('patch-handle-46')));
+    final drag = await tester.startGesture(at);
+    await drag.moveBy(const Offset(30, 0));
+    await tester.pump();
+    // The engine hands the rig back with node 46 as 42 (and no 46).
+    doc.loadRig({
+      ...doc.data,
+      'graph': {
+        'version': 1,
+        'nodes': [
+          {
+            'id': 1,
+            'inputs': <int>[],
+            'processor': {'type': 'input'}
+          },
+          node(42, [1]),
+          {
+            'id': 2,
+            'inputs': [42],
+            'processor': {'type': 'output'}
+          },
+        ]
+      },
+    }, '/');
+    await drag.moveBy(const Offset(40, 10));
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('patch-node-42')), findsOneWidget);
+    // And a drag that starts on a node with no position yet.
+    doc.positions.remove(42);
+    final again = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('patch-handle-42'))));
+    await again.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await again.up();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 }

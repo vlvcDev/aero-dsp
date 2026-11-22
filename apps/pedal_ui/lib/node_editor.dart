@@ -8,17 +8,58 @@ class PatchDocument extends ChangeNotifier {
   /// skip these, since they came from it.
   bool loading = false;
 
+  /// Nodes the last [loadRig] renamed (old id -> new id): the engine keeps
+  /// the pedalboard's own ids, so a node added here can come back under
+  /// another one. Selections follow it.
+  Map<int, int> renamed = const {};
+
+  /// What kind of node it is, for matching a node across a rename.
+  static String _kind(Map node, Map processors) {
+    final graph = node['processor']['type'] as String;
+    if (graph != 'external') return graph;
+    final p = (processors['${node['id']}'] as Map?) ?? const {};
+    final role = p['amp'] != null
+        ? ':amp'
+        : p['drive'] != null
+            ? ':drive'
+            : '';
+    return '${p['type']}$role';
+  }
+
   /// Shows what the engine plays, without counting as an edit. Canvas
-  /// positions stay for nodes that still exist; new ones are laid out.
-  /// Returns false (and notifies nothing) when nothing changed.
+  /// positions stay for nodes that still exist (or come back renamed);
+  /// new ones are laid out. Returns false (and notifies nothing) when
+  /// nothing changed.
   bool loadRig(Map<String, dynamic> document, String directory) {
     if (directory == assetDirectory &&
         jsonEncode(document) == jsonEncode(data)) {
       return false;
     }
+    final before = [for (final n in nodes) n as Map];
+    final beforeProcessors = processors;
     data = document;
     assetDirectory = directory;
     final ids = {for (final n in nodes) n['id'] as int};
+    // Renamed nodes: gone ids and new ids of the same kind, in signal-list
+    // order, pair up and keep their place on the canvas.
+    final gone = [
+      for (final n in before)
+        if (!ids.contains(n['id'])) n
+    ];
+    final oldIds = {for (final n in before) n['id'] as int};
+    final renames = <int, int>{};
+    for (final n in nodes) {
+      final id = n['id'] as int;
+      if (oldIds.contains(id)) continue;
+      final kind = _kind(n as Map, processors);
+      final match = gone.indexWhere((g) =>
+          !renames.containsKey(g['id']) && _kind(g, beforeProcessors) == kind);
+      if (match < 0) continue;
+      final from = gone[match]['id'] as int;
+      renames[from] = id;
+      if (positions[from] case final at?) positions[id] = at;
+    }
+    renamed = renames;
     positions.removeWhere((id, _) => !ids.contains(id));
     if (ids.any((id) => !positions.containsKey(id))) {
       final arranged = arrangePatchNodes(nodes);
@@ -717,8 +758,10 @@ class PatchDocument extends ChangeNotifier {
       }
 
       final output = byId.entries
-          .firstWhere((e) => e.value['processor']['type'] == 'output')
-          .key;
+          .where((e) => e.value['processor']['type'] == 'output')
+          .firstOrNull
+          ?.key;
+      if (output == null) return 'The rig needs an OUTPUT node.';
       final error = walk(output);
       if (error != null) return error;
       if (visited.length != nodes.length) {
@@ -886,7 +929,7 @@ class _PatchEditorState extends State<PatchEditor> {
               TextButton(
                   key: const Key('rig-revert'),
                   onPressed: sync.revert,
-                  child: const Text('SHOW WHAT PLAYS')),
+                  child: const Text('REVERT')),
           ]));
 
   bool _canvasMode = true;
@@ -903,6 +946,13 @@ class _PatchEditorState extends State<PatchEditor> {
         },
       });
   void connect(int source, int destination) {
+    // Either end can be gone or renamed by a reload from the engine.
+    bool there(int id) => doc.nodes.any((n) => n['id'] == id);
+    if (!there(source) || !there(destination)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('That node just changed. Connect it again.')));
+      return;
+    }
     final error = doc.connectionError(source, destination);
     if (error != null) {
       ScaffoldMessenger.of(context)
@@ -1822,6 +1872,11 @@ class _PatchEditorState extends State<PatchEditor> {
 
   @override
   Widget build(BuildContext context) {
+    // The engine can hand a node back under another id (see
+    // PatchDocument.renamed): the selection follows it, or clears.
+    if (_selected case final id? when !doc.nodes.any((n) => n['id'] == id)) {
+      _selected = doc.renamed[id];
+    }
     final error = doc.validate();
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxHeight < 350;

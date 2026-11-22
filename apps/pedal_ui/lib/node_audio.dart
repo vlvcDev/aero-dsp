@@ -31,8 +31,9 @@ class RigSync extends ChangeNotifier {
   bool _dirty = false, _sending = false, _disposed = false;
   bool _reloadWanted = false;
 
-  /// The document has edits that can't be played (invalid routing); they
-  /// stay in the editor, and nothing reloads over them until [revert].
+  /// The document has edits that can't be played (invalid routing, or the
+  /// engine refused them); they stay in the editor, and nothing reloads
+  /// over them until [revert] or the next edit.
   bool held = false;
   int _edits = 0, _reloadSeq = 0;
 
@@ -118,11 +119,9 @@ class RigSync extends ChangeNotifier {
       if (_disposed) return;
       error = '$e';
       _errors.add(error!);
-      // Show what actually plays, unless newer edits are on their way.
-      if (sent == _edits) {
-        _sending = false;
-        unawaited(reload());
-      }
+      // Keep the edit on screen with the reason (UNDO goes back to what
+      // plays) rather than wiping it: what played before keeps playing.
+      if (sent == _edits) held = true;
     } finally {
       _sending = false;
       if (!_disposed) {

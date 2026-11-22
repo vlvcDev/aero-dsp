@@ -284,22 +284,52 @@ void main() {
     expect(mixOf(doc.data, 45), .7);
   });
 
-  testWidgets('a refused edit says why and shows what actually plays',
+  testWidgets(
+      'a refused edit stays on screen with why; REVERT shows what plays',
       (tester) async {
     final (doc, client, sync) = await start(tester);
     final errors = <String>[];
     final sub = sync.errors.listen(errors.add);
     addTearDown(sub.cancel);
     client.refuse = 'The capture will not load';
-    doc.insertChainNode(EffectKind.chorus);
+    final added = doc.insertChainNode(EffectKind.chorus);
     await tester.pump(const Duration(milliseconds: 60));
     await tester.pump();
     expect(client.sent, hasLength(1));
     expect(sync.status, 'Not applied: The capture will not load');
     expect(errors, ['The capture will not load']);
-    expect(client.requests.last, 'rig_document');
-    expect(doc.data, board());
+    // The edit is kept (not wiped by a reload), held until you decide.
+    expect(sync.held, isTrue);
+    expect(doc.nodes.any((n) => n['id'] == added), isTrue);
+    // A state poll does not reload over it either.
+    client.changedElsewhere(board());
     await tester.pump(const Duration(seconds: 1));
+    expect(doc.nodes.any((n) => n['id'] == added), isTrue);
+    // REVERT: back to what plays.
+    await sync.revert();
+    await tester.pump();
+    expect(doc.data, board());
+    expect(sync.held, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  test('a node the engine hands back under another id keeps its place', () {
+    final doc = PatchDocument()..loadRig(board(), '/');
+    // Added here as #46 after the chorus…
+    final added = doc.insertChainNode(EffectKind.flanger);
+    doc.positions[added] = const Offset(123, 45);
+    // …and back from the engine as the pedalboard's flanger (#42).
+    final back = jsonDecode(jsonEncode(doc.data)) as Map<String, dynamic>;
+    for (final n in back['graph']['nodes'] as List) {
+      if (n['id'] == added) n['id'] = 42;
+      n['inputs'] = [for (final i in n['inputs'] as List) i == added ? 42 : i];
+    }
+    final processors = back['processors'] as Map<String, dynamic>;
+    processors['42'] = processors.remove('$added');
+    doc.loadRig(back, '/');
+    expect(doc.renamed, {added: 42});
+    expect(doc.positions[42], const Offset(123, 45));
+    expect(doc.positions.containsKey(added), isFalse);
   });
 
   testWidgets('a change from elsewhere reloads, but never over an edit',

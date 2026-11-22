@@ -267,8 +267,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
 
   /// One node: the card (drag to move, tap to edit) with its sockets on
   /// the edges.
-  Widget _node(
-      Map node, BoardView view, double canvasWidth, double canvasHeight) {
+  Widget _node(Map node, BoardView view, Map<int, Offset> positions,
+      double canvasWidth, double canvasHeight) {
     final doc = widget.document;
     final id = node['id'] as int;
     final type = node['processor']['type'];
@@ -381,15 +381,22 @@ class _PatchCanvasState extends State<PatchCanvas> {
             onDragStarted: widget.onMoveStart,
             feedback: const SizedBox.shrink(),
             dragAnchorStrategy: (_, __, global) {
-              _grab = world(global) - doc.positions[id]!;
+              // The node can be gone or renamed by the time a drag starts
+              // (the engine reloaded the rig): grab it where it is drawn.
+              _grab = world(global) -
+                  (doc.positions[id] ?? positions[id] ?? world(global));
               return Offset.zero;
             },
-            onDragUpdate: (d) => setState(() {
-              final position = world(d.globalPosition) - _grab;
-              doc.positions[id] = Offset(
-                  position.dx.clamp(16, canvasWidth - _width - 16),
-                  position.dy.clamp(16, canvasHeight - _height - 16));
-            }),
+            onDragUpdate: (d) {
+              // Removed mid-drag: nothing to move.
+              if (!doc.nodes.any((n) => n['id'] == id)) return;
+              setState(() {
+                final position = world(d.globalPosition) - _grab;
+                doc.positions[id] = Offset(
+                    position.dx.clamp(16, canvasWidth - _width - 16),
+                    position.dy.clamp(16, canvasHeight - _height - 16));
+              });
+            },
             child: MouseRegion(
               cursor: SystemMouseCursors.grab,
               child: GestureDetector(
@@ -492,8 +499,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
                               top: positions[node['id']]!.dy,
                               width: _width + _reach * 2,
                               height: _height,
-                              child: _node(node as Map, view, canvasWidth,
-                                  canvasHeight)),
+                              child: _node(node as Map, view, positions,
+                                  canvasWidth, canvasHeight)),
                       ])),
                 ),
               ))),
