@@ -675,6 +675,104 @@ class _WorkspaceTabs extends StatelessWidget {
       );
 }
 
+class _HeaderMenuItem {
+  const _HeaderMenuItem(this.icon, this.label, this.onSelected,
+      {this.shortcut, this.key, this.groupStart = false});
+
+  /// Starts a new group: a divider above it.
+  final bool groupStart;
+  final IconData icon;
+  final String label;
+
+  /// Null: shown but unavailable (e.g. engine offline).
+  final VoidCallback? onSelected;
+  final String? shortcut;
+  final Key? key;
+}
+
+/// A labelled header pill (icon, label, ▾) that opens a short menu of
+/// related tools; icon-only on the small touchscreen.
+class _HeaderMenu extends StatelessWidget {
+  const _HeaderMenu({
+    super.key,
+    required this.compact,
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    required this.items,
+  });
+
+  final String tooltip;
+  final bool compact;
+  final IconData icon;
+  final String label;
+  final List<_HeaderMenuItem> items;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<int>(
+        tooltip: tooltip,
+        position: PopupMenuPosition.under,
+        constraints: const BoxConstraints(minWidth: 240, maxWidth: 360),
+        color: const Color(0xff0b2650),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: LostChrome.electric.withValues(alpha: .6)),
+        ),
+        onSelected: (i) => items[i].onSelected?.call(),
+        itemBuilder: (_) => [
+          for (final (i, item) in items.indexed) ...[
+            if (item.groupStart && i > 0) const PopupMenuDivider(),
+            PopupMenuItem<int>(
+              key: item.key,
+              value: i,
+              enabled: item.onSelected != null,
+              child: Row(children: [
+                Icon(item.icon, size: 18, color: LostChrome.lime),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(item.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: LostChrome.pearl,
+                          fontWeight: FontWeight.w700)),
+                ),
+                if (item.shortcut != null) ...[
+                  const SizedBox(width: 16),
+                  Text(item.shortcut!,
+                      style:
+                          const TextStyle(color: LostChrome.ice, fontSize: 11)),
+                ],
+              ]),
+            ),
+          ],
+        ],
+        child: Container(
+          height: compact ? 30 : 34,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(compact ? 10 : 12),
+            color: const Color(0xff061938).withValues(alpha: .7),
+            border:
+                Border.all(color: LostChrome.electric.withValues(alpha: .55)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: compact ? 16 : 17, color: LostChrome.pearl),
+            if (!compact) ...[
+              const SizedBox(width: 6),
+              Text(label,
+                  style: const TextStyle(
+                      color: LostChrome.pearl,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.1)),
+            ],
+            const Icon(Icons.arrow_drop_down, size: 18, color: LostChrome.ice),
+          ]),
+        ),
+      );
+}
+
 class _WorkspaceTabButton extends StatelessWidget {
   const _WorkspaceTabButton({
     required this.selected,
@@ -1265,6 +1363,8 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   Widget _buildHome(BuildContext context, bool compactHeader) {
+    // The Pi's touchscreen class: every pixel goes to the live controls.
+    final tinyHeader = MediaQuery.sizeOf(context).width < 640;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: _WindowResizeFrame(
@@ -1300,10 +1400,15 @@ class _RigScreenState extends State<RigScreen> {
                           child: Builder(builder: (context) {
                             final header = Row(
                               children: [
-                                _WindowDragRegion(
-                                  child: _AeroDspBrand(compact: compactHeader),
-                                ),
-                                SizedBox(width: compactHeader ? 4 : 12),
+                                // The small touchscreen runs fullscreen: its
+                                // width goes to the controls, not the logo.
+                                if (!tinyHeader) ...[
+                                  _WindowDragRegion(
+                                    child:
+                                        _AeroDspBrand(compact: compactHeader),
+                                  ),
+                                  SizedBox(width: compactHeader ? 4 : 12),
+                                ],
                                 _WorkspaceTabs(
                                   compact: compactHeader,
                                   tracksSelected: _tracksWorkspace,
@@ -1380,29 +1485,47 @@ class _RigScreenState extends State<RigScreen> {
                                     icon: const Icon(Icons.speed,
                                         color: LostChrome.lime),
                                   ),
-                                IconButton(
-                                  tooltip: 'AI Tone Maker',
-                                  onPressed: _showToneMaker,
-                                  icon: const Icon(Icons.auto_awesome),
-                                ),
-                                IconButton(
-                                  key: const ValueKey('header-save-riff'),
-                                  tooltip: 'Save what I just played (Ctrl+R)',
-                                  onPressed:
-                                      _engine.connected ? _saveLastRiff : null,
-                                  icon: const Icon(Icons.bookmark_add_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Riff Vault',
-                                  onPressed: _showRiffVault,
-                                  icon:
-                                      const Icon(Icons.bookmark_added_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Tone Lab',
-                                  onPressed:
-                                      _engine.connected ? _showToneLab : null,
-                                  icon: const Icon(Icons.science_outlined),
+                                // By job: getting a tone, and takes. The
+                                // small touchscreen gets one TOOLS menu.
+                                if (tinyHeader)
+                                  _HeaderMenu(
+                                    key: const ValueKey('header-tools-menu'),
+                                    compact: true,
+                                    icon: Icons.apps,
+                                    label: 'TOOLS',
+                                    tooltip: 'Tools',
+                                    items: [
+                                      ..._toneItems(),
+                                      ..._takeItems(),
+                                    ],
+                                  )
+                                else ...[
+                                  _HeaderMenu(
+                                    key: const ValueKey('header-tone-menu'),
+                                    compact: compactHeader,
+                                    icon: Icons.auto_awesome,
+                                    label: 'TONE',
+                                    tooltip: 'Get a tone',
+                                    items: _toneItems(),
+                                  ),
+                                  SizedBox(width: compactHeader ? 2 : 6),
+                                  _HeaderMenu(
+                                    key: const ValueKey('header-takes-menu'),
+                                    compact: compactHeader,
+                                    icon: Icons.bookmark_added_outlined,
+                                    label: 'TAKES',
+                                    tooltip: 'Takes',
+                                    items: _takeItems(),
+                                  ),
+                                ],
+                                // Live controls: always one tap away.
+                                Container(
+                                  width: 1,
+                                  height: 24,
+                                  margin: EdgeInsets.symmetric(
+                                      horizontal: compactHeader ? 3 : 8),
+                                  color:
+                                      LostChrome.electric.withValues(alpha: .5),
                                 ),
                                 GestureDetector(
                                   // Click replays the last choice; hold or
@@ -1439,6 +1562,11 @@ class _RigScreenState extends State<RigScreen> {
                                   ),
                                 ),
                                 IconButton(
+                                  tooltip: 'Output',
+                                  onPressed: _showAudioOutputs,
+                                  icon: const Icon(Icons.volume_up_outlined),
+                                ),
+                                IconButton(
                                   tooltip: _engine.bypassed
                                       ? 'Engage rig'
                                       : 'Bypass rig',
@@ -1456,17 +1584,6 @@ class _RigScreenState extends State<RigScreen> {
                                                 .error
                                             : LostChrome.lime,
                                   ),
-                                ),
-                                IconButton(
-                                  tooltip: 'TONE3000',
-                                  onPressed: _showTone3000,
-                                  icon:
-                                      const Icon(Icons.cloud_download_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Output',
-                                  onPressed: _showAudioOutputs,
-                                  icon: const Icon(Icons.volume_up_outlined),
                                 ),
                                 const SizedBox(width: 6),
                                 Tooltip(
@@ -1770,6 +1887,27 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   void _openPatchLab() => _setAdvanced(true);
+
+  /// The header's TONE menu: ways to get a tone.
+  List<_HeaderMenuItem> _toneItems() => [
+        _HeaderMenuItem(Icons.auto_awesome, 'AI Tone Maker', _showToneMaker,
+            groupStart: true),
+        _HeaderMenuItem(
+            Icons.cloud_download_outlined, 'TONE3000', _showTone3000),
+      ];
+
+  /// The header's TAKES menu: what you played.
+  List<_HeaderMenuItem> _takeItems() => [
+        _HeaderMenuItem(Icons.bookmark_add_outlined, 'Save what I just played',
+            _engine.connected ? _saveLastRiff : null,
+            shortcut: 'Ctrl+R',
+            key: const ValueKey('header-save-riff'),
+            groupStart: true),
+        _HeaderMenuItem(
+            Icons.bookmark_added_outlined, 'Riff Vault', _showRiffVault),
+        _HeaderMenuItem(Icons.science_outlined, 'Tone Lab (last take)',
+            _engine.connected ? _showToneLab : null),
+      ];
 
   void _toggleNode(int id) => _patchDocument.toggleNode(id);
 

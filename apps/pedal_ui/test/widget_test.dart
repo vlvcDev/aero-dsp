@@ -322,17 +322,43 @@ void main() {
     expect(find.byTooltip('Presets: Waiting for engine'), findsOneWidget);
     expect(find.byTooltip('Test audio (right-click or hold to choose)'),
         findsOneWidget);
-    expect(find.byTooltip('AI Tone Maker'), findsOneWidget);
+    // Tools grouped by job: TONE (AI Tone Maker, TONE3000) and TAKES.
+    expect(find.byTooltip('Get a tone'), findsOneWidget);
+    expect(find.byTooltip('Takes'), findsOneWidget);
     expect(find.byTooltip('Riff Vault'), findsWidgets);
     expect(find.byTooltip('Engine offline: reconnecting'), findsOneWidget);
     expect(find.byKey(const ValueKey('offline-banner')), findsOneWidget);
     // The deck (input scope or a pedal's controls, beside the fish tank)
     // fits below the board at this size.
     expect(find.text('INPUT SCOPE'), findsOneWidget);
-    expect(find.byTooltip('TONE3000'), findsOneWidget);
     expect(find.byTooltip('Output'), findsOneWidget);
     expect(find.text('IN'), findsOneWidget);
     expect(find.text('AUDIO DISABLED'), findsOneWidget);
+  });
+
+  testWidgets('the TONE and TAKES menus hold the tools', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const PedalApp());
+    await tester.pump();
+    await tester.tap(find.byTooltip('Get a tone'));
+    await tester.pumpAndSettle();
+    expect(find.text('AI Tone Maker'), findsOneWidget);
+    expect(find.text('TONE3000'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 790));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Takes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save what I just played'), findsOneWidget);
+    expect(find.text('Riff Vault'), findsOneWidget);
+    expect(find.text('Tone Lab (last take)'), findsOneWidget);
+    // Offline: the ones that need the engine are shown but unavailable.
+    final save = tester.widget<PopupMenuItem<int>>(
+        find.byKey(const ValueKey('header-save-riff')));
+    expect(save.enabled, isFalse);
+    await tester.tapAt(const Offset(5, 790));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('rig shell fits the target 480x320 touchscreen', (tester) async {
@@ -347,7 +373,11 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byTooltip('Test audio (right-click or hold to choose)'),
         findsOneWidget);
-    expect(find.byTooltip('TONE3000'), findsOneWidget);
+    // One TOOLS menu, and the live controls fit on screen (no scrolling
+    // to reach bypass).
+    expect(find.byTooltip('Tools'), findsOneWidget);
+    expect(find.byTooltip('Get a tone'), findsNothing);
+    expect(tester.getRect(find.byTooltip('Output')).right, lessThan(480));
     expect(find.text('OUT'), findsOneWidget);
   });
 
