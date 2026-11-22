@@ -60,22 +60,6 @@ class Mdi {
   static const cubeOutline = IconData(0xf01a7, fontFamily: _family);
 }
 
-/// The node icon for each pedal type.
-const _pedalIcons = <String, IconData>{
-  'gate': Mdi.gate,
-  'dehiss': Mdi.broom,
-  'demud': Mdi.airFilter,
-  'compressor': Mdi.collapseVertical,
-  'octaver': Mdi.clefBass,
-  'harmony': Mdi.notePlus,
-  'eq': Mdi.equalizer,
-  'chorus': Mdi.wave,
-  'flanger': Mdi.triangleWave,
-  'tremolo': Mdi.sineWave,
-  'echo': Mdi.repeat,
-  'reverb': Mdi.blurRadial,
-};
-
 class NodeColors {
   static const utility = Color(0xff13a39a);
   static const capture = Color(0xffd9822b);
@@ -165,7 +149,7 @@ NodeFace nodeFace(PatchDocument doc, Map node, {BoardView? view}) {
       _ => '',
     };
     return NodeFace(
-      icon: _pedalIcons[type] ?? effect.icon,
+      icon: effect.icon,
       color: _utilities.contains(type) ? NodeColors.utility : effect.color,
       title: effect.label,
       summary: summary,

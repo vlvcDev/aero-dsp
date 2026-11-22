@@ -2921,21 +2921,8 @@ extension OptionalPedalDetails on OptionalPedal {
         OptionalPedal.looper => 'Capture and layer a performance',
       };
 
-  IconData get icon => switch (this) {
-        OptionalPedal.gate => EffectKind.gate.icon,
-        OptionalPedal.compressor => EffectKind.compressor.icon,
-        OptionalPedal.dehiss => Icons.noise_control_off,
-        OptionalPedal.demud => Icons.graphic_eq,
-        OptionalPedal.eq => Icons.equalizer,
-        OptionalPedal.chorus => Icons.waves,
-        OptionalPedal.flanger => Icons.waterfall_chart,
-        OptionalPedal.tremolo => Icons.vibration,
-        OptionalPedal.octaver => Icons.south,
-        OptionalPedal.delay => Icons.repeat,
-        OptionalPedal.reverb => Icons.blur_on,
-        OptionalPedal.harmonizer => Icons.queue_music,
-        OptionalPedal.looper => Icons.loop,
-      };
+  /// The same icon as the pedal (EffectKind.icon); the looper has its own.
+  IconData get icon => effect?.icon ?? Icons.loop;
 
   PedalCategory get category => switch (this) {
         OptionalPedal.looper => PedalCategory.looper,
@@ -3007,19 +2994,21 @@ extension EffectKindDetails on EffectKind {
         EffectKind.harmonizer => 'HARMONY',
       };
 
+  /// Shared by the board's pedals and advanced-mode nodes (Material Design
+  /// Icons, see Mdi).
   IconData get icon => switch (this) {
-        EffectKind.gate => Icons.graphic_eq,
-        EffectKind.dehiss => Icons.noise_control_off,
-        EffectKind.demud => Icons.graphic_eq,
-        EffectKind.compressor => Icons.compress,
-        EffectKind.eq => Icons.equalizer,
-        EffectKind.chorus => Icons.waves,
-        EffectKind.flanger => Icons.waterfall_chart,
-        EffectKind.tremolo => Icons.vibration,
-        EffectKind.octaver => Icons.south,
-        EffectKind.delay => Icons.repeat,
-        EffectKind.reverb => Icons.blur_on,
-        EffectKind.harmonizer => Icons.queue_music,
+        EffectKind.gate => Mdi.gate,
+        EffectKind.dehiss => Mdi.broom,
+        EffectKind.demud => Mdi.airFilter,
+        EffectKind.compressor => Mdi.collapseVertical,
+        EffectKind.eq => Mdi.equalizer,
+        EffectKind.chorus => Mdi.wave,
+        EffectKind.flanger => Mdi.triangleWave,
+        EffectKind.tremolo => Mdi.sineWave,
+        EffectKind.octaver => Mdi.clefBass,
+        EffectKind.delay => Mdi.repeat,
+        EffectKind.reverb => Mdi.blurRadial,
+        EffectKind.harmonizer => Mdi.notePlus,
       };
 
   Color get color => switch (this) {
