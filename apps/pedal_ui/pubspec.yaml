@@ -19,3 +19,10 @@ flutter:
   uses-material-design: true
   assets:
     - assets/patches/
+  fonts:
+    # Material Design Icons by Pictogrammers (@mdi/font 7.4.47), Apache 2.0:
+    # assets/fonts/MaterialDesignIcons-LICENSE.txt. Node icons in advanced
+    # mode (lib/node_face.dart).
+    - family: MaterialDesignIcons
+      fonts:
+        - asset: assets/fonts/materialdesignicons-webfont.ttf

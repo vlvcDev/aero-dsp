@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
@@ -113,7 +112,9 @@ void main() {
     final amp = face(21);
     expect(amp.title, 'AMP');
     expect(amp.summary, 'ENGL SAVAGE RED RHYTHM 2 · B 0 M -2 T 1');
-    expect(amp.icon, Icons.speaker_group);
+    expect(amp.icon, Mdi.amplifier);
+    expect(face(45).icon, Mdi.blurRadial);
+    expect(face(50).icon, Mdi.squareWave);
 
     final first = face(45), second = face(46);
     expect((first.title, first.number, first.on), ('REVERB', 1, true));
