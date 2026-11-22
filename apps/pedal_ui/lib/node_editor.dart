@@ -3,6 +3,38 @@ part of 'main.dart';
 /// Editable offline document. Layout is deliberately not part of the DSP schema.
 class PatchDocument extends ChangeNotifier {
   void changed() => notifyListeners();
+
+  /// True while [loadRig] notifies: listeners that send edits to the engine
+  /// skip these, since they came from it.
+  bool loading = false;
+
+  /// Shows what the engine plays, without counting as an edit. Canvas
+  /// positions stay for nodes that still exist; new ones are laid out.
+  /// Returns false (and notifies nothing) when nothing changed.
+  bool loadRig(Map<String, dynamic> document, String directory) {
+    if (directory == assetDirectory &&
+        jsonEncode(document) == jsonEncode(data)) {
+      return false;
+    }
+    data = document;
+    assetDirectory = directory;
+    final ids = {for (final n in nodes) n['id'] as int};
+    positions.removeWhere((id, _) => !ids.contains(id));
+    if (ids.any((id) => !positions.containsKey(id))) {
+      final arranged = arrangePatchNodes(nodes);
+      for (final id in ids) {
+        if (arranged[id] case final at?) positions.putIfAbsent(id, () => at);
+      }
+    }
+    loading = true;
+    try {
+      notifyListeners();
+    } finally {
+      loading = false;
+    }
+    return true;
+  }
+
   String assetDirectory = Directory.current.absolute.path;
   String previewPath = '';
   final positions = <int, Offset>{};
@@ -176,6 +208,24 @@ class PatchDocument extends ChangeNotifier {
     return null;
   }
 
+  /// Native processors that can be switched off (`enabled`) in place.
+  static const _switchable = {
+    'nam',
+    'cabinet',
+    'reverb',
+    'compressor',
+    'eq',
+    'gate',
+    'dehiss',
+    'demud',
+    'harmony',
+    'echo',
+    'chorus',
+    'flanger',
+    'tremolo',
+    'octaver'
+  };
+
   String? validate({int depth = 0, List<int>? budget, int? expectedRate}) {
     budget ??= [0, 0];
     try {
@@ -188,7 +238,8 @@ class PatchDocument extends ChangeNotifier {
         }
       }
 
-      keys(data, {'version', 'sample_rate', 'graph', 'processors'});
+      keys(data,
+          {'version', 'sample_rate', 'graph', 'processors', 'calibration'});
       keys(data['graph'] as Map, {'version', 'nodes'});
       final rate = data['sample_rate'];
       if (data['version'] != 1 ||
@@ -286,7 +337,17 @@ class PatchDocument extends ChangeNotifier {
               'macros',
               'document'
             ],
-            if (kind == 'nam') ...['input', 'amp', 'drive', 'eq', 'normalize'],
+            if (_switchable.contains(kind)) 'enabled',
+            if (kind == 'nam') ...[
+              'input',
+              'amp',
+              'drive',
+              'eq',
+              'normalize',
+              'oversampling',
+              'lite'
+            ],
+            if (kind == 'gate') 'extra_hold_frames',
             if (kind == 'cabinet') ...[
               'duration_seconds',
               'gain_db',
@@ -351,6 +412,21 @@ class PatchDocument extends ChangeNotifier {
             if (kind == 'slicer') ...['bpm', 'division', 'pattern', 'depth'],
             if (kind == 'bitcrusher') ...['bits', 'rate_hz', 'mix'],
           });
+          if (native.containsKey('enabled') && native['enabled'] is! bool) {
+            return 'Node $id must be switched on or off.';
+          }
+          if (kind == 'nam' &&
+              ((native.containsKey('oversampling') &&
+                      ![1, 2, 4, 8].contains(native['oversampling'])) ||
+                  (native.containsKey('lite') && native['lite'] is! bool))) {
+            return 'Invalid NAM quality settings.';
+          }
+          if (kind == 'gate' &&
+              native.containsKey('extra_hold_frames') &&
+              (native['extra_hold_frames'] is! int ||
+                  (native['extra_hold_frames'] as int) < 0)) {
+            return 'Invalid gate hold.';
+          }
           if (kind == 'fuzz') {
             for (final entry in {
               'drive_db': [0.0, 36.0],
@@ -573,6 +649,24 @@ class PatchDocument extends ChangeNotifier {
           return 'Node ${node['id']} listens to a node that cannot be used as a key.';
         }
       }
+      final calibration = data['calibration'];
+      if (calibration != null) {
+        if (calibration is! Map) return 'Invalid calibration settings.';
+        keys(calibration, {
+          'enabled',
+          'reference_dbu',
+          'trim_db',
+          'input_gain',
+          'handoff_gain',
+          'drive',
+          'amp'
+        });
+        for (final key in ['input_gain', 'handoff_gain']) {
+          if (byId[calibration[key]]?['processor']['type'] != 'gain') {
+            return 'Calibration needs its gain nodes.';
+          }
+        }
+      }
       budget[1] += delays;
       if (budget[1] > 192000) {
         return 'Combined delays exceed the 192000-frame budget.';
@@ -634,14 +728,18 @@ class PatchEditor extends StatefulWidget {
       required this.document,
       this.client,
       this.library,
-      this.live});
+      this.sync,
+      this.legacyDraft});
   final PatchDocument document;
 
-  /// Shared with the board, which tunes the same document; this editor
-  /// leaves it running when it closes.
-  final PatchLiveController? live;
+  /// Shared with the board, which edits the same rig; this editor leaves it
+  /// running when it closes. Made here when [client] is given without one.
+  final RigSync? sync;
   final ControlClient? client;
   final CustomNodeLibrary? library;
+
+  /// The draft Patch Lab autosaved before it edited the rig itself.
+  final LegacyPatchDraft? legacyDraft;
   @override
   State<PatchEditor> createState() => _PatchEditorState();
 }
@@ -650,62 +748,132 @@ class _PatchEditorState extends State<PatchEditor> {
   late final CustomNodeLibrary library =
       widget.library ?? CustomNodeLibrary.defaultLibrary();
   final _toolbarScroll = ScrollController();
-  late final _live = widget.live ??
-      (widget.client == null
-          ? null
-          : PatchLiveController(widget.document, widget.client!));
-  bool _liveOn = false;
-  Timer? _liveTimer;
+  late final RigSync? _sync = widget.sync ??
+      (widget.client == null ? null : RigSync(widget.document, widget.client!));
+  late LegacyPatchDraft? _legacy = widget.legacyDraft;
+  bool _openingLegacy = false;
+
   @override
-  void initState() {
-    super.initState();
-    if (widget.client != null) {
-      widget.document.addListener(_onLiveEdit);
-      // Usually loaded at startup already; otherwise once it arrives.
-      void restore() {
-        final on = PracticeMemory.instance.get<bool>('patch:live') == true;
-        if (mounted && on && !_liveOn) _setLive(true, persist: false);
-      }
-
-      WidgetsBinding.instance.addPostFrameCallback((_) => restore());
-      PracticeMemory.instance.load().then((_) => restore());
-    }
-  }
-
-  void _onLiveEdit() {
-    if (!_liveOn) return;
-    _liveTimer?.cancel();
-    _liveTimer = Timer(const Duration(milliseconds: 300), () {
-      _liveTimer = null;
-      _liveApply();
-    });
-  }
-
-  void _liveApply() {
-    final live = _live;
-    if (!mounted || !_liveOn || live == null || doc.validate() != null) return;
-    // Knob tweaks already reach the engine instantly; a full re-apply on top
-    // would only risk a glitch. Re-apply for structural changes only.
-    if (live.revision != null && (!live.dirty || live.compatible())) return;
-    unawaited(live.applyToGuitar().then((_) {}, onError: (_) {}));
-  }
-
-  void _setLive(bool on, {bool persist = true}) {
-    setState(() => _liveOn = on);
-    _liveTimer?.cancel();
-    _liveTimer = null;
-    if (persist) PracticeMemory.instance.set('patch:live', on);
-    if (on) _liveApply();
+  void didUpdateWidget(PatchEditor old) {
+    super.didUpdateWidget(old);
+    if (widget.legacyDraft != old.legacyDraft) _legacy = widget.legacyDraft;
   }
 
   @override
   void dispose() {
-    _liveTimer?.cancel();
-    if (widget.client != null) widget.document.removeListener(_onLiveEdit);
-    if (widget.live == null) _live?.dispose();
+    if (widget.sync == null) _sync?.dispose();
     _toolbarScroll.dispose();
     super.dispose();
   }
+
+  /// BACK TO PEDALBOARD: the custom patch goes; the board plays again.
+  Future<void> _backToBoard() async {
+    final sync = _sync;
+    if (sync == null) return;
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: const Text('Back to the pedalboard?'),
+              content: const Text(
+                  "This patch can't be shown as a pedalboard. Going back plays your pedalboard again; save the patch as a preset first to keep it."),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    key: const Key('confirm-back-to-board'),
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Back to pedalboard')),
+              ],
+            ));
+    if (ok != true || !mounted) return;
+    try {
+      await sync.backToBoard();
+      if (mounted) setState(() => _selected = null);
+    } catch (e) {
+      if (mounted) message('$e');
+    }
+  }
+
+  /// OPEN IT on the old-draft banner: plays the draft, then retires it.
+  Future<void> _openLegacy() async {
+    final legacy = _legacy, sync = _sync;
+    if (legacy == null || sync == null) return;
+    setState(() => _openingLegacy = true);
+    try {
+      doc.positions
+        ..clear()
+        ..addAll(legacy.positions);
+      await sync.play(legacy.document, legacy.directory);
+      await legacy.retire();
+      if (!mounted) return;
+      setState(() {
+        _legacy = null;
+        _selected = null;
+      });
+      message('Your old draft is playing. Save it as a preset to keep it.');
+    } catch (e) {
+      if (mounted) message('Could not open the old draft: $e');
+    } finally {
+      if (mounted) setState(() => _openingLegacy = false);
+    }
+  }
+
+  Future<void> _dismissLegacy() async {
+    final legacy = _legacy;
+    if (legacy == null) return;
+    setState(() => _legacy = null);
+    await legacy.retire();
+  }
+
+  Widget _legacyBanner(LegacyPatchDraft legacy) => MaterialBanner(
+        key: const Key('legacy-draft-banner'),
+        backgroundColor: LostChrome.ocean,
+        content: const Text(
+            'Your Patch Lab draft from before is saved. Open it to play it, then save it as a preset to keep it.',
+            style: TextStyle(color: LostChrome.pearl)),
+        actions: [
+          TextButton(
+              onPressed: _openingLegacy ? null : _openLegacy,
+              child: const Text('OPEN IT')),
+          TextButton(
+              onPressed: _openingLegacy ? null : _dismissLegacy,
+              child: const Text('DISMISS')),
+        ],
+      );
+
+  /// CUSTOM PATCH / PEDALBOARD, the live status, and BACK TO PEDALBOARD.
+  Widget _rigStatus(RigSync sync) => ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) => Row(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Chip(
+                    key: const Key('rig-kind-chip'),
+                    visualDensity: VisualDensity.compact,
+                    label: Text(sync.custom ? 'CUSTOM PATCH' : 'PEDALBOARD'))),
+            if (sync.custom)
+              TextButton.icon(
+                  key: const Key('back-to-board'),
+                  onPressed: _backToBoard,
+                  icon: const Icon(Icons.dashboard_outlined),
+                  label: const Text('BACK TO PEDALBOARD')),
+            Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(sync.status,
+                    key: const Key('rig-status'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: sync.error == null && sync.online != false
+                            ? LostChrome.lime
+                            : LostChrome.pearl))),
+            if (sync.held)
+              TextButton(
+                  key: const Key('rig-revert'),
+                  onPressed: sync.revert,
+                  child: const Text('SHOW WHAT PLAYS')),
+          ]));
 
   bool _canvasMode = true;
   int? _selected;
@@ -1644,13 +1812,14 @@ class _PatchEditorState extends State<PatchEditor> {
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxHeight < 350;
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (_legacy != null && _sync != null) _legacyBanner(_legacy!),
         if (!compact)
           Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
                   widget.client == null
                       ? 'OFFLINE PATCH LAB — export JSON to keep your draft.'
-                      : 'Apply to guitar to hear this draft. Knob changes are heard live after that; turn on LIVE to hear every edit, including added or rewired nodes. Your draft is saved automatically.',
+                      : 'This is your rig: every edit plays on the guitar. Save a preset to keep it.',
                   style: const TextStyle(color: LostChrome.ice))),
         Scrollbar(
             controller: _toolbarScroll,
@@ -1726,25 +1895,15 @@ class _PatchEditorState extends State<PatchEditor> {
                   if (widget.client != null)
                     TextButton.icon(
                       icon: const Icon(Icons.play_circle_outline),
-                      label: const Text('Guitar / Preview'),
+                      label: const Text('Preview'),
                       onPressed: () => showAeroControlBay<void>(context,
-                          title: 'PATCH AUDIO',
+                          title: 'PATCH PREVIEW',
                           icon: Icons.graphic_eq,
                           child: SingleChildScrollView(
                               child: PatchAudioControls(
-                                  document: doc,
-                                  client: widget.client!,
-                                  live: _live!))),
+                                  document: doc, client: widget.client!))),
                     ),
-                  if (widget.client != null)
-                    Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: FilterChip(
-                            key: const Key('patch-live-toggle'),
-                            label: const Text('LIVE'),
-                            tooltip: 'Re-apply to the guitar after every edit',
-                            selected: _liveOn,
-                            onSelected: (on) => _setLive(on))),
+                  if (_sync != null) _rigStatus(_sync),
                   IconButton(
                       tooltip: 'Undo',
                       onPressed:
@@ -1764,10 +1923,6 @@ class _PatchEditorState extends State<PatchEditor> {
                       icon: Icon(_canvasMode
                           ? Icons.view_agenda_outlined
                           : Icons.account_tree_outlined)),
-                  if (_live != null)
-                    ListenableBuilder(
-                        listenable: _live,
-                        builder: (context, _) => Text(_live.label)),
                   TextButton(
                       onPressed: error == null ? saveCustom : null,
                       child: const Text('Save as Custom Node')),

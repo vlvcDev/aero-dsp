@@ -88,28 +88,4 @@ void main() {
             .validate(),
         isNull);
   });
-
-  test('live fields include the new parameters', () {
-    final f = PatchLiveController.fields;
-    expect(f['compressor'], {
-      'enabled',
-      'threshold_db',
-      'ratio',
-      'attack_ms',
-      'release_ms',
-      'level_db',
-      'mix'
-    });
-    expect(f['eq'], {'enabled', 'low_db', 'mid_db', 'high_db'});
-    expect(f['gate'], {
-      'enabled',
-      'threshold_db',
-      'hysteresis_db',
-      'hold_ms',
-      'release_ms',
-      'range_db'
-    });
-    expect(f['echo'], {'enabled', 'time_ms', 'feedback', 'mix', 'duck'});
-    expect(f['reverb'], {'enabled', 'decay_seconds', 'mix', 'duck'});
-  });
 }

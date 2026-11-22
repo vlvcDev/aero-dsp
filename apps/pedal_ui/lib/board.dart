@@ -84,7 +84,7 @@ class SplitPedalboard extends StatelessWidget {
   /// (the pedals then come from [snapshot], as before).
   final BoardView? view;
 
-  /// A Patch Lab patch is applied: the board shows that document, and
+  /// A custom patch is the rig: the board shows that document, and
   /// footswitches and knobs edit it through [onNodeToggle] / [onNodeParam].
   final bool patchMode;
   final ValueChanged<int>? onNodeToggle;
@@ -316,7 +316,7 @@ class SplitPedalboard extends StatelessWidget {
     );
   }
 
-  /// The rack column when a patch is applied: one unit per drive, amp and
+  /// The rack column for a custom patch: one unit per drive, amp and
   /// cab node, in signal order.
   Widget _patchRack(bool disabled) {
     final units = view?.rack ?? const <BoardRackView>[];

@@ -167,18 +167,58 @@ void main() {
     expect(notified, 2);
   });
 
-  test('enabled flips are live-compatible, structure changes are not', () {
-    final doc = PatchDocument()..data = simple();
-    final live = PatchLiveController(doc, ControlClient());
-    addTearDown(live.dispose);
-    live.baseline = doc.encode();
-    live.directory = doc.assetDirectory;
-    expect(live.compatible(), isTrue);
-    doc.toggleNode(45);
-    doc.toggleNode(21);
-    expect(live.compatible(), isTrue);
-    doc.removeChainNode(45);
-    expect(live.compatible(), isFalse);
+  test('a pedal node feeds its own values to the deck panel', () {
+    final doc = PatchDocument()..data = custom();
+    doc.processors['11'] = {
+      'type': 'reverb',
+      'decay_seconds': 4.0,
+      'mix': .3,
+      'enabled': false
+    };
+    final base = EngineSnapshot.fromJson(const {
+      'reverb_mix': .9,
+      'reverb_decay_seconds': 1.0,
+      'reverb_enabled': true,
+      'reverb_duck': .5,
+    });
+    final snap = nodeSnapshot(base, EffectKind.reverb, doc.processors['11']);
+    expect(snap.reverbMix, closeTo(.3, 1e-9));
+    expect(snap.reverbDecaySeconds, 4.0);
+    expect(snap.reverbEnabled, isFalse);
+    // Left out of the document means the engine's default, not the board's.
+    expect(snap.reverbDuck, 0.0);
+    final harmony = nodeSnapshot(base, EffectKind.harmonizer,
+        {'type': 'harmony', 'key': 3, 'scale': 1, 'steps': -2, 'mix': .4});
+    expect(harmony.harmonizerKey, 3);
+    expect(harmony.harmonizerInterval, -2);
+  });
+
+  test('deck controls edit the node they belong to', () {
+    final doc = PatchDocument()..data = custom();
+    var notified = 0;
+    doc.addListener(() => notified++);
+    doc.setNodeControl(11, EffectKind.reverb, 'reverb_mix', .7);
+    expect(doc.processors['11']['mix'], .7);
+    expect(doc.processors['5'].containsKey('mix'), isFalse);
+    doc.setNodeEnabled(11, false);
+    expect(doc.processors['11']['enabled'], isFalse);
+    doc.processors['30'] = <String, dynamic>{'type': 'harmony'};
+    doc.nodes.add({
+      'id': 30,
+      'inputs': [14],
+      'processor': {'type': 'external'}
+    });
+    doc.setNodeControl(30, EffectKind.harmonizer, 'harmonizer_interval', 2.6);
+    expect(doc.processors['30']['steps'], 3);
+    doc.processors['31'] = <String, dynamic>{'type': 'compressor'};
+    doc.nodes.add({
+      'id': 31,
+      'inputs': [30],
+      'processor': {'type': 'external'}
+    });
+    doc.setNodeControl(31, EffectKind.compressor, 'compressor_auto_makeup', 1);
+    expect(doc.processors['31']['auto_makeup'], isTrue);
+    expect(notified, 4);
   });
 
   test('removing a chain pedal reconnects the chain', () {

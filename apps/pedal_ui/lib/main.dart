@@ -490,7 +490,11 @@ class _AeroControlBay extends StatelessWidget {
 }
 
 class PedalApp extends StatelessWidget {
-  const PedalApp({super.key});
+  const PedalApp({super.key, this.client, this.legacyDraftPath});
+
+  /// The engine connection (tests pass their own); see [RigScreen].
+  final ControlClient? client;
+  final String? legacyDraftPath;
 
   @override
   Widget build(BuildContext context) {
@@ -572,7 +576,7 @@ class PedalApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const RigScreen(),
+      home: RigScreen(client: client, legacyDraftPath: legacyDraftPath),
     );
   }
 }
@@ -664,7 +668,7 @@ class _WorkspaceTabs extends StatelessWidget {
             selected: patchSelected,
             compact: compact,
             icon: Icons.account_tree_outlined,
-            label: patchActive ? 'PATCH • LIVE' : 'PATCH',
+            label: patchActive ? 'PATCH • CUSTOM' : 'PATCH',
             onTap: onPatch,
           ),
           _WorkspaceTabButton(
@@ -1074,14 +1078,21 @@ class _ChromeRipplePainter extends CustomPainter {
 }
 
 class RigScreen extends StatefulWidget {
-  const RigScreen({super.key});
+  const RigScreen({super.key, this.client, this.legacyDraftPath});
+
+  /// The engine connection; tests pass their own.
+  final ControlClient? client;
+
+  /// Where Patch Lab's old autosaved draft may be; by default next to the
+  /// practice state (never looked for under tests).
+  final String? legacyDraftPath;
 
   @override
   State<RigScreen> createState() => _RigScreenState();
 }
 
 class _RigScreenState extends State<RigScreen> {
-  final ControlClient _client = ControlClient();
+  late final ControlClient _client = widget.client ?? ControlClient();
   final _studio = GlobalKey<_TrackManagerSheetState>();
   final _practice = GlobalKey<TheoryWorkspaceState>();
   final CatalogClient _catalog = CatalogClient();
@@ -1100,29 +1111,17 @@ class _RigScreenState extends State<RigScreen> {
   bool _tracksWorkspace = false;
   bool _chordsWorkspace = false;
   bool _patchWorkspace = false;
+
+  /// The rig, as the graph document the engine plays: the board and Patch
+  /// Lab are both views of it, kept in step with the engine by [_rigSync].
   final _patchDocument = PatchDocument();
-  late final _patchLive = PatchLiveController(_patchDocument, _client);
+  late final _rigSync = RigSync(_patchDocument, _client);
+  StreamSubscription<String>? _rigErrors;
+  LegacyPatchDraft? _legacyDraft;
   String? _importedPreviewPath;
 
-  /// The pedalboard as the engine's graph document; null until the first
-  /// fetch lands, when the board is drawn from the snapshot as before.
-  BoardView? _boardView;
-  int _boardViewSeq = 0;
-
-  /// Asks the engine for the pedalboard's graph; a newer request makes any
-  /// older answer stale.
-  Future<void> _refreshBoardView() async {
-    final seq = ++_boardViewSeq;
-    try {
-      final payload = await _client.patchRequest('board_document');
-      final document = payload['document'];
-      if (!mounted || seq != _boardViewSeq || document is! Map) return;
-      final view = BoardView.fromDocument(document.cast<String, dynamic>());
-      setState(() => _boardView = view);
-    } catch (_) {
-      // Keep what the board shows; the next change asks again.
-    }
-  }
+  /// A custom patch is the rig: the board shows and edits its nodes.
+  bool get _custom => _rigSync.custom;
 
   @override
   void initState() {
@@ -1130,16 +1129,18 @@ class _RigScreenState extends State<RigScreen> {
     _subscription = _client.snapshots.listen((snapshot) {
       if (!mounted) return;
       setState(() => _engine = snapshot);
-      if (snapshot.connected && !_patchActive) unawaited(_refreshBoardView());
+    });
+    _rigErrors = _rigSync.errors.listen((error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Not applied: $error')));
     });
     _meterSubscription = _client.meters.listen((snapshot) {
       if (!mounted) return;
       _meters.value = snapshot;
       if (snapshot.patchActive != _patchActive) {
         setState(() => _patchActive = snapshot.patchActive);
-        if (!snapshot.patchActive && _engine.connected) {
-          unawaited(_refreshBoardView());
-        }
       }
     });
     PitchAnalyzer.instance.send = _client.setTunerEnabled;
@@ -1147,7 +1148,7 @@ class _RigScreenState extends State<RigScreen> {
     unawaited(PracticeMemory.instance.load().then((_) {
       if (mounted) _restoreLayout();
     }));
-    unawaited(_restorePatchDraft());
+    unawaited(_findLegacyDraft());
     _client.connect();
   }
 
@@ -1158,7 +1159,8 @@ class _RigScreenState extends State<RigScreen> {
     _subscription?.cancel();
     _meterSubscription?.cancel();
     _meters.dispose();
-    _patchLive.dispose();
+    _rigErrors?.cancel();
+    _rigSync.dispose();
     _client.dispose();
     super.dispose();
   }
@@ -1179,26 +1181,16 @@ class _RigScreenState extends State<RigScreen> {
     );
   }
 
-  /// Patch Lab drafts survive closing the app: saved a moment after each
-  /// edit, restored at start.
-  late final _patchDraft = PracticeMemory(
-      path: PracticeMemory.instance.path
-          .replaceFirst('practice-state.json', 'patch-draft.json'));
-  Timer? _patchDraftSave;
-
-  Future<void> _restorePatchDraft() async {
-    if (Platform.environment['FLUTTER_TEST'] == 'true') return;
-    await _patchDraft.load();
-    final draft = _patchDraft.get<Map>('draft');
-    if (draft != null) {
-      _patchDocument.loadDraft(Map<String, dynamic>.from(draft));
-    }
-    _patchDocument.addListener(() {
-      _patchDraftSave?.cancel();
-      _patchDraftSave = Timer(const Duration(milliseconds: 600), () {
-        _patchDraft.set('draft', _patchDocument.toDraft());
-      });
-    });
+  /// Patch Lab used to autosave a draft of its own; offered once in Patch
+  /// Lab now that the editor is the rig itself.
+  Future<void> _findLegacyDraft() async {
+    final path = widget.legacyDraftPath ??
+        (Platform.environment['FLUTTER_TEST'] == 'true'
+            ? null
+            : LegacyPatchDraft.defaultPath);
+    if (path == null) return;
+    final draft = await LegacyPatchDraft.find(path);
+    if (mounted && draft != null) setState(() => _legacyDraft = draft);
   }
 
   /// Keyboard shortcuts for the main screen. Bays and dialogs have their own
@@ -1328,7 +1320,8 @@ class _RigScreenState extends State<RigScreen> {
                                   tracksSelected: _tracksWorkspace,
                                   chordsSelected: _chordsWorkspace,
                                   patchSelected: _patchWorkspace,
-                                  patchActive: _patchActive,
+                                  // A custom patch is the rig.
+                                  patchActive: _custom || _patchActive,
                                   onPatch: () => setState(() {
                                     _patchWorkspace = true;
                                     _tracksWorkspace = false;
@@ -1553,7 +1546,8 @@ class _RigScreenState extends State<RigScreen> {
                                       !_patchWorkspace,
                                   child: RepaintBoundary(
                                     child: ListenableBuilder(
-                                      listenable: _patchDocument,
+                                      listenable: Listenable.merge(
+                                          [_patchDocument, _rigSync]),
                                       builder: (context, _) =>
                                           _buildPedalboardWorkspace(),
                                     ),
@@ -1606,7 +1600,8 @@ class _RigScreenState extends State<RigScreen> {
                                     child: PatchEditor(
                                         document: _patchDocument,
                                         client: _client,
-                                        live: _patchLive),
+                                        sync: _rigSync,
+                                        legacyDraft: _legacyDraft),
                                   ),
                                 ),
                               ],
@@ -1682,11 +1677,11 @@ class _RigScreenState extends State<RigScreen> {
     final item = _selectedItem;
     if (item == null) return null;
     if (item.startsWith('node:')) {
-      if (!_patchActive) return null;
+      if (!_custom) return null;
       final panel = _nodePanel(item);
       return panel == null ? null : (panel.$1, panel.$2, panel.$3, true);
     }
-    if (_patchActive) return null;
+    if (_custom) return null;
     final effect = effectOfItem(item);
     final onBoard = switch (item) {
       'pre' => _engine.preModel != null,
@@ -1796,17 +1791,41 @@ class _RigScreenState extends State<RigScreen> {
 
   void _toggleNode(int id) => _patchDocument.toggleNode(id);
 
-  /// The deck's editor for a node of the applied patch: title, icon, panel.
-  (String, IconData, Widget)? _nodePanel(String item) {
+  /// The deck's editor for a node of the custom patch: title, icon, panel.
+  /// Pedals get the same panel as on the board, editing their own node
+  /// (a #2 duplicate edits #2); NAM and cab units get plain sliders.
+  (String, IconData, Widget)? _nodePanel(String item, {bool inline = true}) {
     final id = int.tryParse(item.substring(5));
     if (id == null) return null;
     final view = BoardView.fromDocument(_patchDocument.data);
     final pedal = view.pedals.where((p) => p.nodeId == id).firstOrNull;
     final unit = view.rack.where((r) => r.nodeId == id).firstOrNull;
     if (pedal == null && unit == null) return null;
-    final title = pedal?.effect.label ?? unit!.label;
+    final title = pedal == null
+        ? unit!.label
+        : '${pedal.effect.label}${pedal.number == null ? '' : ' #${pedal.number}'}';
     final icon = pedal?.effect.icon ??
         (unit!.kind == RackKind.cab ? Icons.speaker_outlined : Icons.speaker);
+    void deselect() => setState(() => _selectedItem = null);
+    if (pedal != null && effectNodeControls.containsKey(pedal.effect)) {
+      final effect = pedal.effect;
+      return (
+        title,
+        icon,
+        EffectControlsSheet(
+          // A load from the engine (a preset, say) starts the panel again.
+          key: ValueKey('node-panel-$id-${_rigSync.loads}'),
+          effect: effect,
+          snapshot: nodeSnapshot(_engine, effect, pedal.params),
+          onChanged: (control, value) async =>
+              _patchDocument.setNodeControl(id, effect, control, value),
+          onToggle: (on) async => _patchDocument.setNodeEnabled(id, on),
+          onRemove: () async => _removeNode(id, title),
+          onRemoved: deselect,
+          rail: inline ? (title: title, icon: icon, onClose: deselect) : null,
+        ),
+      );
+    }
     return (
       title,
       icon,
@@ -1815,7 +1834,7 @@ class _RigScreenState extends State<RigScreen> {
         document: _patchDocument,
         nodeId: id,
         title: title,
-        onClose: () => setState(() => _selectedItem = null),
+        onClose: deselect,
         onRemove: () => _removeNode(id, title),
       ),
     );
@@ -1823,7 +1842,7 @@ class _RigScreenState extends State<RigScreen> {
 
   /// No room for the deck: the node's controls open in a bay instead.
   void _showNodeControls(String item) {
-    final panel = _nodePanel(item);
+    final panel = _nodePanel(item, inline: false);
     if (panel == null) return;
     showAeroControlBay<void>(
       context,
@@ -1834,31 +1853,18 @@ class _RigScreenState extends State<RigScreen> {
     );
   }
 
-  /// Removes a chain node from the applied patch and re-applies it; nodes on
-  /// a split are left to Patch Lab.
-  void _removeNode(int id, String title) {
+  /// Removes a chain node from the custom patch (it goes live like any
+  /// edit); nodes on a split are left to Patch Lab.
+  bool _removeNode(int id, String title) {
     if (!_patchDocument.removeChainNode(id)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Open in Patch Lab to remove this one')));
-      return;
+      return false;
     }
     setState(() => _selectedItem = null);
-    unawaited(_applyPatchFromBoard('Removed $title'));
-  }
-
-  Future<void> _applyPatchFromBoard(String message) async {
-    try {
-      await _patchLive.applyToGuitar();
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
-      }
-    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Removed $title')));
+    return true;
   }
 
   Widget _buildPedalboardWorkspace() => LayoutBuilder(
@@ -1877,10 +1883,12 @@ class _RigScreenState extends State<RigScreen> {
           }
           final boardHeight = deck ? height * _boardFraction : height;
           final board = SplitPedalboard(
-            view: _patchActive
+            // The rig document; before it first arrives the board is drawn
+            // from the snapshot.
+            view: _rigSync.loaded
                 ? BoardView.fromDocument(_patchDocument.data)
-                : _boardView,
-            patchMode: _patchActive,
+                : null,
+            patchMode: _custom,
             onNodeToggle: _toggleNode,
             onNodeParam: (id, key, value) {
               _patchDocument.setNodeParam(id, key, value);
@@ -2634,7 +2642,7 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   void _showAddPedal() {
-    final graph = _patchActive;
+    final graph = _custom;
     showAeroControlBay<void>(
       context,
       title: 'Add a Pedal',
@@ -2655,7 +2663,6 @@ class _RigScreenState extends State<RigScreen> {
             if (effect == null) return;
             final id = _patchDocument.insertChainNode(effect);
             Navigator.pop(context);
-            unawaited(_applyPatchFromBoard('Added ${pedal.label}'));
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) _select('node:$id');
             });
@@ -3630,7 +3637,7 @@ class AddPedalSheet extends StatelessWidget {
     super.key,
   });
 
-  /// A patch is applied: any effect can be added again, and there is no
+  /// A custom patch is the rig: any effect can be added again, and there is no
   /// looper.
   final bool graphMode;
 
@@ -14662,7 +14669,7 @@ class _ReductionMeter extends StatelessWidget {
       message: '$label is the $stage limiter attenuation, separate from output '
           'volume. 0 dB means no attenuation. Sustained high reduction means '
           'upstream levels should be turned down.'
-          '${inactive ? ' The rig limiter is inactive while a patch is live.' : ''}',
+          '${inactive ? ' The rig limiter is inactive while a custom patch plays.' : ''}',
       child: Row(
         children: [
           Text(
@@ -15267,6 +15274,9 @@ class EngineSnapshot {
 
   String get presetTitle => presetDirty ? '$preset *' : preset;
 
+  /// A custom patch (something the board can't express) is the rig.
+  bool get customPatch => audioSettings['custom_patch'] == true;
+
   bool effectEnabled(EffectKind effect) => switch (effect) {
         EffectKind.gate => gateEnabled,
         EffectKind.dehiss => dehissEnabled,
@@ -15578,12 +15588,15 @@ class ControlClient {
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .first
-          .timeout(type == 'update_patch' || type == 'patch_status'
+          .timeout(type == 'patch_status' || type == 'rig_document'
               ? const Duration(seconds: 2)
               : const Duration(minutes: 3));
       final response = jsonDecode(line) as Map<String, dynamic>;
       if (response['type'] == 'error') {
-        throw EngineException(response['payload'].toString());
+        final payload = response['payload'];
+        throw EngineException(payload is Map && payload['message'] is String
+            ? payload['message'] as String
+            : '$payload');
       }
       return response['payload'] as Map<String, dynamic>;
     } finally {
@@ -16069,14 +16082,7 @@ class ControlClient {
     final id = message['id'] as String?;
     final pending = id == null ? null : _pending.remove(id);
     if (message['type'] == 'state') {
-      // The UI polls state twice a second; an unchanged state would rebuild
-      // the whole screen for nothing.
-      final raw = jsonEncode(message['payload']);
-      if (raw != _lastState) {
-        _lastState = raw;
-        _snapshots.add(EngineSnapshot.fromJson(
-            message['payload'] as Map<String, dynamic>));
-      }
+      ingestState(message['payload'] as Map<String, dynamic>);
       pending?.complete(message);
     } else if (message['type'] == 'presets' ||
         message['type'] == 'rig_snapshot') {
@@ -16102,6 +16108,18 @@ class ControlClient {
       pending?.completeError(EngineException(
           payload['message'] as String? ?? 'Engine request failed'));
     }
+  }
+
+  /// Publishes an engine state payload as the current snapshot: from the
+  /// connection, or one a patch request returned (so the board and header
+  /// update without waiting for the next poll).
+  void ingestState(Map<String, dynamic> payload) {
+    // The UI polls state twice a second; an unchanged state would rebuild
+    // the whole screen for nothing.
+    final raw = jsonEncode(payload);
+    if (raw == _lastState || _snapshots.isClosed) return;
+    _lastState = raw;
+    _snapshots.add(EngineSnapshot.fromJson(payload));
   }
 
   void _disconnected() {

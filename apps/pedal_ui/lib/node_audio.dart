@@ -1,358 +1,311 @@
 part of 'main.dart';
 
-// Owns the revision for this editor even while the audio panel is closed.
-class PatchLiveController extends ChangeNotifier {
-  PatchLiveController(this.document, this.client) {
-    document.addListener(changed);
-    timer = Timer.periodic(const Duration(seconds: 1), (_) => poll());
+/// Keeps Patch Lab's document and the engine's rig one and the same.
+///
+/// Every edit of [document] goes live: debounced, coalesced (one request in
+/// flight, always the latest document), sent with `set_rig_document`. What
+/// the engine plays comes back with `rig_document` — on connect, when a
+/// snapshot shows the rig changed elsewhere (a board knob, a preset, a
+/// capture), and after a refused edit — but never over local edits still on
+/// their way, nor within [settle] of the last one.
+class RigSync extends ChangeNotifier {
+  RigSync(
+    this.document,
+    this.client, {
+    this.debounce = const Duration(milliseconds: 60),
+    this.settle = const Duration(milliseconds: 500),
+  }) {
+    document.addListener(_edited);
+    _subscription = client.snapshots.listen(_snapshot);
+    unawaited(reload());
   }
+
   final PatchDocument document;
   final ControlClient client;
-  Timer? timer, debounce;
-  String? revision, pendingRevision, baseline, directory;
-  bool inFlight = false, polling = false, disposed = false;
-  DateTime? pendingSince;
-  int generation = 0;
+  final Duration debounce, settle;
+  StreamSubscription<EngineSnapshot>? _subscription;
+  Timer? _debounce;
+
+  /// Runs for [settle] after each edit: no reload lands meanwhile.
+  Timer? _settle;
+  bool _dirty = false, _sending = false, _disposed = false;
+  bool _reloadWanted = false;
+
+  /// The document has edits that can't be played (invalid routing); they
+  /// stay in the editor, and nothing reloads over them until [revert].
+  bool held = false;
+  int _edits = 0, _reloadSeq = 0;
+
+  /// Null until the engine has been seen; false while it is offline.
+  bool? online;
+
+  /// The rig is a custom patch (the board can't express it).
+  bool custom = false;
+
+  /// The document has been loaded from the engine at least once.
+  bool loaded = false;
+
+  /// Bumps whenever a load from the engine changed the document, so panels
+  /// holding their own copy of values can start again from it.
+  int loads = 0;
+
+  /// Why the last edit was not applied.
   String? error;
-  String get draft => document.encode();
-  bool get dirty =>
-      baseline != null &&
-      (draft != baseline || directory != document.assetDirectory);
-  String get label => error != null
-      ? 'Live update failed: $error'
-      : pendingRevision != null
-          ? 'Activating rig…'
-          : revision == null
-              ? 'Unapplied changes'
-              : !dirty
-                  ? 'Tuning live'
-                  : compatible()
-                      ? 'Tuning live'
-                      : 'Reapply rig to hear structural changes';
-  static const fields = <String, Set<String>>{
-    'gain': {'enabled', 'db'},
-    'fuzz': {'enabled', 'drive_db', 'bias', 'tone', 'mix', 'output_db'},
-    'overdrive': {'enabled', 'drive_db', 'tone', 'mix', 'output_db'},
-    'edge_amp': {'enabled', 'drive_db', 'tone', 'touch', 'master_db'},
-    'chorus': {'enabled', 'rate_hz', 'depth', 'mix'},
-    'flanger': {'enabled', 'rate_hz', 'depth', 'feedback', 'mix'},
-    'tremolo': {'enabled', 'rate_hz', 'depth'},
-    'octaver': {'enabled', 'mix'},
-    'reverb': {'enabled', 'decay_seconds', 'mix', 'duck'},
-    'compressor': {
-      'enabled',
-      'threshold_db',
-      'ratio',
-      'attack_ms',
-      'release_ms',
-      'level_db',
-      'mix'
-    },
-    'eq': {'enabled', 'low_db', 'mid_db', 'high_db'},
-    'gate': {
-      'enabled',
-      'threshold_db',
-      'hysteresis_db',
-      'hold_ms',
-      'release_ms',
-      'range_db'
-    },
-    'echo': {'enabled', 'time_ms', 'feedback', 'mix', 'duck'},
-    'dehiss': {'enabled', 'threshold_db', 'frequency_hz', 'range_db'},
-    'demud': {'enabled', 'threshold_db', 'frequency_hz', 'range_db'},
-    'harmony': {'enabled', 'mix'},
-    'cabinet': {'enabled', 'gain_db'},
-    // Nested amp/drive objects inherit the parent's type when compared;
-    // tight_hz and align stay structural.
-    'nam': {
-      'enabled',
-      'bass_db',
-      'mid_db',
-      'treble_db',
-      'volume_db',
-      'drive_db',
-      'mix',
-      'level_db'
-    },
-    'envelope_filter': {
-      'enabled',
-      'sensitivity',
-      'base_hz',
-      'resonance',
-      'decay_ms',
-      'mix'
-    },
-    'ring_mod': {'enabled', 'frequency_hz', 'mix'},
-    'slicer': {'enabled', 'bpm', 'depth'},
-    'bitcrusher': {'enabled', 'rate_hz', 'mix'},
-  };
-  bool compatible() {
-    if (baseline == null || directory != document.assetDirectory) return false;
-    bool same(dynamic a, dynamic b, [String? kind]) {
-      if (a is Map && b is Map) {
-        final type = a['type'] is String ? a['type'] as String : kind;
-        // `enabled` goes live; a missing one means on.
-        final live = fields[type]?.contains('enabled') == true;
-        bool skip(String k) => live && k == 'enabled';
-        Iterable<dynamic> keysOf(Map m) => m.keys.where((k) => !skip('$k'));
-        if (keysOf(a).length != keysOf(b).length ||
-            keysOf(a).any((k) => !b.containsKey(k))) {
-          return false;
-        }
-        for (final key in keysOf(a)) {
-          if (fields[type]?.contains(key) == true &&
-              a[key] is num &&
-              b[key] is num) {
-            continue;
-          }
-          if (!same(a[key], b[key], type)) return false;
-        }
-        if (live) {
-          final x = a['enabled'] ?? true, y = b['enabled'] ?? true;
-          if (x is! bool || y is! bool) return same(x, y);
-        }
-        return true;
-      }
-      if (a is List && b is List) {
-        return a.length == b.length &&
-            List.generate(a.length, (i) => i)
-                .every((i) => same(a[i], b[i], kind));
-      }
-      return a == b;
-    }
 
-    return same(jsonDecode(baseline!), document.data);
+  final _errors = StreamController<String>.broadcast();
+
+  /// Each refused edit's message, for a snackbar.
+  Stream<String> get errors => _errors.stream;
+
+  bool get updating => _dirty || _sending;
+
+  String get status => online == false
+      ? 'Offline'
+      : error != null
+          ? 'Not applied: $error'
+          : updating
+              ? 'Updating…'
+              : 'Live';
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 
-  void changed() {
-    if (disposed) return;
-    notifyListeners();
-    if (revision != null &&
-        dirty &&
-        compatible() &&
-        !(debounce?.isActive ?? false)) {
-      debounce = Timer(const Duration(milliseconds: 34), () {
-        debounce = null;
-        flush();
-      });
-    }
-  }
-
-  /// Applies the current draft to the guitar. Shared by the audio bay button
-  /// and the editor's LIVE auto-apply.
-  Future<Map<String, dynamic>> applyToGuitar() async {
-    // Snapshot the draft before awaiting; later edits never change an in-flight request.
-    final payload = <String, Object?>{
-      'document': jsonDecode(document.encode()),
-      'directory': document.assetDirectory,
-      if (document.previewPath.trim().isNotEmpty)
-        'path': document.previewPath.trim(),
-    };
-    beginApply();
-    final requestGeneration = generation;
-    try {
-      final response = await client.patchRequest('apply_patch', payload);
-      // Activation belongs to this controller, which outlives the audio panel.
-      if (!disposed &&
-          generation == requestGeneration &&
-          response['revision'] is String) {
-        applied(
-            response['revision'] as String,
-            const JsonEncoder.withIndent('  ').convert(payload['document']),
-            payload['directory'] as String);
-      }
-      return response;
-    } catch (e) {
-      if (!disposed && generation == requestGeneration) {
-        error = e.toString();
-        changed();
-      }
-      rethrow;
-    }
-  }
-
-  void beginApply() {
-    generation++;
-    revision = null;
-    pendingRevision = null;
+  void _edited() {
+    if (_disposed || document.loading) return;
+    _edits++;
+    _dirty = true;
+    held = false;
     error = null;
-    changed();
+    _settle?.cancel();
+    _settle = Timer(settle, _maybeReload);
+    _debounce?.cancel();
+    _debounce = Timer(debounce, () {
+      _debounce = null;
+      unawaited(_flush());
+    });
+    _notify();
   }
 
-  void applied(String rev, String snapshot, String folder) {
-    if (disposed) return;
-    generation++;
-    revision = null;
-    pendingRevision = rev;
-    pendingSince = DateTime.now();
-    baseline = snapshot;
-    directory = folder;
-    notifyListeners();
-    unawaited(poll());
-  }
-
-  Future<void> poll() async {
-    if (polling || disposed) return;
-    polling = true;
-    final requestGeneration = generation;
-    try {
-      final status = await client.patchRequest('patch_status');
-      if (disposed || generation != requestGeneration) return;
-      final current = status['revision'];
-      if (pendingRevision != null) {
-        if (status['active'] == true &&
-            status['switching'] != true &&
-            status['faulted'] != true &&
-            current == pendingRevision) {
-          revision = pendingRevision;
-          pendingRevision = null;
-          changed();
-        } else if (status['switching'] != true &&
-            pendingSince != null &&
-            DateTime.now().difference(pendingSince!) >
-                const Duration(seconds: 3)) {
-          pendingRevision = null;
-          revision = null;
-          notifyListeners();
-        }
-      } else if (revision != null &&
-          (status['available'] != true ||
-              status['faulted'] == true ||
-              status['active'] != true ||
-              current != revision)) {
-        revision = null;
-        notifyListeners();
-      }
-    } catch (_) {
-      if (!disposed && generation == requestGeneration) {
-        revision = null;
-        pendingRevision = null;
-        notifyListeners();
-      }
-    } finally {
-      polling = false;
-    }
-  }
-
-  Future<void> flush() async {
-    if (disposed || inFlight || revision == null || !dirty || !compatible()) {
+  Future<void> _flush() async {
+    if (_disposed || _sending || !_dirty || _debounce != null) return;
+    // Offline: kept, and sent when the engine is back.
+    if (online == false) return;
+    final invalid = document.validate();
+    _dirty = false;
+    if (invalid != null) {
+      held = true;
+      error = invalid;
+      _notify();
       return;
     }
-    final rev = revision!, sent = draft, folder = document.assetDirectory;
-    final requestGeneration = generation;
-    inFlight = true;
+    final sent = _edits;
+    // A snapshot of the document: later edits never change this request.
+    final payload = <String, Object?>{
+      'document': jsonDecode(jsonEncode(document.data)),
+      'directory': document.assetDirectory,
+    };
+    _sending = true;
+    _notify();
     try {
-      final response = await client.patchRequest('update_patch',
-          {'revision': rev, 'document': jsonDecode(sent), 'directory': folder});
-      if (disposed || generation != requestGeneration) return;
-      if (revision == rev &&
-          response['updated'] == true &&
-          response['revision'] == rev) {
-        baseline = sent;
-        directory = folder;
-      } else {
-        revision = null;
-        error = 'The engine did not accept this revision. Apply the rig again.';
-      }
+      final response = await client.patchRequest('set_rig_document', payload);
+      if (_disposed) return;
+      custom = response['custom'] == true;
+      final state = response['state'];
+      if (state is Map) client.ingestState(state.cast<String, dynamic>());
+      if (sent == _edits) error = null;
     } catch (e) {
-      if (!disposed && generation == requestGeneration) {
-        revision = null;
-        error = e.toString();
+      if (_disposed) return;
+      error = '$e';
+      _errors.add(error!);
+      // Show what actually plays, unless newer edits are on their way.
+      if (sent == _edits) {
+        _sending = false;
+        unawaited(reload());
       }
     } finally {
-      inFlight = false;
-      if (!disposed) changed();
+      _sending = false;
+      if (!_disposed) {
+        if (_dirty) unawaited(_flush());
+        _maybeReload();
+        _notify();
+      }
     }
+  }
+
+  void _snapshot(EngineSnapshot snapshot) {
+    if (_disposed) return;
+    if (!snapshot.connected) {
+      if (online != false) {
+        online = false;
+        _notify();
+      }
+      return;
+    }
+    final back = online != true;
+    online = true;
+    if (custom != snapshot.customPatch) custom = snapshot.customPatch;
+    if (back && _dirty) {
+      unawaited(_flush());
+    } else {
+      _reloadWanted = true;
+      _maybeReload();
+    }
+    if (back) _notify();
+  }
+
+  /// Reloads when asked to, once no local edit is pending or in flight and
+  /// the user has paused for [settle].
+  void _maybeReload() {
+    if (!_reloadWanted ||
+        _disposed ||
+        _dirty ||
+        _sending ||
+        held ||
+        (_settle?.isActive ?? false)) {
+      return;
+    }
+    _reloadWanted = false;
+    unawaited(reload());
+  }
+
+  /// Loads what the engine plays into [document]. A later edit, or a newer
+  /// reload, makes the answer stale.
+  Future<void> reload() async {
+    final seq = ++_reloadSeq, edits = _edits;
+    try {
+      final payload = await client.patchRequest('rig_document');
+      final data = payload['document'];
+      if (_disposed ||
+          seq != _reloadSeq ||
+          edits != _edits ||
+          _dirty ||
+          _sending ||
+          data is! Map) {
+        return;
+      }
+      custom = payload['custom'] == true;
+      loaded = true;
+      final copy = jsonDecode(jsonEncode(data)) as Map<String, dynamic>;
+      if (document.loadRig(copy, payload['directory'] as String? ?? '/')) {
+        loads++;
+      }
+      _notify();
+    } catch (_) {
+      // Offline or busy: the next snapshot asks again.
+    }
+  }
+
+  /// Drops edits that can't be played and shows what plays.
+  Future<void> revert() async {
+    _debounce?.cancel();
+    _debounce = null;
+    _dirty = false;
+    held = false;
+    error = null;
+    _edits++;
+    _notify();
+    await reload();
+  }
+
+  /// Back to the pedalboard: drops the custom patch.
+  Future<void> backToBoard() async {
+    await client.patchRequest('deactivate_patch');
+    custom = false;
+    await revert();
+  }
+
+  /// Makes [data] the rig straight away (an old draft, say); throws when
+  /// the engine refuses it, changing nothing.
+  Future<void> play(Map<String, dynamic> data, String directory) async {
+    final response = await client.patchRequest(
+        'set_rig_document', {'document': data, 'directory': directory});
+    custom = response['custom'] == true;
+    final state = response['state'];
+    if (state is Map) client.ingestState(state.cast<String, dynamic>());
+    await revert();
   }
 
   @override
   void dispose() {
-    disposed = true;
-    timer?.cancel();
-    debounce?.cancel();
-    document.removeListener(changed);
+    _disposed = true;
+    _debounce?.cancel();
+    _settle?.cancel();
+    _subscription?.cancel();
+    _errors.close();
+    document.removeListener(_edited);
     super.dispose();
+  }
+}
+
+/// The Patch Lab draft autosaved before the editor became the rig itself.
+/// Offered once: opening it plays it; either way it is then renamed.
+class LegacyPatchDraft {
+  LegacyPatchDraft(this.path, this.draft);
+  final String path;
+  final Map<String, dynamic> draft;
+
+  static String get defaultPath => PracticeMemory.instance.path
+      .replaceFirst('practice-state.json', 'patch-draft.json');
+
+  /// The draft at [path] if it holds more than Input and Output.
+  static Future<LegacyPatchDraft?> find(String path) async {
+    try {
+      final saved = jsonDecode(await File(path).readAsString()) as Map;
+      final draft = (saved['draft'] as Map).cast<String, dynamic>();
+      final document = draft['document'] as Map;
+      final nodes = (document['graph'] as Map)['nodes'] as List;
+      return nodes.length > 2 ? LegacyPatchDraft(path, draft) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Map<String, dynamic> get document =>
+      (draft['document'] as Map).cast<String, dynamic>();
+  String get directory => draft['asset_directory'] as String? ?? '/';
+
+  Map<int, Offset> get positions => {
+        for (final entry in ((draft['positions'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${entry.key}') case final id?)
+            id: Offset(((entry.value as List)[0] as num).toDouble(),
+                ((entry.value as List)[1] as num).toDouble()),
+      };
+
+  /// Moves the file aside so it is offered only once.
+  Future<void> retire() async {
+    try {
+      await File(path)
+          .rename(path.replaceFirst(RegExp(r'\.json$'), '.migrated.json'));
+    } catch (_) {
+      // Already gone.
+    }
   }
 }
 
 class PatchAudioControls extends StatefulWidget {
   const PatchAudioControls(
-      {super.key, required this.document, required this.client, this.live});
+      {super.key, required this.document, required this.client});
   final PatchDocument document;
   final ControlClient client;
-  final PatchLiveController? live;
   @override
   State<PatchAudioControls> createState() => _PatchAudioControlsState();
 }
 
+/// Offline preview of the document on a clip, and where its files live.
+/// (Playing it on the guitar needs nothing: the document is the rig.)
 class _PatchAudioControlsState extends State<PatchAudioControls> {
-  late final PatchLiveController live =
-      widget.live ?? PatchLiveController(widget.document, widget.client);
-  Timer? _timer;
-  bool _polling = false,
-      _busy = false,
-      _available = false,
-      _active = false,
-      _switching = false;
-  String _status = 'Checking audio engine…';
+  bool _busy = false;
   String? _message;
   Process? _player;
-  int? _rate;
-  @override
-  void initState() {
-    super.initState();
-    unawaited(refresh());
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => refresh());
-  }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    if (widget.live == null) live.dispose();
     _player?.kill();
     super.dispose();
   }
 
-  Future<void> refresh() async {
-    if (_polling) return;
-    _polling = true;
-    try {
-      final status = await widget.client.patchRequest('patch_status');
-      if (!mounted) return;
-      setState(() {
-        _available = status['available'] == true;
-        _active = status['active'] == true;
-        _switching = status['switching'] == true;
-        _rate = status['sample_rate'] as int?;
-        _status = status['faulted'] == true
-            ? 'Patch muted after a processing fault — reapply or return to pedalboard'
-            : _switching
-                ? 'Switching…'
-                : _active
-                    ? status['bypassed'] == true
-                        ? 'Patch selected • global bypass is ON (main power button)'
-                        : _rate != null &&
-                                _rate! > 0 &&
-                                status['latency_samples'] is num
-                            ? 'PATCH LIVE • $_rate Hz • ${((status['latency_samples'] as num) * 1000 / _rate!).toStringAsFixed(1)} ms added'
-                            : 'PATCH LIVE • latency unavailable'
-                    : _available
-                        ? 'Pedalboard live • ${_rate ?? 0} Hz'
-                        : 'Live audio unavailable • clip preview still available';
-      });
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _available = false;
-          _status = 'Audio engine unavailable';
-        });
-      }
-    } finally {
-      _polling = false;
-    }
-  }
-
-  Future<void> run(String command) async {
+  Future<void> preview() async {
     _player?.kill();
     setState(() {
       _busy = true;
@@ -366,51 +319,32 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
       if (widget.document.previewPath.trim().isNotEmpty)
         'path': widget.document.previewPath.trim(),
     };
-    if (command == 'deactivate_patch') live.beginApply();
-    final requestGeneration = live.generation;
     try {
-      // Activation belongs to the editor controller, which outlives this panel.
-      // Dismissing the panel while models load must not lose live-control ownership.
-      final response = command == 'apply_patch'
-          ? await live.applyToGuitar()
-          : await widget.client.patchRequest(command, payload);
+      final response =
+          await widget.client.patchRequest('render_patch', payload);
       if (!mounted) return;
-      if (command == 'render_patch') {
-        final player =
-            await _startLocalAudioPlayback(response['path'] as String);
-        if (!mounted) {
-          player.kill();
-          return;
+      final player = await _startLocalAudioPlayback(response['path'] as String);
+      if (!mounted) {
+        player.kill();
+        return;
+      }
+      setState(() {
+        _player = player;
+        _busy = false;
+        _message =
+            'Playing up to 30 seconds + 3-second tail${(response['attenuation_db'] as num? ?? 0) < 0 ? ' • level reduced to prevent clipping' : ''}';
+      });
+      unawaited(player.stdout.drain());
+      unawaited(player.stderr.drain());
+      unawaited(player.exitCode.then((exit) {
+        if (mounted && identical(_player, player)) {
+          setState(() {
+            _player = null;
+            if (exit != 0) _message = 'Playback stopped or failed ($exit)';
+          });
         }
-        setState(() {
-          _player = player;
-          _busy = false;
-          _message =
-              'Playing up to 30 seconds + 3-second tail${(response['attenuation_db'] as num? ?? 0) < 0 ? ' • level reduced to prevent clipping' : ''}';
-        });
-        unawaited(player.stdout.drain());
-        unawaited(player.stderr.drain());
-        unawaited(player.exitCode.then((exit) {
-          if (mounted && identical(_player, player)) {
-            setState(() {
-              _player = null;
-              if (exit != 0) _message = 'Playback stopped or failed ($exit)';
-            });
-          }
-        }));
-      } else {
-        setState(() => _message = command == 'apply_patch'
-            ? 'Patch queued. Check the live status before playing.'
-            : 'Returning to pedalboard…');
-        await refresh();
-      }
+      }));
     } catch (error) {
-      if (!live.disposed &&
-          live.generation == requestGeneration &&
-          (command == 'apply_patch' || command == 'deactivate_patch')) {
-        live.error = error.toString();
-        live.changed();
-      }
       if (mounted) setState(() => _message = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -495,17 +429,6 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
               spacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                FilledButton.icon(
-                    onPressed: !_busy && !_switching && _available && valid
-                        ? () => run('apply_patch')
-                        : null,
-                    icon: const Icon(Icons.power_settings_new),
-                    label: const Text('Apply to guitar')),
-                OutlinedButton(
-                    onPressed: !_busy && !_switching && _available
-                        ? () => run('deactivate_patch')
-                        : null,
-                    child: const Text('Return to pedalboard')),
                 OutlinedButton.icon(
                     onPressed: _player != null
                         ? () {
@@ -516,7 +439,7 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
                             });
                           }
                         : !_busy && valid
-                            ? () => run('render_patch')
+                            ? preview
                             : null,
                     icon: Icon(_player != null ? Icons.stop : Icons.play_arrow),
                     label: Text(
@@ -531,11 +454,9 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2)),
               ]),
-          Text(_status,
-              style:
-                  TextStyle(color: _active ? LostChrome.lime : LostChrome.ice)),
-          ListenableBuilder(
-              listenable: live, builder: (context, _) => Text(live.label)),
+          const Text(
+              'Renders the patch on a clip through your speakers. What you play on the guitar is already this patch.',
+              style: TextStyle(color: LostChrome.ice)),
           if (_message != null)
             Text(_message!, maxLines: 3, overflow: TextOverflow.ellipsis),
         ]));

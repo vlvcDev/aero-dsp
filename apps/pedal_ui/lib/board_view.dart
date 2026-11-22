@@ -233,8 +233,105 @@ class BoardView {
 String nodeTypeOf(EffectKind effect) =>
     pedalNodeTypes.entries.firstWhere((e) => e.value == effect).key;
 
-/// Edits the board makes to the applied Patch Lab document. Callers apply
-/// structural changes with `applyToGuitar()`; `enabled` flips go live.
+/// The deck panel's snapshot control for each pedal node setting: the
+/// mirror of the engine's pedalboard compiler (`pedalboard::document`).
+const effectNodeControls = <EffectKind, Map<String, String>>{
+  EffectKind.compressor: {
+    'compressor_threshold_db': 'threshold_db',
+    'compressor_ratio': 'ratio',
+    'compressor_attack_ms': 'attack_ms',
+    'compressor_release_ms': 'release_ms',
+    'compressor_level_db': 'level_db',
+    'compressor_mix': 'mix',
+    'compressor_auto_makeup': 'auto_makeup',
+  },
+  EffectKind.octaver: {'octaver_clean': 'clean_mode', 'octaver_mix': 'mix'},
+  EffectKind.demud: {
+    'demud_threshold_db': 'threshold_db',
+    'demud_frequency_hz': 'frequency_hz',
+    'demud_range_db': 'range_db',
+  },
+  EffectKind.dehiss: {
+    'dehiss_threshold_db': 'threshold_db',
+    'dehiss_frequency_hz': 'frequency_hz',
+    'dehiss_range_db': 'range_db',
+  },
+  EffectKind.gate: {
+    'gate_threshold_db': 'threshold_db',
+    'gate_hysteresis_db': 'hysteresis_db',
+    'gate_hold_ms': 'hold_ms',
+    'gate_release_ms': 'release_ms',
+    'gate_range_db': 'range_db',
+  },
+  EffectKind.harmonizer: {
+    'harmonizer_key': 'key',
+    'harmonizer_scale': 'scale',
+    'harmonizer_interval': 'steps',
+    'harmonizer_mix': 'mix',
+  },
+  EffectKind.eq: {
+    'eq_low_db': 'low_db',
+    'eq_mid_db': 'mid_db',
+    'eq_high_db': 'high_db',
+  },
+  EffectKind.chorus: {
+    'chorus_rate_hz': 'rate_hz',
+    'chorus_depth': 'depth',
+    'chorus_mix': 'mix',
+  },
+  EffectKind.flanger: {
+    'flanger_rate_hz': 'rate_hz',
+    'flanger_depth': 'depth',
+    'flanger_feedback': 'feedback',
+    'flanger_mix': 'mix',
+  },
+  EffectKind.tremolo: {'tremolo_rate_hz': 'rate_hz', 'tremolo_depth': 'depth'},
+  EffectKind.delay: {
+    'delay_time_ms': 'time_ms',
+    'delay_feedback': 'feedback',
+    'delay_mix': 'mix',
+    'delay_duck': 'duck',
+  },
+  EffectKind.reverb: {
+    'reverb_decay_seconds': 'decay_seconds',
+    'reverb_mix': 'mix',
+    'reverb_duck': 'duck',
+  },
+};
+
+/// What a node setting the document leaves out means (the engine's
+/// defaults for omitted fields).
+const _nodeParamDefaults = <String, Map<String, Object>>{
+  'reverb': {'mix': 1.0, 'duck': 0.0},
+  'echo': {'duck': 0.0},
+  'compressor': {'auto_makeup': false},
+};
+
+const _boolNodeParams = {'auto_makeup', 'clean_mode'};
+const _intNodeParams = {
+  'harmony': {'key', 'scale', 'steps'}
+};
+
+/// The snapshot's `<effect>_enabled` control.
+String effectEnabledControl(EffectKind effect) => '${effect.name}_enabled';
+
+/// [base] with [effect]'s settings taken from a node's [params], so the
+/// deck's panel for that effect shows (and edits) the node.
+EngineSnapshot nodeSnapshot(
+    EngineSnapshot base, EffectKind effect, Map params) {
+  final json = Map<String, dynamic>.from(base.audioSettings);
+  final defaults = _nodeParamDefaults[params['type']] ?? const {};
+  for (final MapEntry(key: control, value: param)
+      in (effectNodeControls[effect] ?? const {}).entries) {
+    final value = params[param] ?? defaults[param];
+    if (value != null) json[control] = value;
+  }
+  json[effectEnabledControl(effect)] = params['enabled'] != false;
+  return EngineSnapshot.fromJson(json);
+}
+
+/// Edits the board makes to the rig document; they go live through
+/// [RigSync] like any Patch Lab edit.
 extension BoardPatchEdits on PatchDocument {
   Map? _nodeById(int id) =>
       nodes.cast<Map>().where((n) => n['id'] == id).firstOrNull;
@@ -267,6 +364,27 @@ extension BoardPatchEdits on PatchDocument {
         ? nested
         : settings;
     target[key] = value;
+    changed();
+  }
+
+  /// Sets one of [effect]'s deck controls (`reverb_mix`…) on node [id].
+  void setNodeControl(int id, EffectKind effect, String control, double value) {
+    final param = effectNodeControls[effect]?[control];
+    final settings = processors['$id'];
+    if (param == null || settings is! Map) return;
+    settings[param] = _boolNodeParams.contains(param)
+        ? value >= .5
+        : _intNodeParams[settings['type']]?.contains(param) == true
+            ? value.round()
+            : value;
+    changed();
+  }
+
+  /// Switches node [id] on or off.
+  void setNodeEnabled(int id, bool on) {
+    final settings = processors['$id'];
+    if (settings is! Map) return;
+    settings['enabled'] = on;
     changed();
   }
 
@@ -431,9 +549,9 @@ const _driveParams = <NodeParam>[
   ('level_db', 'Level · dB', -24, 24),
 ];
 
-/// The deck's controls for one graph node while a patch is applied: an
+/// The deck's controls for one graph node of a custom patch (NAM and cab units): an
 /// ON switch and a slider per setting, editing the document (so changes go
-/// live through the patch controller).
+/// live through RigSync).
 class NodeParamsPanel extends StatefulWidget {
   const NodeParamsPanel({
     required this.document,
