@@ -105,6 +105,12 @@ class _PatchCanvasState extends State<PatchCanvas> {
 
   /// Sockets reach this far past the card's edges (their touch area).
   static const _reach = 18.0;
+
+  /// The colour band with the kind's icon: in from the left edge, and
+  /// wrapping a little past the top and bottom.
+  static const _bandLeft = 10.0;
+  static const _bandWidth = 52.0;
+  static const _bandOverhang = 2.0;
   final _view = TransformationController();
   final _viewport = GlobalKey();
   int? _connecting;
@@ -289,22 +295,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
               : null,
         ),
         child: Row(children: [
-          Container(
-            width: 62,
-            decoration: BoxDecoration(
-              borderRadius:
-                  const BorderRadius.horizontal(left: Radius.circular(12)),
-              gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color.lerp(face.color, Colors.white, .18)!,
-                    face.color
-                  ]),
-            ),
-            child: Icon(face.icon, size: 34, color: Colors.white),
-          ),
-          const SizedBox(width: 10),
+          // Room for the band (drawn over the card, below).
+          const SizedBox(width: _bandLeft + _bandWidth + 10),
           Expanded(
             child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -367,6 +359,51 @@ class _PatchCanvasState extends State<PatchCanvas> {
         ]),
       ),
     );
+    // The kind's colour as a band around the node: full height, a few
+    // pixels in from the left, wrapping over the top and bottom edges.
+    final band = Positioned(
+      left: _bandLeft,
+      top: -_bandOverhang,
+      bottom: -_bandOverhang,
+      width: _bandWidth,
+      child: IgnorePointer(
+        child: Opacity(
+          opacity: face.on ? 1 : .55,
+          child: Container(
+            decoration: BoxDecoration(
+              // Lighter across the middle, darker where it turns over the
+              // edges: it reads as wrapping round.
+              gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color.lerp(face.color, Colors.black, .35)!,
+                    Color.lerp(face.color, Colors.white, .16)!,
+                    face.color,
+                    Color.lerp(face.color, Colors.black, .4)!,
+                  ],
+                  stops: const [
+                    0,
+                    .14,
+                    .82,
+                    1
+                  ]),
+              border: Border.symmetric(
+                  vertical: BorderSide(
+                      color: Color.lerp(face.color, Colors.black, .45)!)),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x66000000),
+                    blurRadius: 4,
+                    offset: Offset(2, 0))
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Icon(face.icon, size: 32, color: Colors.white),
+          ),
+        ),
+      ),
+    );
     return Stack(clipBehavior: Clip.none, children: [
       Positioned(
         left: _reach,
@@ -402,7 +439,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
               child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => widget.onSelect(id),
-                  child: card),
+                  child:
+                      Stack(clipBehavior: Clip.none, children: [card, band])),
             ),
           ),
         ),
