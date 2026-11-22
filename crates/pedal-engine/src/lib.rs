@@ -49,6 +49,7 @@ pub mod svf;
 pub mod timeline;
 pub mod tone_eq;
 pub mod tone_lab;
+pub mod tone_match;
 pub mod transpose;
 pub mod tuner;
 pub mod units;

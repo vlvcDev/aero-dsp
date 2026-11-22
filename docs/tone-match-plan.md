@@ -332,3 +332,96 @@ close; the Riff Vault evaluation measures exactly that gap.
   faster? Only if search time turns out to be the bottleneck.
 - PyTorch or JAX for the differentiable twin? PyTorch has the larger audio
   ecosystem (auraloss, torchaudio); JAX is faster for small custom kernels.
+
+## Milestone 1 results
+
+Built: `crates/pedal-engine/src/tone_match.rs` (features and match score,
+unit-tested) and `examples/tonematch_eval.rs` (the score check). Run it with
+`cargo run --release --example tonematch_eval -- [--quick] [--out DIR]`
+(`--quick` uses 8 takes; `--detail` prints each snippet's features).
+
+**Setup.** All 46 Riff Vault clean takes load (including the 8
+WAVE_FORMAT_EXTENSIBLE float ones), first 60 s each. Per take: 3–4 snippets
+(the loudest 2 s windows, plus a 2.7 s window ending in a 20 dB stop when the
+take has one: 20 of 46 do). Two true rigs per take (one of the 5 presets over
+`engine-state.json`, and a seeded random rig), 92 in all, with 2,881 near
+misses that change something (71 more changed nothing audible, such as a
+compressor that never engages or a cab swap on a rig with the cab off, and
+are left out). **Replayed** candidates come from the DI perturbed to mimic a
+second performance: ±2 dB gain, 10–40 ms later, each window ±150 ms.
+
+**Score.** Per snippet, after BS.1770 loudness matching, weights
+(Replayed / Exact):
+
+| Part | Measures | Weight |
+| --- | --- | --- |
+| spectrum | 1/6-octave bands 60 Hz–12 kHz, mean removed, L1 dB | 2 / 2 |
+| stft | log-magnitude L1 at 512/1024/2048 (frame-wise in Exact, time-averaged in Replayed) | 1 / 1 |
+| distortion | share of energy above 1.5 kHz against frame level (6 dB bins) | 0.25 / 0.25 |
+| flatness | spectral flatness against frame level | 0.25 / 0.25 |
+| envelope | Exact: 5 ms RMS envelope L1; Replayed: crest, level percentiles, attack, sustain slope | 0.25 / 0.5 |
+| tail | after a clean stop: level at 50 ms–1.2 s, decay slope, echo delay and strength | 0.5 / 0.5 |
+| qualities | Tone Lab's seven qualities, mean steps (also a readable diff) | 0.5 / 0.5 |
+
+**Win rate of the true rig** (true rig scores lower than the near miss):
+
+| Class | n | Exact | Replayed |
+| --- | ---: | ---: | ---: |
+| another amp capture | 730 | 100 % | 99.9 % |
+| another cab | 581 | 100 % | 100 % |
+| cab low / high cut moved | 156 | 100 % | 100 % |
+| compressor toggled | 74 | 100 % | 98.6 % |
+| delay toggled | 92 | 100 % | 100 % |
+| delay time ×1.5 | 36 | 100 % | 100 % |
+| drive added / removed | 92 | 100 % | 100 % |
+| reverb mix ±0.15 | 108 | 100 % | 99.1 % |
+| reverb toggled | 92 | 100 % | 98.9 % |
+| bass ±3 dB | 184 | 100 % | 100 % |
+| mid ±3 dB | 184 | 100 % | 99.5 % |
+| treble ±3 dB | 184 | 100 % | 100 % |
+| input trim ±3 dB | 165 | 100 % | 94.5 % |
+| input trim ±6 dB | 184 | 100 % | 97.8 % |
+| trim ±3 dB *closer than the replay* | 19 | 100 % | 21 % |
+| **all** | 2,881 | **100 %** | **98.9 %** (99.3 % without the "closer" row) |
+
+**Each feature alone** (Replayed, over the pairs it separates): spectrum
+98.7 %, qualities 97.8 %, STFT 97.7 %, distortion 92.9 %, flatness 92.7 %,
+tail 90.2 % (only 23 of 92 true rigs have a detectable stop in a snippet; there
+it decides reverb and delay: 95–100 %), envelope dynamics 90.1 %. In Exact mode
+every feature alone ranks the truth first on every pair it separates.
+
+**Timing.** 6,180 renders of about 12 s of audio each (snippets plus 1 s
+pre-roll per snippet) in 24.5 min on 16 threads: 4.2 renders/s, about 50×
+real time overall; scoring is negligible beside rendering. The 8-take quick
+run takes under 4 minutes.
+
+**Conclusions.**
+
+- *Gate: passed.* The score ranks the true rig first on 100 % of near misses
+  in Exact mode and 99.3 % in Replayed mode (excluding the cases below where
+  the near miss really is closer).
+- *Exact mode is trivial by construction*: the true rig renders bit-identical
+  audio (score 0, checked), so any audible change wins. Its useful output is
+  the margin, not the win rate.
+- *Replayed mode here is easier than a real second performance*: the replay is
+  the same DI moved in level and time, so picking, timing and voicing never
+  differ. The distortion and dynamics features were noisier than the spectral
+  ones under even this mild perturbation (window jitter changes which notes
+  are in a snippet), so they carry small weights. Weights searched on these
+  results did slightly better by dropping them (99.5 %), but that would be
+  fitting a test that cannot show what they add; real replays (milestone 3)
+  are where to revisit the weights.
+- *Failing classes are "hard because small", not missing features:* nearly all
+  remaining losses are input trim on clean rigs (cleenfendr, a clean JCM800:
+  a level change into a clean amp is just level, which loudness matching
+  removes) or trims in the direction that partly cancels the replay's own
+  gain error, so the near miss's input level is at most about 1.3 dB further
+  from the target's than the replayed truth's. Where the trim brings the level *closer* than the
+  replay ("closer" row) the near miss should win, and mostly does. The few
+  others (an amp from the same capture family, one mid −3 dB, one
+  compressor toggle, one reverb toggle, one reverb mix) lose by under 0.6
+  score units.
+- *Snippet choice matters for time effects:* reverb and delay are decided
+  mostly by the tail, which needs a clean stop. Without one, reverb mix ±0.15
+  still wins 99 %, through the spectrum and the gaps between notes, but it is
+  the smallest margin of any class (median 0.41).
