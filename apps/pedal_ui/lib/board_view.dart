@@ -667,10 +667,13 @@ class AdvancedToggle extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-        message: value
-            ? 'Back to the simple pedalboard'
-            : 'Every node of your rig: splits, mixers, creative effects',
+  // No hover tooltip: clicking hides the view the toggle sits in, and a
+  // tooltip fading out in a hidden (paused) view freezes on screen.
+  Widget build(BuildContext context) => Semantics(
+        toggled: value,
+        label: value
+            ? 'Advanced: every node of your rig. Tap for the simple pedals.'
+            : 'Advanced: show every node of your rig',
         child: Material(
           color: Colors.transparent,
           child: InkWell(

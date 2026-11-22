@@ -517,6 +517,13 @@ void main() {
     expect(find.text('SIGNAL PATH'), findsOneWidget);
     expect(find.byType(PatchEditor), findsNothing);
 
+    // No hover tooltip on the toggle: it hides the view it sits in, and a
+    // tooltip fading out in a hidden view would freeze on screen.
+    expect(
+        find.ancestor(
+            of: find.byKey(const Key('advanced-toggle')),
+            matching: find.byType(Tooltip)),
+        findsNothing);
     await tester.tap(find.byKey(const Key('advanced-toggle')));
     await tester.pump();
     expect(find.byType(PatchEditor), findsOneWidget);
