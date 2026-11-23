@@ -1,6 +1,6 @@
 # Command bar: plan
 
-Status: milestones 1–2 mostly done (`apps/pedal_ui/lib/command_bar.dart`). The bar covers navigation, the header menus (built from the menus themselves), loading presets by name, and pedal, drive, amp and cab controls with a preview on their own deck controls. Changes are undoable with a labelled snackbar, and there is a loudness confirmation. Studio actions (transport, record, loop, metronome, clips) are in too, and the current screen's commands rank a little higher. Still to come: advanced-graph node commands.
+Status: milestones 1–2 mostly done (`apps/pedal_ui/lib/command_bar.dart`). The bar covers navigation, the header menus (built from the menus themselves), loading presets by name, and pedal, drive, amp and cab controls with a preview on their own deck controls. Changes are undoable with a labelled snackbar, and there is a loudness confirmation. Studio actions (transport, record, loop, metronome, clips) are in too, and the current screen's commands rank a little higher. Still to come: advanced-graph node commands. Milestone 4 is built and tested against a fake model; it needs Laya installed (and bound to localhost) to be measured.
 
 Press **/** anywhere in AERO>>DSP to open a search bar that reaches everything:
 - **screens**, e.g. "chords", "advanced", "studio";
@@ -122,25 +122,34 @@ Used only when layers 1–2 have no confident match, or when the user picks "Ask
 - It is validated against the registry: unknown ids or out-of-range values are dropped.
 - It **runs straight away** (see "When to confirm"), as one undo step. A snackbar lists what changed ("Treble −3 · Bass +2 · Delay on, 110 ms, mix 20%") with UNDO.
 
-#### Model: Laya (local), to be researched
+#### Model: Laya (local)
 
-Layer 3 runs a **local** decision model, not a cloud service. The candidate is **Laya** (Convai Innovations), a local counterpart to Jev. What's reported so far is unverified, and checking it is milestone 4's first step:
-- It's an open-weight decision model under Apache 2.0, built on ModernBERT-large (about 421M parameters).
-- Like Jev, the app gives it a **state** and typed **questions** (score, choose, yes/no) and gets back answers with a confidence. It doesn't generate free text.
-- About 200–450 ms per question on CPU once loaded.
-- Official runtime is PyTorch/Transformers. Community MLX and GGUF ports exist; it isn't an Ollama model.
-- An unrelated "laya-1.7b" exists on Hugging Face, so check the publisher.
+Checked on 2026-11-23 against the model card (huggingface.co/convaiinnovations/laya) and the repo (github.com/NandhaKishorM/laya):
+- **Licence and size:** Apache-2.0. The English checkpoint has 421M parameters (ModernBERT-large plus a decision head), about 808 MB as safetensors. Version 0.5's default engine adds a 0.8B reader; the plain checkpoint is what's used here.
+- **Questions:** the app sends a `state` and typed `questions`:
+  - `choice` with `criteria`;
+  - `score`, which is ordinal and the weakest type;
+  - `noul`, a yes/no probability.
 
-Because Laya answers questions, not prompts, layer 3 is built from questions over the registry:
-1. **Which commands?** Score each of the top ~20 candidates from layers 1–2 plus context-relevant controls ("darker" → treble, presence, cab high cut, amp EQ 3.5k/8k). Keep those above a confidence threshold.
-2. **Which way and how much?** For each kept control: a choice among discrete steps (−large, −small, +small, +large, or on/off). Layer 2's grammar turns the step into a value within the control's range.
-3. **Where to go?** For navigation: a choice among the matching destinations.
+  Answers come back as `choice`, `probabilities`, `route` ("auto" or "review"), `prediction_set` and `abstain`.
+- **Server:** `laya-serve` provides `POST /v1/systemone`, the same protocol as TypeSafe Jev. It binds 0.0.0.0:8000 with no authentication unless `LAYA_API_KEY` is set, so it **must be run bound to 127.0.0.1**.
+- **Limits that shape the design:**
+  - About 512 tokens of context, roughly 320 of them for the state.
+  - Weak with many options (77 labels: 0.43).
+  - Over-confident as shipped. The authors say to gate on `route`, not on the probability, and to refit temperatures on your own data.
+  - Zero-shot is weak on typed decisions; fine-tuning helps a lot.
+- **Speed (stated):** 0.2–0.45 s per request on CPU; about 40 ms on a T4 GPU.
 
-**Research tasks (start of milestone 4):**
-- Confirm the license, the question types and how confidence is reported.
-- Measure load time, memory and per-question latency on the desktop and the Pi, in PyTorch and in an ONNX/int8 export.
-- Calibrate on the phrasings test set, since a decision model still needs calibrating on real use.
-- Check the batching cost when scoring about 20 candidates per request.
+**How the bar uses it** (`services/catalog/pedal_catalog/intent.py`, `apps/pedal_ui/lib/command_bar.dart`):
+- **Command:** one `choice` among at most 8 of the bar's best matches, plus "none".
+- **Controls:** one `choice` per candidate control, at most 10, among five steps: down a lot, down a little, keep, up a little, up a lot.
+  - The candidates come from the rig's controls that the request's tone words point to ("darker" → treble, cab high cut, EQ high), plus every control of any unit it names. With no match, the amp's tone stack is used.
+  - The app turns a step into a value: a tenth or a quarter of the knob's travel, snapped to its steps. Levels move 2 or 5 dB. A cut that is off comes on at its usual frequency.
+- **When it runs:**
+  - If every answer comes back sure (route "auto" and above the confidence floor), it runs at once as one undo step.
+  - Otherwise the answers come back as suggestions, each previewed on the unit's own controls, plus "Apply all". Nothing runs that wasn't asked for.
+- **When it's not running:** the Ask row is shown greyed out with the reason.
+- **Measuring it:** `services/catalog/tests/intent_phrasings.json` has 40 everyday requests, and `tests/intent_eval.py` scores a running model on them: command accuracy, move direction, and how often "sure" answers were right.
 
 **Fallbacks:**
 - If Laya isn't installed or isn't confident, layer 3 says "not sure" and shows the layer 1–2 results. It never guesses.

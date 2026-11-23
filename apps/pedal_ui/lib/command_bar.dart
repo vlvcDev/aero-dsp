@@ -468,11 +468,27 @@ double? _barParseValue(_ControlDefinition c, String text, double now) {
 
 /// Opens the bar over the current screen. [commands] and [pedals] are read
 /// once per keystroke, so the list follows the rig.
+/// What the intent model made of a request: something to run now (it was
+/// sure), or suggestions to pick from.
+class BarAnswer {
+  const BarAnswer({this.run, this.suggestions = const [], this.message});
+  final BarCommand? run;
+  final List<BarCommand> suggestions;
+
+  /// Shown when there's nothing to run or pick ("Not sure what you mean").
+  final String? message;
+}
+
+/// Asks the intent model about [text], given the bar's best matches.
+typedef BarAsk = Future<BarAnswer> Function(String text, List<BarCommand> top);
+
 Future<void> showCommandBar(
   BuildContext context, {
   required List<BarCommand> Function() commands,
   required List<BarPedal> Function() pedals,
   Set<String> here = const {},
+  BarAsk? ask,
+  String? askUnavailable,
 }) =>
     showGeneralDialog<void>(
       context: context,
@@ -480,8 +496,12 @@ Future<void> showCommandBar(
       barrierLabel: 'Close the command bar',
       barrierColor: const Color(0xb3020814),
       transitionDuration: const Duration(milliseconds: 90),
-      pageBuilder: (context, _, __) =>
-          CommandBar(commands: commands, pedals: pedals, here: here),
+      pageBuilder: (context, _, __) => CommandBar(
+          commands: commands,
+          pedals: pedals,
+          here: here,
+          ask: ask,
+          askUnavailable: askUnavailable),
     );
 
 class CommandBar extends StatefulWidget {
@@ -489,10 +509,18 @@ class CommandBar extends StatefulWidget {
       {required this.commands,
       required this.pedals,
       this.here = const {},
+      this.ask,
+      this.askUnavailable,
       super.key});
 
   final List<BarCommand> Function() commands;
   final List<BarPedal> Function() pedals;
+
+  /// The intent model (layer 3), when there is one.
+  final BarAsk? ask;
+
+  /// Why it can't be asked now ("not running"); the row shows, greyed.
+  final String? askUnavailable;
 
   /// Sections that belong to the screen the bar opened over.
   final Set<String> here;
@@ -508,6 +536,10 @@ class _CommandBarState extends State<CommandBar> {
   final _selectedRow = GlobalKey();
   List<BarCommand> _results = const [];
   int _selected = 0;
+
+  /// Asking the intent model; its suggestions, and what it said.
+  bool _asking = false;
+  String? _askMessage;
 
   /// Controls set from the preview, by pedal: shown over the pedal's own
   /// values (the engine's state catches up a moment later).
@@ -561,8 +593,60 @@ class _CommandBarState extends State<CommandBar> {
       for (final section in order)
         ...results.where((c) => c.section == section),
     ];
+    // Words the search can't settle can be asked of the intent model.
+    final words = _barNormal(query).split(' ').where((w) => w.isNotEmpty);
+    final ask = (widget.ask != null || widget.askUnavailable != null) &&
+        !barNamesPedal(query, pedals) &&
+        (words.length >= 2 || (grouped.isEmpty && words.isNotEmpty));
+    // Only loose letter matches: the question leads, ahead of them.
+    final weak = grouped.isEmpty || barScore(query, grouped.first) < 600;
+    final askRow = BarCommand(
+      id: 'ask',
+      title: 'Ask AERO: “${query.trim()}”',
+      section: 'ASK AERO',
+      icon: Icons.auto_awesome,
+      color: LostChrome.electric,
+      path: 'The local model picks the commands and changes it means',
+      disabledReason: widget.ask == null ? widget.askUnavailable : null,
+      run: () {},
+    );
     setState(() {
-      _results = grouped.take(60).toList();
+      _askMessage = null;
+      _results = [
+        if (ask && weak) askRow,
+        ...grouped.take(60),
+        if (ask && !weak) askRow,
+      ];
+      _selected = 0;
+    });
+  }
+
+  Future<void> _ask() async {
+    final ask = widget.ask;
+    if (ask == null || _asking) return;
+    final text = _query.text.trim();
+    final top = [
+      for (final c in _results)
+        if (c.id != 'ask' && c.run != null && c.enabled) c
+    ].take(8).toList();
+    setState(() => _asking = true);
+    BarAnswer answer;
+    try {
+      answer = await ask(text, top);
+    } catch (error) {
+      answer = BarAnswer(message: '$error');
+    }
+    if (!mounted || _query.text.trim() != text) return;
+    setState(() => _asking = false);
+    final run = answer.run;
+    if (run != null) {
+      await _run(run);
+      return;
+    }
+    setState(() {
+      _askMessage = answer.message ??
+          (answer.suggestions.isEmpty ? 'Not sure what you mean.' : null);
+      _results = answer.suggestions;
       _selected = 0;
     });
   }
@@ -593,6 +677,10 @@ class _CommandBarState extends State<CommandBar> {
     if (_results.isEmpty) return;
     final c = command ?? _results[_selected];
     if (!c.enabled) return;
+    if (c.id == 'ask') {
+      await _ask();
+      return;
+    }
     final run = c.run;
     if (run == null) {
       _fill(c);
@@ -775,12 +863,25 @@ class _CommandBarState extends State<CommandBar> {
       );
 
   Widget _list() {
-    if (_results.isEmpty) {
+    if (_asking) {
       return const Padding(
+        key: ValueKey('command-bar-asking'),
         padding: EdgeInsets.all(24),
-        child: Text('Nothing matches. Try a screen, a pedal or a tool.',
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          SizedBox.square(
+              dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          SizedBox(width: 12),
+          Text('Asking…', style: TextStyle(color: Color(0xff8fa6c4))),
+        ]),
+      );
+    }
+    if (_results.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+            _askMessage ?? 'Nothing matches. Try a screen, a pedal or a tool.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Color(0xff8fa6c4))),
+            style: const TextStyle(color: Color(0xff8fa6c4))),
       );
     }
     final rows = <Widget>[];

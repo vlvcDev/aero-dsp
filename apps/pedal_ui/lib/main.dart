@@ -492,10 +492,13 @@ class _AeroControlBay extends StatelessWidget {
 }
 
 class PedalApp extends StatelessWidget {
-  const PedalApp({super.key, this.client, this.legacyDraftPath});
+  const PedalApp({super.key, this.client, this.legacyDraftPath, this.catalog});
 
   /// The engine connection (tests pass their own); see [RigScreen].
   final ControlClient? client;
+
+  /// The catalog service (tests pass their own).
+  final CatalogClient? catalog;
   final String? legacyDraftPath;
 
   @override
@@ -578,7 +581,8 @@ class PedalApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: RigScreen(client: client, legacyDraftPath: legacyDraftPath),
+      home: RigScreen(
+          client: client, legacyDraftPath: legacyDraftPath, catalog: catalog),
     );
   }
 }
@@ -1165,10 +1169,11 @@ class _ChromeRipplePainter extends CustomPainter {
 }
 
 class RigScreen extends StatefulWidget {
-  const RigScreen({super.key, this.client, this.legacyDraftPath});
+  const RigScreen({super.key, this.client, this.legacyDraftPath, this.catalog});
 
   /// The engine connection; tests pass their own.
   final ControlClient? client;
+  final CatalogClient? catalog;
 
   /// Where Patch Lab's old autosaved draft may be; by default next to the
   /// practice state (never looked for under tests).
@@ -1182,7 +1187,7 @@ class _RigScreenState extends State<RigScreen> {
   late final ControlClient _client = widget.client ?? ControlClient();
   final _studio = GlobalKey<_TrackManagerSheetState>();
   final _practice = GlobalKey<TheoryWorkspaceState>();
-  final CatalogClient _catalog = CatalogClient();
+  late final CatalogClient _catalog = widget.catalog ?? CatalogClient();
   EngineSnapshot _engine = const EngineSnapshot.disconnected();
 
   /// Meter readings arrive ten times a second; only the widgets that
@@ -1238,6 +1243,14 @@ class _RigScreenState extends State<RigScreen> {
       if (mounted) _restoreLayout();
     }));
     unawaited(_findLegacyDraft());
+    // Whether the command bar's local intent model is running (not under
+    // tests, unless they bring their own catalog).
+    if (widget.catalog != null ||
+        Platform.environment['FLUTTER_TEST'] != 'true') {
+      unawaited(_catalog.intentAvailable().then((ready) {
+        if (mounted) _intentReady = ready;
+      }));
+    }
     _client.connect();
   }
 
@@ -1915,6 +1928,311 @@ class _RigScreenState extends State<RigScreen> {
   /// Presets for the command bar, fetched when it opens.
   List<PresetSummary> _barPresets = const [];
 
+  /// The command bar's intent model answered last time we asked.
+  bool _intentReady = false;
+  bool _barBatching = false;
+
+  /// Runs several bar changes as one undo step.
+  Future<void> _barBatch(String label, List<Future<void> Function()> changes) =>
+      _barChange(label, () async {
+        _barBatching = true;
+        try {
+          for (final change in changes) {
+            await change();
+          }
+        } finally {
+          _barBatching = false;
+        }
+      });
+
+  /// Layer 3: asks the local intent model what [text] means. It chooses
+  /// among the bar's best matches and decides which way the rig's likely
+  /// controls should move; sure answers run, the rest come back as
+  /// suggestions with previews.
+  Future<BarAnswer> _barAsk(String text, List<BarCommand> top) async {
+    final pedals = _barPedals();
+    final candidates = _barCandidateControls(text, pedals);
+    final result = await _catalog.interpret(text,
+        screen: _tracksWorkspace
+            ? 'studio'
+            : _chordsWorkspace
+                ? 'practice'
+                : 'pedals',
+        commands: [
+          for (final c in top) {'id': c.id, 'title': c.title}
+        ],
+        controls: [
+          for (final (p, c) in candidates)
+            {
+              'id': '${p.title}/${c.keyName}',
+              'label': '${p.title.toLowerCase()} ${c.label.toLowerCase()}',
+              'value': _barFormat(c, p.values[c.keyName] ?? c.minimum),
+            }
+        ]);
+    final byId = {for (final c in top) c.id: c};
+    final chosen = result['command'] as Map<String, dynamic>?;
+    final command = chosen == null ? null : byId[chosen['id']];
+    final changes = <(BarCommand, bool)>[];
+    for (final a in (result['adjust'] as List? ?? const [])
+        .cast<Map<String, dynamic>>()) {
+      final id = a['id'] as String? ?? '';
+      final slash = id.indexOf('/');
+      if (slash < 0) continue;
+      final pick = candidates
+          .where((e) =>
+              e.$1.title == id.substring(0, slash) &&
+              e.$2.keyName == id.substring(slash + 1))
+          .firstOrNull;
+      if (pick == null) continue;
+      final step = _barStep(pick.$2, pick.$1.values[pick.$2.keyName] ?? 0,
+          a['step'] as String? ?? 'keep');
+      if (step == null) continue;
+      if (step.$1 == pick.$1.values[pick.$2.keyName]) continue;
+      changes
+          .add((_barStepCommand(pick.$1, pick.$2, step.$1), a['sure'] == true));
+    }
+    final sure = [
+      for (final (c, s) in changes)
+        if (s) c
+    ];
+    if (command != null && chosen?['sure'] == true && changes.isEmpty) {
+      return BarAnswer(run: command);
+    }
+    if (sure.isNotEmpty && sure.length == changes.length && command == null) {
+      return BarAnswer(run: _barApplyAll(text, sure));
+    }
+    final all = [for (final (c, _) in changes) c];
+    return BarAnswer(suggestions: [
+      if (all.length > 1) _barApplyAll(text, all),
+      ...all,
+      if (command != null) command,
+    ]);
+  }
+
+  /// One command that makes [changes] together, as one undo step.
+  BarCommand _barApplyAll(String text, List<BarCommand> changes) => BarCommand(
+        id: 'ask.all',
+        title: 'Apply all: ${changes.map((c) => c.title).join(', ')}',
+        section: 'SUGGESTED',
+        icon: Icons.auto_awesome,
+        color: LostChrome.electric,
+        path: '“$text”',
+        run: () => _barBatch(
+            '“$text”', [for (final c in changes) () async => await c.run!()]),
+      );
+
+  /// A suggested move of [c] on [pedal] to [value], previewed like a typed
+  /// change.
+  BarCommand _barStepCommand(
+          BarPedal pedal, _ControlDefinition c, double value) =>
+      BarCommand(
+        id: 'ask.${pedal.title}.${c.keyName}',
+        title: '${pedal.title} › ${_titleCase(c.label)}',
+        section: 'SUGGESTED',
+        icon: Icons.tune,
+        color: pedal.color,
+        value: _barFormat(c, pedal.values[c.keyName] ?? c.minimum),
+        change: _barFormat(c, value),
+        pedal: pedal,
+        preview: {...pedal.values, c.keyName: value},
+        highlight: {c.keyName},
+        run: () => pedal.setValue(c.keyName, value),
+      );
+
+  /// Where a step ("lower", "raise_lot"…) takes [c] from [now]: a tenth or a
+  /// quarter of its travel; levels move 2 or 5 dB; cuts that are off come on
+  /// at their usual frequency (or a stronger one).
+  (double,)? _barStep(_ControlDefinition c, double now, String step) {
+    final sign = switch (step) {
+      'lower' || 'lower_lot' => -1,
+      'raise' || 'raise_lot' => 1,
+      _ => 0,
+    };
+    if (sign == 0) return null;
+    final big = step.endsWith('_lot');
+    if (_barOffable.contains(c.keyName) && now == 0) {
+      // Off: turning it "down" (a high cut) or "up" (low cut, TIGHT) turns
+      // it on; the other way it stays off.
+      final high = c.keyName == 'cabinet_high_cut_hz';
+      if ((sign < 0) != high) return null;
+      final usual = _barCutDefaults[c.keyName]!;
+      return (high ? (big ? usual * .7 : usual) : (big ? usual * 1.6 : usual),);
+    }
+    if (_barLoud.contains(c.keyName)) {
+      return (
+        (now + sign * (big ? 5 : 2)).clamp(c.minimum, c.maximum).toDouble(),
+      );
+    }
+    final lo = c.sliderValue(c.minimum), hi = c.sliderValue(c.maximum);
+    var slider = (c.sliderValue(now) + sign * (big ? .25 : .1) * (hi - lo))
+        .clamp(lo, hi)
+        .toDouble();
+    // On the knob's own steps, as a drag would land.
+    if (c.divisions > 0) {
+      final step = (hi - lo) / c.divisions;
+      slider = lo + ((slider - lo) / step).round() * step;
+    }
+    final value = c.actualValue(slider);
+    return (c.logarithmic ? value : double.parse(value.toStringAsFixed(6)),);
+  }
+
+  /// The rig's controls a request is likely about, at most ten: the ones its
+  /// tone words point to, those of any unit it names, else the amp's tone
+  /// stack. The model then decides which actually move, and which way.
+  List<(BarPedal, _ControlDefinition)> _barCandidateControls(
+      String text, List<BarPedal> pedals) {
+    final words = _barNormal(text).split(' ').toSet();
+    bool any(List<String> list) => list.any(words.contains);
+    final keys = <String>{
+      if (any([
+        'dark',
+        'darker',
+        'bright',
+        'brighter',
+        'warm',
+        'warmer',
+        'harsh',
+        'fizzy',
+        'fizz',
+        'sharp',
+        'mellow',
+        'muffled',
+        'treble',
+        'top',
+        'shrill',
+        'ice',
+        'icepick'
+      ])) ...['amp_treble_db', 'cabinet_high_cut_hz', 'eq_high_db'],
+      if (any([
+        'warm',
+        'warmer',
+        'thin',
+        'thinner',
+        'thick',
+        'thicker',
+        'boomy',
+        'muddy',
+        'mud',
+        'bass',
+        'low',
+        'heavy',
+        'heavier',
+        'chunky',
+        'full',
+        'fuller'
+      ])) ...['amp_bass_db', 'eq_low_db', 'cabinet_low_cut_hz', 'amp_tight_hz'],
+      if (any([
+        'mid',
+        'mids',
+        'honk',
+        'honky',
+        'nasal',
+        'scooped',
+        'scoop',
+        'cut',
+        'through',
+        'mix',
+        'quack'
+      ])) ...['amp_mid_db', 'eq_mid_db'],
+      if (any([
+        'gain',
+        'dirt',
+        'dirtier',
+        'distortion',
+        'crunch',
+        'crunchier',
+        'clean',
+        'cleaner',
+        'drive',
+        'saturated',
+        'hairy',
+        'heavy',
+        'heavier',
+        'aggressive'
+      ])) ...['pedal_drive_db', 'pedal_mix', 'amp_volume_db'],
+      if (any([
+        'tight',
+        'tighter',
+        'loose',
+        'looser',
+        'flubby',
+        'chug',
+        'palm',
+        'djent'
+      ])) ...['amp_tight_hz', 'gate_threshold_db', 'demud_threshold_db'],
+      if (any([
+        'space',
+        'spacious',
+        'wet',
+        'wetter',
+        'dry',
+        'drier',
+        'ambient',
+        'room',
+        'hall',
+        'big',
+        'bigger',
+        'distant',
+        'washy',
+        'verb'
+      ])) ...['reverb_mix', 'reverb_decay_seconds', 'delay_mix'],
+      if (any(['echo', 'echoes', 'slapback', 'repeats', 'delay'])) ...[
+        'delay_mix',
+        'delay_feedback',
+        'delay_time_ms'
+      ],
+      if (any([
+        'louder',
+        'quieter',
+        'loud',
+        'quiet',
+        'volume',
+        'level',
+        'softer'
+      ])) ...['amp_volume_db', 'cabinet_gain_db', 'pedal_level_db'],
+      if (any([
+        'sustain',
+        'squash',
+        'squashed',
+        'even',
+        'compressed',
+        'punchy',
+        'punch',
+        'dynamic'
+      ])) ...['compressor_threshold_db', 'compressor_ratio'],
+      if (any(['noise', 'noisy', 'hiss', 'hum', 'buzz'])) ...[
+        'gate_threshold_db',
+        'dehiss_threshold_db'
+      ],
+      if (any(['wobble', 'movement', 'swirl', 'wide', 'wider', 'shimmer'])) ...[
+        'chorus_mix',
+        'chorus_depth',
+        'tremolo_depth'
+      ],
+    };
+    final out = <(BarPedal, _ControlDefinition)>[];
+    for (final p in pedals) {
+      final named = [p.title, ...p.aliases]
+          .map(_barNormal)
+          .any((n) => n.split(' ').every(words.contains));
+      for (final c in p._controls) {
+        if (c.labels != null) continue;
+        if (keys.contains(c.keyName) || named) out.add((p, c));
+      }
+    }
+    if (out.isEmpty) {
+      for (final p in pedals) {
+        if (p.title != 'AMP') continue;
+        for (final c in p._controls) {
+          if (c.keyName.startsWith('amp_') && c.keyName != 'amp_tight_hz') {
+            out.add((p, c));
+          }
+        }
+      }
+    }
+    return out.take(10).toList();
+  }
+
   Future<void> _openCommandBar() async {
     if (ModalRoute.of(context)?.isCurrent == false) return;
     if (_engine.connected) {
@@ -1927,9 +2245,20 @@ class _RigScreenState extends State<RigScreen> {
       }
     }
     if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    // Whether the local intent model answers; checked again in the
+    // background for next time, so the bar never waits for it.
+    if (widget.catalog != null ||
+        Platform.environment['FLUTTER_TEST'] != 'true') {
+      unawaited(_catalog.intentAvailable().then((ready) {
+        if (mounted) _intentReady = ready;
+      }));
+    }
     await showCommandBar(context,
         commands: _barCommands,
         pedals: _barPedals,
+        ask: _intentReady ? _barAsk : null,
+        askUnavailable:
+            _intentReady ? null : 'The local model (laya-serve) is not running',
         here: _tracksWorkspace
             ? const {'STUDIO'}
             : _chordsWorkspace
@@ -1938,7 +2267,9 @@ class _RigScreenState extends State<RigScreen> {
   }
 
   /// Runs a change from the command bar as an undoable step, and says so.
+  /// Inside [_barBatch] the changes join the batch's one step.
   Future<void> _barChange(String label, Future<void> Function() change) async {
+    if (_barBatching) return change();
     final messenger = ScaffoldMessenger.of(context);
     try {
       await RigHistory.instance.record(label, change);
@@ -17238,6 +17569,33 @@ class CatalogClient {
     );
     return CatalogModel.fromJson(payload['model'] as Map<String, dynamic>);
   }
+
+  /// Whether the command bar's intent model answers (docs/command-bar-plan.md).
+  Future<bool> intentAvailable() async {
+    try {
+      final status = await _payload('intent_status', const {},
+          timeout: const Duration(seconds: 2));
+      return status['available'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Asks the intent model what [text] means among the bar's [commands]
+  /// and the rig's [controls]; see services/catalog/pedal_catalog/intent.py.
+  Future<Map<String, dynamic>> interpret(String text,
+          {String screen = '',
+          List<Map<String, Object?>> commands = const [],
+          List<Map<String, Object?>> controls = const []}) =>
+      _payload(
+          'intent_interpret',
+          {
+            'text': text,
+            'screen': screen,
+            'commands': commands,
+            'controls': controls,
+          },
+          timeout: const Duration(seconds: 10));
 
   Future<Map<String, dynamic>> _payload(
     String type,
