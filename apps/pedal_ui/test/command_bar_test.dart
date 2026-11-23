@@ -439,6 +439,8 @@ void main() {
               File('assets/command_bar/examples.json').readAsStringSync())
           as Map<String, dynamic>);
       client.meaning = examples['too much treble'];
+      barForgetCommandVectors();
+      addTearDown(barForgetCommandVectors);
       final load = barLoadExampleVectors;
       barForgetExampleVectors();
       barLoadExampleVectors = () async => examples;
@@ -451,12 +453,33 @@ void main() {
       expect(find.text('SUGGESTED CHANGES'), findsNothing);
       // The model is asked once typing pauses.
       await settleSense(tester, client);
-      expect(client.embedded, ['zork the frobnicator']);
+      expect(client.embedded.first, 'zork the frobnicator');
       expect(find.text('SUGGESTED CHANGES'), findsOneWidget);
       expect(find.textContaining('≈ too much treble'), findsOneWidget);
       await enter(tester);
       expect(client.controls.single.$1, 'amp_treble_db');
       expect(client.controls.single.$2, lessThan(-2));
+      await finish(tester);
+    });
+
+    testWidgets('a few loose words get a best guess by meaning',
+        (tester) async {
+      final client = await pumpApp(tester);
+      // A direction no tone phrase is near; every command name is "the
+      // same" as the request, so the first runnable command is the guess.
+      client.meaning = [1.0, for (var i = 1; i < 384; i++) 0.0];
+      barForgetCommandVectors();
+      addTearDown(barForgetCommandVectors);
+      await openBar(tester);
+      await type(tester, 'qwxv plorf');
+      await settleSense(tester, client);
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(find.text('BEST GUESS'), findsOneWidget);
+      expect(find.text('SUGGESTED CHANGES'), findsNothing);
       await finish(tester);
     });
 

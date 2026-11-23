@@ -6,10 +6,13 @@ part of 'main.dart';
 
 /// Moves the first of [keys] the rig has, by [sign], or sets it [to].
 class _ToneMove {
-  const _ToneMove(this.keys, this.sign, {this.to});
+  const _ToneMove(this.keys, this.sign, {this.to, this.big = false});
   final List<String> keys;
   final int sign;
   final double? to;
+
+  /// Always a big step ("drown it in reverb").
+  final bool big;
 }
 
 /// Phrases that mean the same moves. A [complaint] names a problem
@@ -317,6 +320,8 @@ const _toneWords = [
   ], [
     _ToneMove(_volume, 1)
   ], complaint: true),
+  _ToneWord(['drown it in reverb', 'drown it in verb', 'drench it', 'soak it'],
+      [_ToneMove(_space, 1, big: true)]),
   // Space.
   _ToneWord([
     'space',
@@ -455,6 +460,16 @@ const _toneWords = [
   ]),
   // Noise.
   _ToneWord([
+    'clean up the noise',
+    'clean up the hiss',
+    'clean up the hum',
+    'get rid of the noise',
+    'kill the noise',
+    'kill the hum',
+  ], [
+    _ToneMove(_gate, 1)
+  ]),
+  _ToneWord([
     'hiss',
     'hissy',
     'noise',
@@ -470,6 +485,10 @@ const _toneWords = [
   _ToneWord([
     'choking',
     'choked',
+    'sustain is being choked',
+    'sustain is choked',
+    'choking my sustain',
+    'chokes my sustain',
     'cutting off',
     'cuts off',
     'chopping',
@@ -613,7 +632,7 @@ const _things = <String, (List<String>, int)>{
   'echo': (_echo, 1),
   'repeats': (_repeats, 1),
   'feedback': (_repeats, 1),
-  'echoes': (_repeats, 1),
+  'echoes': (_echo, 1),
   'compression': (_squash, -1),
   'squash': (_squash, -1),
   'sustain': (_squash, -1),
@@ -634,6 +653,7 @@ const _things = <String, (List<String>, int)>{
 /// Directions for the thing-and-direction pass. A problem word ("hurts",
 /// "too much", "forever") asks for less of the thing.
 const _upWords = [
+  'too short',
   'more',
   'add',
   'push',
@@ -662,6 +682,15 @@ const _upWords = [
   'pump',
 ];
 const _downWords = [
+  'back',
+  'never stop',
+  'never ends',
+  'pull out',
+  'take out',
+  'flatten',
+  'flatten out',
+  'squash',
+  'too long',
   'less',
   'roll off',
   'roll back',
@@ -702,13 +731,19 @@ const _downWords = [
   'stop',
 ];
 
+/// Things that name a whole unit; a more specific thing beside them wins.
+const _generalThings = {'reverb', 'verb', 'delay', 'echo', 'space', 'room'};
+
 const _lengthWords = [
   'forever',
   'too long',
   'goes on',
   'longer',
   'shorter',
-  'lasts'
+  'lasts',
+  'never stop',
+  'never ends',
+  'keep going'
 ];
 
 const _bigWords = [
@@ -833,7 +868,7 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals,
         }
         for (final key in keys) {
           if (_rigHas(pedals, key) == null) continue;
-          want(key, flip ? -sign : sign, big, move.to, phrase);
+          want(key, flip ? -sign : sign, big || move.big, move.to, phrase);
           break;
         }
       }
@@ -841,12 +876,19 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals,
     // A thing and a direction anywhere in what's left of the clause:
     // "push the mids", "back off the distortion", "the top end hurts".
     if (!rest.contains('_')) {
+      // The most specific thing named wins: "the reverb tail" is the
+      // tail; among equals, the longest name.
+      int rank(MapEntry<String, (List<String>, int)> e) =>
+          _generalThings.contains(e.key) ? 0 : 1;
       final thing = _things.entries
           .where((e) => rest.contains(' ${e.key} '))
           .fold<MapEntry<String, (List<String>, int)>?>(
               null,
-              (best, e) =>
-                  best == null || e.key.length > best.key.length ? e : best);
+              (best, e) => best == null ||
+                      rank(e) > rank(best) ||
+                      (rank(e) == rank(best) && e.key.length > best.key.length)
+                  ? e
+                  : best);
       if (thing != null) {
         final at = rest.indexOf(' ${thing.key} ');
         final around =
@@ -856,19 +898,22 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals,
         final before = rest.substring(0, at).trim().split(' ');
         final after =
             rest.substring(at + thing.key.length + 2).trim().split(' ');
-        int? nearest(List<String> words) {
-          int? best;
+        // Distance from the thing in words, minus a little for a longer
+        // phrase, so "too short" beats "too" at the same place.
+        double? nearest(List<String> words) {
+          double? best;
           for (final w in words) {
             final n = w.split(' ').length;
             for (var i = 0; i + n <= before.length; i++) {
               if (before.sublist(i, i + n).join(' ') == w) {
-                final d = before.length - i - n;
+                final d = before.length - i - n - n * .01;
                 if (best == null || d < best) best = d;
               }
             }
             for (var i = 0; i + n <= after.length; i++) {
               if (after.sublist(i, i + n).join(' ') == w) {
-                if (best == null || i < best) best = i;
+                final d = i - n * .01;
+                if (best == null || d < best) best = d;
               }
             }
           }
@@ -881,10 +926,10 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals,
         if (up != down) {
           var (keys, polarity) = thing.value;
           // How long it lasts, not how much: "goes on forever".
-          if (identical(keys, _space) &&
-              _lengthWords.any((w) => ' $around '.contains(' $w '))) {
-            keys = _tail;
-          }
+          final lasting = _lengthWords.any((w) => ' $around '.contains(' $w '));
+          if (identical(keys, _space) && lasting) keys = _tail;
+          // "the echoes never stop": how many, not how loud.
+          if (identical(keys, _echo) && lasting) keys = _repeats;
           final sign = (up ? 1 : -1) * polarity;
           var targets = keys;
           if (unit != null && identical(keys, _volume)) {

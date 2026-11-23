@@ -1,6 +1,6 @@
 # Command bar: plan
 
-Status: milestones 1–2 done (`apps/pedal_ui/lib/command_bar.dart`). Layer 3 has the tone vocabulary built in (`tone_vocab.dart`); a small embedded model has been tried and a hybrid is next. Laya was dropped. Voice (milestone 3) is postponed.
+Status: milestones 1–2 done (`apps/pedal_ui/lib/command_bar.dart`). Layer 3 has the tone vocabulary built in (`tone_vocab.dart`); with a small embedded sentence model filling its gaps (tone and navigation). Laya was dropped. Voice (milestone 3) is postponed.
 
 Press **/** anywhere in AERO>>DSP to open a search bar that reaches everything:
 - **screens**, e.g. "chords", "advanced", "studio";
@@ -160,7 +160,19 @@ The fresh number is the honest one: word lists don't generalize far. Its wrong m
 - **On its own:** fresh 14 right and 11 wrong.
 - **Navigation by command title alone:** 10/15.
 
-**Next design:** a hybrid. The model picks the thing (which control) for clauses the vocabulary doesn't know, and the vocabulary's direction rules decide which way. It is to be measured on a new fresh set before it ships. Shipping it means ONNX Runtime and the 23 MB model in the app, with no Python and no server.
+**The hybrid (built):**
+- **Tone:** clauses the vocabulary can't place go to the model (run in the engine, `embed_text`, about 20 ms after a 0.5 s first load). It finds the nearest vocabulary phrase or thing, and the direction rules decide which way.
+- **Navigation:** when the search finds only loose matches for a request of a few words, the command whose title or alias is closest in meaning leads, as BEST GUESS.
+- **Shipping:** phrase vectors ship as an asset (`assets/command_bar/examples.json`, built by `tools/command_bar_embeddings.py`). The model is fetched by `tools/fetch_sense_model.sh` for development and installs to `/usr/share/pedal/sense`. Without it, the bar uses the vocabulary alone.
+
+**Measured on untouched sets** (`test/tone_sense_test.dart`), each before any fixes against it:
+
+| Set | Vocabulary alone (right / wrong / nothing) | Hybrid | Navigation by meaning |
+|---|---|---|---|
+| `fresh2` | 15 / 2 / 8 | 21 / 3 / 1 | – |
+| `fresh3` | 9 / 2 / 9 | 15 / 5 / 0 | 7 / 10 |
+
+Every set has since been used for fixes, so all are now 0 wrong. Each new set shows new idioms ("pull out", "drown it in", "flatten out"), so the honest expectation for unseen wording is roughly 75–80 % right, with some wrong moves. The way to improve it is new phrasings from real use, each added as a fresh set and measured before it is fixed against. A wrong move is a previewed suggestion and one undo away.
 
 
 ## When to confirm

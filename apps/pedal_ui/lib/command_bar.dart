@@ -532,6 +532,38 @@ Future<Map<String, List<double>>>? _barExamples;
 /// Forgets loaded phrase vectors (tests).
 void barForgetExampleVectors() => _barExamples = null;
 
+/// Vectors of the commands' titles and aliases, embedded on first need
+/// and kept while the app runs.
+final _barCommandVectors = <String, List<double>>{};
+
+/// Forgets the commands' vectors (tests; or a new model).
+void barForgetCommandVectors() => _barCommandVectors.clear();
+
+/// The command whose title or an alias is closest in meaning to [query]
+/// (a unit vector), if any is at least [floor] alike.
+BarCommand? barMeaningMatch(List<double> query, List<BarCommand> commands,
+    Map<String, List<double>> textVectors,
+    {double floor = .4}) {
+  BarCommand? best;
+  var bestSim = floor;
+  for (final c in commands) {
+    if (c.run == null || !c.enabled) continue;
+    for (final t in [c.title, ...c.aliases]) {
+      final u = textVectors[t];
+      if (u == null) continue;
+      var dot = 0.0;
+      for (var i = 0; i < u.length && i < query.length; i++) {
+        dot += u[i] * query[i];
+      }
+      if (dot > bestSim) {
+        bestSim = dot;
+        best = c;
+      }
+    }
+  }
+  return best;
+}
+
 /// Runs [changes] as one undo step named [label].
 typedef BarBatch = Future<void> Function(
     String label, List<Future<void> Function()> changes);
@@ -612,7 +644,9 @@ class _CommandBarState extends State<CommandBar> {
     // Ready by the time typing pauses.
     if (widget.embed != null) {
       unawaited(_barExampleVectors().then((v) {
-        if (mounted) _exampleVectors = v;
+        if (!mounted || v.isEmpty) return;
+        _exampleVectors = v;
+        if (_clauseVectors.isNotEmpty) _refresh();
       }));
     }
     _refresh();
@@ -657,8 +691,20 @@ class _CommandBarState extends State<CommandBar> {
       ];
     } else {
       // "ch": CHORUS ranks with Chords by how well each name matches.
-      results = barSearch(query, [...pedalHits, ...widget.commands()], _recent,
+      final found = barSearch(
+          query, [...pedalHits, ...widget.commands()], _recent,
           here: widget.here);
+      // Loose matches only, for a few words: the command closest in
+      // meaning leads ("my saved takes" → Riff Vault).
+      final v = _clauseVectors[_wholeKey(query)];
+      final guess =
+          v == null || (found.isNotEmpty && barScore(query, found.first) >= 600)
+              ? null
+              : barMeaningMatch(v, widget.commands(), _barCommandVectors);
+      results = [
+        if (guess != null) _asGuess(guess),
+        ...found.where((c) => c.id != guess?.id),
+      ];
     }
     // One header per group: groups in the order of their best match.
     final order = <String>[];
@@ -675,6 +721,27 @@ class _CommandBarState extends State<CommandBar> {
     });
   }
 
+  static String _wholeKey(String query) => '\u0000${_barNormal(query)}';
+
+  static BarCommand _asGuess(BarCommand c) => BarCommand(
+        id: c.id,
+        title: c.title,
+        section: 'BEST GUESS',
+        icon: c.icon,
+        color: c.color,
+        path: c.path.isEmpty
+            ? 'closest in meaning'
+            : '${c.path} · closest in meaning',
+        aliases: c.aliases,
+        shortcut: c.shortcut,
+        run: c.run,
+        fill: c.fill,
+        disabledReason: c.disabledReason,
+        pedal: c.pedal,
+        value: c.value,
+        confirm: c.confirm,
+      );
+
   /// Clause vectors from the sentence model, kept for the bar's life.
   final _clauseVectors = <String, List<double>>{};
   Map<String, List<double>> _exampleVectors = const {};
@@ -690,11 +757,27 @@ class _CommandBarState extends State<CommandBar> {
     final embed = widget.embed;
     _senseTimer?.cancel();
     if (embed == null || barNamesPedal(query, pedals)) return;
+    final whole = _barNormal(query);
+    final asksWhole = whole.split(' ').length >= 2;
     final missing = [
       for (final c in barToneClauses(query))
         if (!_clauseVectors.containsKey(c)) c
     ];
-    if (missing.isEmpty && _exampleVectors.isNotEmpty) return;
+    final wholeMissing =
+        asksWhole && !_clauseVectors.containsKey(_wholeKey(query));
+    final commandTexts = asksWhole
+        ? {
+            for (final c in widget.commands())
+              for (final t in [c.title, ...c.aliases])
+                if (!_barCommandVectors.containsKey(t)) t
+          }.toList()
+        : const <String>[];
+    if (missing.isEmpty &&
+        !wholeMissing &&
+        commandTexts.isEmpty &&
+        _exampleVectors.isNotEmpty) {
+      return;
+    }
     _senseTimer = Timer(const Duration(milliseconds: 150), () async {
       try {
         // The request first; the phrases have been loading since the bar
@@ -705,14 +788,22 @@ class _CommandBarState extends State<CommandBar> {
             _clauseVectors[missing[i]] = vectors[i];
           }
         }
-        if (_exampleVectors.isEmpty) {
-          _exampleVectors = await _barExampleVectors();
+        if (wholeMissing) {
+          _clauseVectors[_wholeKey(query)] = (await embed([whole])).first;
+        }
+        // The commands' names, once per run of the app.
+        for (var i = 0; i < commandTexts.length; i += 16) {
+          final batch = commandTexts.skip(i).take(16).toList();
+          final vectors = await embed(batch);
+          for (var j = 0; j < vectors.length && j < batch.length; j++) {
+            _barCommandVectors[batch[j]] = vectors[j];
+          }
         }
       } catch (_) {
         // No model, or the engine is busy: the vocabulary alone.
         return;
       }
-      if (mounted && _query.text == query && _exampleVectors.isNotEmpty) {
+      if (mounted && _query.text == query) {
         final selected = _results.isEmpty ? null : _results[_selected].id;
         _refresh();
         final again = _results.indexWhere((c) => c.id == selected);
@@ -1211,3 +1302,6 @@ class _PedalPreview extends StatelessWidget {
     );
   }
 }
+
+/// A request as the bar embeds it whole (lowercase, plain words).
+String barNormalText(String text) => _barNormal(text);

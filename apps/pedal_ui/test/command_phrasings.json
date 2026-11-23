@@ -1,65 +1,138 @@
 {
- "about": "Free-form requests for the command bar's layer 3: the tone vocabulary (test/tone_vocab_test.dart) and, for the navigation requests, an embedded sentence model (docs/command-bar-plan.md). Each has the command it should pick from 'commands', and/or the control moves it should make ('adjust': control id -> lower|raise, with _lot for big moves allowed either way).",
+ "about": "Free-form requests for the command bar's layer 3: the tone vocabulary (test/tone_vocab_test.dart) and, for the navigation requests, an embedded sentence model (docs/command-bar-plan.md). Each has the command it should pick from 'commands', and/or the control moves it should make ('adjust': control id -> lower|raise, with _lot for big moves allowed either way). Command aliases mirror the app's (lib/main.dart _barCommands).",
  "commands": [
   {
    "id": "go.practice.chords",
-   "title": "Chords"
+   "title": "Chords",
+   "aliases": [
+    "chord library",
+    "chord chart"
+   ]
   },
   {
    "id": "go.practice.scales",
-   "title": "Scales"
+   "title": "Scales",
+   "aliases": [
+    "modes",
+    "fretboard"
+   ]
   },
   {
    "id": "go.practice.tuner",
-   "title": "Tuner"
+   "title": "Tuner",
+   "aliases": [
+    "tune",
+    "tuning"
+   ]
   },
   {
    "id": "go.practice.drill",
-   "title": "Drill"
+   "title": "Drill",
+   "aliases": [
+    "daily drill",
+    "exercise",
+    "lesson"
+   ]
   },
   {
    "id": "go.studio",
-   "title": "Studio"
+   "title": "Studio",
+   "aliases": [
+    "tracks",
+    "record",
+    "timeline",
+    "daw"
+   ]
   },
   {
    "id": "go.advanced",
-   "title": "Advanced pedalboard"
+   "title": "Advanced pedalboard",
+   "aliases": [
+    "advanced",
+    "graph",
+    "nodes",
+    "patch lab",
+    "routing"
+   ]
   },
   {
    "id": "menu.Riff Vault",
-   "title": "Riff Vault"
+   "title": "Riff Vault",
+   "aliases": [
+    "riffs",
+    "takes",
+    "recordings"
+   ]
   },
   {
    "id": "menu.Save what I just played",
-   "title": "Save what I just played"
+   "title": "Save what I just played",
+   "aliases": [
+    "save riff",
+    "keep that",
+    "capture"
+   ]
   },
   {
    "id": "menu.AI Tone Maker",
-   "title": "AI Tone Maker"
+   "title": "AI Tone Maker",
+   "aliases": [
+    "ai",
+    "make a tone",
+    "describe a tone"
+   ]
   },
   {
    "id": "act.presets",
-   "title": "Presets"
+   "title": "Presets",
+   "aliases": [
+    "load preset",
+    "save preset",
+    "patches"
+   ]
   },
   {
    "id": "act.amp",
-   "title": "Change amp capture"
+   "title": "Change amp capture",
+   "aliases": [
+    "amp",
+    "nam",
+    "model"
+   ]
   },
   {
    "id": "act.cab",
-   "title": "Change cab IR"
+   "title": "Change cab IR",
+   "aliases": [
+    "cab",
+    "cabinet",
+    "ir",
+    "impulse"
+   ]
   },
   {
    "id": "act.undo",
-   "title": "Undo"
+   "title": "Undo",
+   "aliases": [
+    "go back",
+    "revert"
+   ]
   },
   {
    "id": "studio.record",
-   "title": "Record"
+   "title": "Record",
+   "aliases": [
+    "rec",
+    "take"
+   ]
   },
   {
    "id": "studio.metronome",
-   "title": "Metronome on"
+   "title": "Metronome on",
+   "aliases": [
+    "click",
+    "tempo click"
+   ]
   }
  ],
  "controls": [
@@ -822,6 +895,173 @@
     "AMP/amp_treble_db": "raise",
     "REVERB/reverb_mix": "lower"
    }
+  }
+ ],
+ "fresh3": [
+  {
+   "text": "ease off the treble",
+   "adjust": {
+    "AMP/amp_treble_db": "lower",
+    "CAB/cabinet_high_cut_hz": "lower"
+   }
+  },
+  {
+   "text": "it's a bit glassy, tone it down",
+   "adjust": {
+    "AMP/amp_treble_db": "lower",
+    "CAB/cabinet_high_cut_hz": "lower"
+   }
+  },
+  {
+   "text": "I want more clarity",
+   "adjust": {
+    "AMP/amp_treble_db": "raise"
+   }
+  },
+  {
+   "text": "needs more weight",
+   "adjust": {
+    "AMP/amp_bass_db": "raise"
+   }
+  },
+  {
+   "text": "there's too much low end rumble",
+   "adjust": {
+    "AMP/amp_bass_db": "lower",
+    "AMP/amp_tight_hz": "raise"
+   }
+  },
+  {
+   "text": "mids feel hollow",
+   "adjust": {
+    "AMP/amp_mid_db": "raise"
+   }
+  },
+  {
+   "text": "pull out some of the midrange",
+   "adjust": {
+    "AMP/amp_mid_db": "lower"
+   }
+  },
+  {
+   "text": "make it more saturated",
+   "adjust": {
+    "DRIVE/pedal_drive_db": "raise"
+   }
+  },
+  {
+   "text": "less hair on it",
+   "adjust": {
+    "DRIVE/pedal_drive_db": "lower"
+   }
+  },
+  {
+   "text": "bump the volume",
+   "adjust": {
+    "AMP/amp_volume_db": "raise"
+   }
+  },
+  {
+   "text": "it's blasting, bring it down",
+   "adjust": {
+    "AMP/amp_volume_db": "lower"
+   }
+  },
+  {
+   "text": "drown it in reverb",
+   "adjust": {
+    "REVERB/reverb_mix": "raise"
+   }
+  },
+  {
+   "text": "the room sound is too big",
+   "adjust": {
+    "REVERB/reverb_mix": "lower",
+    "REVERB/reverb_decay_seconds": "lower"
+   }
+  },
+  {
+   "text": "let the reverb ring out longer",
+   "adjust": {
+    "REVERB/reverb_decay_seconds": "raise"
+   }
+  },
+  {
+   "text": "I want to hear the echoes more",
+   "adjust": {
+    "DELAY/delay_mix": "raise"
+   }
+  },
+  {
+   "text": "the echoes never stop",
+   "adjust": {
+    "DELAY/delay_feedback": "lower"
+   }
+  },
+  {
+   "text": "clean up the noise when I'm muting",
+   "adjust": {
+    "GATE/gate_threshold_db": "raise"
+   }
+  },
+  {
+   "text": "the gate chops my notes",
+   "adjust": {
+    "GATE/gate_threshold_db": "lower"
+   }
+  },
+  {
+   "text": "flatten out the dynamics",
+   "adjust": {
+    "COMP/compressor_threshold_db": "lower"
+   }
+  },
+  {
+   "text": "make it less compressed and brighter",
+   "adjust": {
+    "COMP/compressor_threshold_db": "raise",
+    "AMP/amp_treble_db": "raise"
+   }
+  },
+  {
+   "text": "teach me some chords",
+   "command": "go.practice.chords"
+  },
+  {
+   "text": "pentatonic patterns",
+   "command": "go.practice.scales"
+  },
+  {
+   "text": "check my tuning",
+   "command": "go.practice.tuner"
+  },
+  {
+   "text": "daily practice routine",
+   "command": "go.practice.drill"
+  },
+  {
+   "text": "multitrack recording",
+   "command": "go.studio"
+  },
+  {
+   "text": "show me the node graph",
+   "command": "go.advanced"
+  },
+  {
+   "text": "my saved takes",
+   "command": "menu.Riff Vault"
+  },
+  {
+   "text": "different speaker IR",
+   "command": "act.cab"
+  },
+  {
+   "text": "pick another amp model",
+   "command": "act.amp"
+  },
+  {
+   "text": "my tone presets",
+   "command": "act.presets"
   }
  ]
 }

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
@@ -10,7 +11,7 @@ Map<String, dynamic> phrasings() =>
     jsonDecode(File('test/command_phrasings.json').readAsStringSync())
         as Map<String, dynamic>;
 
-const sets = ['cases', 'held_out', 'fresh', 'fresh2'];
+const sets = ['cases', 'held_out', 'fresh', 'fresh2', 'fresh3'];
 
 void main() {
   // DUMP_BAR_TEXTS=path writes the texts that need vectors, for
@@ -25,18 +26,27 @@ void main() {
           for (final set in sets)
             for (final c in (data[set] as List).cast<Map<String, dynamic>>())
               ...barToneClauses(c['text'] as String),
+          // Navigation: whole requests and the commands' titles.
+          for (final set in sets)
+            for (final c in (data[set] as List).cast<Map<String, dynamic>>())
+              if (c['command'] != null) barNormalText(c['text'] as String),
+          for (final c
+              in (data['commands'] as List).cast<Map<String, dynamic>>()) ...[
+            c['title'] as String,
+            ...(c['aliases'] as List).cast<String>()
+          ],
         ],
       }));
     });
     return;
   }
 
-  final examples = barDecodeVectors(jsonDecode(
-          File('assets/command_bar/examples.json').readAsStringSync())
-      as Map<String, dynamic>);
-  final clauses = barDecodeVectors(jsonDecode(
-          File('test/fixtures/clause_vectors.json').readAsStringSync())
-      as Map<String, dynamic>);
+  final examples = barDecodeVectors(
+      jsonDecode(File('assets/command_bar/examples.json').readAsStringSync())
+          as Map<String, dynamic>);
+  final clauses = barDecodeVectors(
+      jsonDecode(File('test/fixtures/clause_vectors.json').readAsStringSync())
+          as Map<String, dynamic>);
 
   test('every vocabulary phrase has a vector (else rerun the tool)', () {
     final missing = [
@@ -74,6 +84,39 @@ void main() {
     }
     return (right, wrong, none);
   }
+
+  test('navigation by meaning', () {
+    final data = phrasings();
+    final commands = [
+      for (final c in (data['commands'] as List).cast<Map<String, dynamic>>())
+        BarCommand(
+            id: c['id'] as String,
+            title: c['title'] as String,
+            aliases: (c['aliases'] as List).cast<String>(),
+            section: 'GO TO',
+            icon: const IconData(0),
+            run: () {}),
+    ];
+    final report = StringBuffer('navigation, by command titles and aliases:\n');
+    for (final set in sets) {
+      var right = 0, total = 0;
+      for (final c in (data[set] as List).cast<Map<String, dynamic>>()) {
+        final want = c['command'] as String?;
+        if (want == null) continue;
+        total++;
+        final v = clauses[barNormalText(c['text'] as String)];
+        final got = v == null ? null : barMeaningMatch(v, commands, clauses);
+        if (got?.id == want) {
+          right++;
+        } else {
+          report.writeln('    $set: ${c['text']} -> ${got?.title}');
+        }
+      }
+      if (total > 0) report.writeln('  $set: $right/$total');
+    }
+    // ignore: avoid_print
+    print(report);
+  });
 
   test('the hybrid against the vocabulary alone', () {
     final sense = BarSense(examples, clauses);
