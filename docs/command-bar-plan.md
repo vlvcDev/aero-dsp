@@ -33,7 +33,7 @@ Each layer runs only when the one below can't settle the input. Everything a lay
 | 0. Registry | – | Every destination and action, described once | – | no |
 | 1. Fuzzy search | "chords", "adv", "rvb", "tuner" | Ranked text match over names, aliases and context | < 16 ms per keystroke | no |
 | 2. Command grammar | "reverb off", "delay mix 30", "gain +3 dB", "bpm 120", "preset clean fender" | A small parser over the registry's parameters | < 16 ms | no |
-| 3. Intent model | "make it darker and add a slapback", "turn the echo thing down a bit" | A local decision model (Laya) picks registry commands and step sizes | about 0.3–1 s (to measure) | no |
+| 3. Describing words | "make it darker and add a slapback", "the delay is too loud" | The built-in tone vocabulary (and, next, a small embedded sentence model) turns them into control moves | < 16 ms (model: about 6 ms) | no |
 
 Voice feeds text into the same pipeline: transcript → layer 1/2 → layer 3.
 
@@ -184,7 +184,7 @@ The registry's `destructive` flag marks these, and the coverage test checks that
 ```
 Flutter                                   catalog service (sidecar)
 ┌──────────────────────────────┐          ┌────────────────────────────┐
-│ CommandBar (overlay, "/")    │  text    │ interpret(): Laya (local)  │
+│ CommandBar (overlay, "/")    │  text    │                            │
 │  ├ Layer 1 fuzzy  (local)    │ ───────▶ │                            │
 │  ├ Layer 2 grammar (local)   │ ◀─────── │ returns plan (registry ids)│
 │  └ Layer 3 client            │  plan    │                            │
@@ -218,11 +218,11 @@ The bar adds no new engine requests for control. It calls the same methods the b
    - Vocabulary biasing.
    - **Measure:** word accuracy on a recorded set of 50 spoken commands (to record), and latency from release to text.
 4. **Intent model**
-   - Laya research first: license, question types, latency on desktop and Pi, ONNX/int8.
-   - `interpret` in the catalog service, built from Laya questions; "not sure" fallback; the undo snackbar.
+   - Done: the tone vocabulary, built in, with suggestions previewed and Apply all as one undo step.
+   - Next: the embedded-model hybrid (the model picks the thing, the rules the direction), measured on a fresh set.
    - **Measure:** the phrasings test set's free-form half (top-1 command list, and how often it says "not sure").
 5. **Generative fallback (optional)**
-   - A small llama.cpp model, schema-constrained, for requests Laya's questions can't express. Only if milestone 4 shows a real gap.
+   - Optional online assistant (a hosted model behind AERO's own server) for long, multi-step requests; the app works fully without it.
 
 Milestones 1–2 need no network, models or new dependencies, and deliver most of the everyday value.
 
@@ -244,11 +244,11 @@ Milestones 1–2 need no network, models or new dependencies, and deliver most o
 - **Wrong-but-confident actions** from voice or the model. Mitigations: everything goes through the registry; confirmation for costly actions; the loudness guard; one undo step per command with a visible UNDO.
 - **Mic picks up the guitar:** push-to-talk only; voice is off by default.
 - **Shared mic:** voice and vocal recording use the same input. Push-to-talk is disabled while a track is recording.
-- **Pi performance:** layers 1–2 are cheap. Whisper and Laya are measured before being enabled there.
+- **Pi performance:** layers 1–2 are cheap. Whisper and the embedded model are measured before being enabled there.
 
 ## Decisions
 
-1. **Local model, not Jev.** Layer 3 uses a local model; Laya is the candidate, pending research. It works offline, and nothing leaves the machine.
+1. **Built in, not a server.** Layer 3 is the app's own tone vocabulary plus, if it earns its place, a small embedded model (ONNX, about 23 MB). Laya was tried on paper and dropped as too heavy to ship.
 2. **Mic:** always the input mic chosen in settings, even when it's the recording mic. Voice commands and vocal takes don't overlap.
 3. **Confirmation:** run immediately, including navigation. Confirm only actions that would really hurt by accident (see "When to confirm").
 4. **Keys:** "/" only, no Ctrl+K.
