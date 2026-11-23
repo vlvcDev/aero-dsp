@@ -34,6 +34,7 @@ part 'deck_sliders.dart';
 part 'deck_graphs.dart';
 part 'deck_pickers.dart';
 part 'visual_activity.dart';
+part 'command_bar.dart';
 
 const _windowChromeChannel = MethodChannel('aero_dsp/window_chrome');
 
@@ -1302,6 +1303,8 @@ class _RigScreenState extends State<RigScreen> {
       const SingleActivator(LogicalKeyboardKey.keyT): key(() {
         if (_engine.connected) unawaited(_showTuner());
       }),
+      // The command bar (docs/command-bar-plan.md).
+      const CharacterActivator('/'): key(_openCommandBar),
       if (studio != null)
         for (final entry in studio.keyBindings.entries)
           entry.key: (entry.key as SingleActivator).control
@@ -1896,6 +1899,224 @@ class _RigScreenState extends State<RigScreen> {
         _HeaderMenuItem(
             Icons.cloud_download_outlined, 'TONE3000', _showTone3000),
       ];
+
+  void _showWorkspace({bool studio = false, bool practice = false}) =>
+      setState(() {
+        _tracksWorkspace = studio;
+        _chordsWorkspace = practice;
+      });
+
+  void _showPractice(PracticeSection section) {
+    _showWorkspace(practice: true);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _practice.currentState?.show(section));
+  }
+
+  void _openCommandBar() {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    unawaited(
+        showCommandBar(context, commands: _barCommands, pedals: _barPedals));
+  }
+
+  /// The rig's pedals, for the command bar: read from the rig document like
+  /// the board, changed the way the board changes them.
+  List<BarPedal> _barPedals() {
+    if (!_engine.connected || !_rigSync.loaded) return const [];
+    final view = BoardView.fromDocument(_patchDocument.data);
+    return [
+      for (final p in view.pedals)
+        BarPedal(
+          effect: p.effect,
+          title: '${p.effect.label}${p.number == null ? '' : ' #${p.number}'}',
+          on: p.enabled,
+          values: nodeSnapshot(_engine, p.effect, p.params)
+              .effectControls(p.effect),
+          setValue: _custom
+              ? (control, value) async => _patchDocument.setNodeControl(
+                  p.nodeId, p.effect, control, value)
+              : _client.setControl,
+          setOn: _custom
+              ? (on) async => _patchDocument.setNodeEnabled(p.nodeId, on)
+              : (on) => _toggleEffect(p.effect, !on),
+          open: () {
+            _showWorkspace();
+            if (_advanced) _setAdvanced(false);
+            _select(_custom ? p.item : 'effect:${p.effect.name}');
+          },
+        ),
+    ];
+  }
+
+  /// Everything else the command bar reaches: screens, tools and actions.
+  List<BarCommand> _barCommands() {
+    final online = _engine.connected;
+    const offline = 'Engine offline';
+    const route = Color(0xff5d6f8a);
+    BarCommand go(String id, String title, IconData icon, VoidCallback run,
+            {String path = '', List<String> aliases = const []}) =>
+        BarCommand(
+            id: 'go.$id',
+            title: title,
+            section: 'GO TO',
+            icon: icon,
+            color: route,
+            path: path,
+            aliases: aliases,
+            run: run);
+    BarCommand act(String section, String id, String title, IconData icon,
+            FutureOr<void> Function() run,
+            {String path = '',
+            List<String> aliases = const [],
+            String? shortcut,
+            bool needsEngine = true,
+            Color color = route}) =>
+        BarCommand(
+            id: 'act.$id',
+            title: title,
+            section: section,
+            icon: icon,
+            color: color,
+            path: path,
+            aliases: aliases,
+            shortcut: shortcut,
+            run: run,
+            disabledReason: needsEngine && !online ? offline : null);
+    return [
+      go('pedals', 'Pedals', Icons.electric_bolt_rounded,
+          () => _showWorkspace(),
+          aliases: ['pedalboard', 'board', 'rig']),
+      go('studio', 'Studio', Icons.view_timeline_outlined,
+          () => _showWorkspace(studio: true),
+          aliases: ['tracks', 'record', 'timeline', 'daw']),
+      go('practice', 'Practice', Icons.music_note_outlined,
+          () => _showWorkspace(practice: true),
+          aliases: ['theory', 'learn']),
+      for (final section in PracticeSection.values)
+        go('practice.${section.name}', _titleCase(section.label), section.icon,
+            () => _showPractice(section),
+            path: 'Practice',
+            aliases: switch (section) {
+              PracticeSection.drill => ['daily drill', 'exercise', 'lesson'],
+              PracticeSection.tabs => ['tablature', 'songs'],
+              PracticeSection.scales => ['modes', 'fretboard'],
+              PracticeSection.chords => ['chord library', 'chord chart'],
+              PracticeSection.tuner => ['tune', 'tuning'],
+            }),
+      go('advanced', _advanced ? 'Simple pedalboard' : 'Advanced pedalboard',
+          Icons.account_tree_outlined, () {
+        _showWorkspace();
+        _setAdvanced(!_advanced);
+      },
+          path: 'Pedals',
+          aliases: ['advanced', 'graph', 'nodes', 'patch lab', 'routing']),
+      act('TONE', 'presets', 'Presets', Icons.star_outline, _showPresets,
+          aliases: ['load preset', 'save preset', 'patches']),
+      act('TONE', 'tone-maker', 'AI Tone Maker', Icons.auto_awesome,
+          _showToneMaker,
+          path: 'Tone', aliases: ['ai', 'make a tone', 'describe a tone']),
+      act('TONE', 'tone3000', 'TONE3000', Icons.cloud_download_outlined,
+          _showTone3000,
+          path: 'Tone', aliases: ['download captures', 'tone 3000']),
+      act('TONE', 'amp', 'Change amp capture', Mdi.amplifier,
+          () => _showToneBrowser(ToneTarget.amp),
+          path: 'Tone browser', aliases: ['amp', 'nam', 'model']),
+      act('TONE', 'drive', 'Change drive capture', Mdi.lightningBolt,
+          () => _showToneBrowser(ToneTarget.pre),
+          path: 'Tone browser', aliases: ['drive', 'boost', 'pedal capture']),
+      act('TONE', 'cab', 'Change cab IR', Mdi.speaker,
+          () => _showToneBrowser(ToneTarget.cabinet),
+          path: 'Tone browser', aliases: ['cab', 'cabinet', 'ir', 'impulse']),
+      act('PEDALS', 'add-pedal', 'Add a pedal', Icons.add_box_outlined,
+          _showAddPedal,
+          aliases: ['new pedal', 'insert']),
+      act('TAKES', 'save-riff', 'Save what I just played',
+          Icons.bookmark_add_outlined, _saveLastRiff,
+          shortcut: 'Ctrl+R', aliases: ['save riff', 'keep that', 'capture']),
+      act('TAKES', 'riff-vault', 'Riff Vault', Icons.bookmark_added_outlined,
+          _showRiffVault,
+          needsEngine: false, aliases: ['riffs', 'takes', 'recordings']),
+      act('TAKES', 'tone-lab', 'Tone Lab (last take)', Icons.science_outlined,
+          _showToneLab,
+          aliases: ['tone lab', 'compare tones']),
+      act('TOOLS', 'tuner', 'Tuner', Icons.speed, _showTuner,
+          shortcut: 'T', aliases: ['tune']),
+      act('TOOLS', 'outputs', 'Audio outputs', Icons.speaker_group_outlined,
+          _showAudioOutputs,
+          aliases: ['sound card', 'interface', 'output device', 'settings']),
+      act(
+          'TOOLS',
+          'test-audio',
+          _previewPlaying ? 'Stop test audio' : 'Play test audio',
+          _previewPlaying ? Icons.stop : Icons.play_arrow,
+          _previewPlaying ? _stopPreview : _replayPreview,
+          aliases: ['preview', 'test riff', 'audition']),
+      act('EDIT', 'undo', 'Undo', Icons.undo, _undo,
+          shortcut: 'Ctrl+Z', aliases: ['go back', 'revert']),
+      act('EDIT', 'save', 'Save preset', Icons.save_outlined, _quickSave,
+          shortcut: 'Ctrl+S'),
+      ..._barRack(online),
+    ];
+  }
+
+  /// The drive, amp and cab: open and switch on or off.
+  List<BarCommand> _barRack(bool online) {
+    if (!online) return const [];
+    BarCommand unit(String id, String title, IconData icon, Color color,
+            bool on, String item, Future<void> Function(bool on) toggle) =>
+        BarCommand(
+          id: 'rack.$id',
+          title: title,
+          section: 'PEDALS',
+          icon: icon,
+          color: color,
+          value: on ? 'ON' : 'OFF',
+          aliases: [id],
+          run: () {
+            _showWorkspace();
+            if (_advanced) _setAdvanced(false);
+            _select(item);
+          },
+        );
+    BarCommand flip(String id, String title, bool on,
+            Future<void> Function(bool on) toggle) =>
+        BarCommand(
+          id: 'rack.$id.toggle',
+          title: '$title › Turn ${on ? 'off' : 'on'}',
+          section: 'PEDALS',
+          icon: on ? Icons.power_off_outlined : Icons.power_settings_new,
+          color: NodeColors.capture,
+          value: on ? 'ON' : 'OFF',
+          change: on ? 'OFF' : 'ON',
+          aliases: ['$id ${on ? 'off' : 'on'}', '$id bypass'],
+          run: () => toggle(!on),
+        );
+    Future<void> slot(ModelSlot s, bool on) => _toggleSlot(s, !on);
+    return [
+      if (_engine.preModel != null) ...[
+        unit(
+            'drive',
+            'DRIVE › Open controls',
+            Mdi.lightningBolt,
+            NodeColors.drive,
+            !_engine.preBypassed,
+            'pre',
+            (on) => slot(ModelSlot.pre, on)),
+        flip('drive', 'DRIVE', !_engine.preBypassed,
+            (on) => slot(ModelSlot.pre, on)),
+      ],
+      if (_engine.model != null) ...[
+        unit('amp', 'AMP › Open controls', Mdi.amplifier, NodeColors.capture,
+            !_engine.ampBypassed, 'amp', (on) => slot(ModelSlot.amp, on)),
+        flip('amp', 'AMP', !_engine.ampBypassed,
+            (on) => slot(ModelSlot.amp, on)),
+      ],
+      if (_engine.cabinetIr != null) ...[
+        unit('cab', 'CAB › Open controls', Mdi.speaker, NodeColors.cabinet,
+            _engine.cabinetEnabled, 'cab', (on) => _toggleCabinet(!on)),
+        flip('cab', 'CAB', _engine.cabinetEnabled, (on) => _toggleCabinet(!on)),
+      ],
+    ];
+  }
 
   /// The header's TAKES menu: what you played.
   List<_HeaderMenuItem> _takeItems() => [
@@ -5277,107 +5498,8 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
     }
   }
 
-  List<_ControlDefinition> get _controls => switch (widget.effect) {
-        EffectKind.gate => const [
-            _ControlDefinition(
-                'gate_threshold_db', 'THRESHOLD', -120, -10, 110, 'dB'),
-            // How far a ringing note may fade below THRESHOLD before closing.
-            _ControlDefinition(
-                'gate_hysteresis_db', 'HYSTERESIS', 0, 30, 30, 'dB'),
-            _ControlDefinition('gate_hold_ms', 'HOLD', 0, 500, 100, 'ms'),
-            _ControlDefinition(
-                'gate_release_ms', 'RELEASE', 5, 1000, 199, 'ms'),
-            _ControlDefinition('gate_range_db', 'REDUCTION', 0, 90, 90, 'dB'),
-          ],
-        EffectKind.dehiss => const [
-            _ControlDefinition(
-                'dehiss_threshold_db', 'THRESHOLD', -100, -30, 70, 'dB'),
-            _ControlDefinition(
-                'dehiss_frequency_hz', 'ABOVE', 1500, 8000, 65, 'Hz',
-                logarithmic: true),
-            _ControlDefinition('dehiss_range_db', 'REDUCTION', 0, 40, 40, 'dB'),
-          ],
-        EffectKind.demud => const [
-            _ControlDefinition(
-                'demud_threshold_db', 'THRESHOLD', -12, 6, 36, 'dB'),
-            _ControlDefinition('demud_frequency_hz', 'FREQ', 120, 500, 60, 'Hz',
-                logarithmic: true),
-            _ControlDefinition('demud_range_db', 'MAX CUT', 0, 12, 12, 'dB'),
-          ],
-        EffectKind.compressor => const [
-            _ControlDefinition(
-                'compressor_threshold_db', 'THRESHOLD', -48, 0, 48, 'dB'),
-            _ControlDefinition('compressor_ratio', 'RATIO', 1, 20, 38, ':1'),
-            _ControlDefinition(
-                'compressor_attack_ms', 'ATTACK', .5, 50, 99, 'ms',
-                logarithmic: true),
-            _ControlDefinition(
-                'compressor_release_ms', 'RELEASE', 30, 500, 94, 'ms',
-                logarithmic: true),
-            _ControlDefinition('compressor_mix', 'MIX', 0, 1, 20, '%',
-                percent: true),
-            _ControlDefinition(
-                'compressor_level_db', 'LEVEL', -12, 24, 36, 'dB'),
-          ],
-        EffectKind.eq => const [
-            _ControlDefinition('eq_low_db', 'LOW', -12, 12, 48, 'dB'),
-            _ControlDefinition('eq_mid_db', 'MID', -12, 12, 48, 'dB'),
-            _ControlDefinition('eq_high_db', 'HIGH', -12, 12, 48, 'dB'),
-          ],
-        EffectKind.chorus => const [
-            _ControlDefinition('chorus_rate_hz', 'RATE', 0.05, 8, 40, 'Hz'),
-            _ControlDefinition('chorus_depth', 'DEPTH', 0, 1, 20, '%',
-                percent: true),
-            _ControlDefinition('chorus_mix', 'MIX', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.flanger => const [
-            _ControlDefinition('flanger_rate_hz', 'RATE', .05, 5, 40, 'Hz'),
-            _ControlDefinition('flanger_depth', 'DEPTH', 0, 1, 20, '%',
-                percent: true),
-            _ControlDefinition(
-                'flanger_feedback', 'FEEDBACK', -.85, .85, 34, '%',
-                percent: true),
-            _ControlDefinition('flanger_mix', 'MIX', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.tremolo => const [
-            _ControlDefinition('tremolo_rate_hz', 'RATE', .1, 18, 55, 'Hz'),
-            _ControlDefinition('tremolo_depth', 'DEPTH', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.octaver => const [
-            _ControlDefinition('octaver_mix', 'OCTAVE MIX', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.delay => const [
-            _ControlDefinition('delay_time_ms', 'TIME', 20, 1800, 89, 'ms'),
-            _ControlDefinition('delay_feedback', 'FEEDBACK', 0, .92, 23, '%',
-                percent: true),
-            _ControlDefinition('delay_mix', 'MIX', 0, 1, 20, '%',
-                percent: true),
-            _ControlDefinition('delay_duck', 'DUCK', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.reverb => const [
-            _ControlDefinition(
-                'reverb_decay_seconds', 'DECAY', .3, 12, 47, 's'),
-            _ControlDefinition('reverb_mix', 'MIX', 0, 1, 20, '%',
-                percent: true),
-            _ControlDefinition('reverb_duck', 'DUCK', 0, 1, 20, '%',
-                percent: true),
-          ],
-        EffectKind.harmonizer => const [
-            _ControlDefinition('harmonizer_key', 'KEY', 0, 11, 11, '',
-                labels: scaleKeyNames),
-            _ControlDefinition('harmonizer_scale', 'SCALE', 0, 5, 5, '',
-                labels: harmonizerScaleNames),
-            _ControlDefinition('harmonizer_interval', 'INTERVAL', -7, 7, 14, '',
-                labels: harmonizerIntervalNames),
-            _ControlDefinition('harmonizer_mix', 'HARMONY', 0, 1, 20, '%',
-                percent: true),
-          ],
-      };
+  List<_ControlDefinition> get _controls =>
+      _effectControlDefinitions(widget.effect);
 
   Future<void> _learnDehiss() async {
     final learn = widget.onLearn;
@@ -17176,3 +17298,100 @@ class DeviceAuth {
   final int expiresIn;
   final int interval;
 }
+
+/// A pedal's controls, as its panel shows them (the command bar's preview
+/// uses the same list).
+List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
+    switch (effect) {
+      EffectKind.gate => const [
+          _ControlDefinition(
+              'gate_threshold_db', 'THRESHOLD', -120, -10, 110, 'dB'),
+          // How far a ringing note may fade below THRESHOLD before closing.
+          _ControlDefinition(
+              'gate_hysteresis_db', 'HYSTERESIS', 0, 30, 30, 'dB'),
+          _ControlDefinition('gate_hold_ms', 'HOLD', 0, 500, 100, 'ms'),
+          _ControlDefinition('gate_release_ms', 'RELEASE', 5, 1000, 199, 'ms'),
+          _ControlDefinition('gate_range_db', 'REDUCTION', 0, 90, 90, 'dB'),
+        ],
+      EffectKind.dehiss => const [
+          _ControlDefinition(
+              'dehiss_threshold_db', 'THRESHOLD', -100, -30, 70, 'dB'),
+          _ControlDefinition(
+              'dehiss_frequency_hz', 'ABOVE', 1500, 8000, 65, 'Hz',
+              logarithmic: true),
+          _ControlDefinition('dehiss_range_db', 'REDUCTION', 0, 40, 40, 'dB'),
+        ],
+      EffectKind.demud => const [
+          _ControlDefinition(
+              'demud_threshold_db', 'THRESHOLD', -12, 6, 36, 'dB'),
+          _ControlDefinition('demud_frequency_hz', 'FREQ', 120, 500, 60, 'Hz',
+              logarithmic: true),
+          _ControlDefinition('demud_range_db', 'MAX CUT', 0, 12, 12, 'dB'),
+        ],
+      EffectKind.compressor => const [
+          _ControlDefinition(
+              'compressor_threshold_db', 'THRESHOLD', -48, 0, 48, 'dB'),
+          _ControlDefinition('compressor_ratio', 'RATIO', 1, 20, 38, ':1'),
+          _ControlDefinition('compressor_attack_ms', 'ATTACK', .5, 50, 99, 'ms',
+              logarithmic: true),
+          _ControlDefinition(
+              'compressor_release_ms', 'RELEASE', 30, 500, 94, 'ms',
+              logarithmic: true),
+          _ControlDefinition('compressor_mix', 'MIX', 0, 1, 20, '%',
+              percent: true),
+          _ControlDefinition('compressor_level_db', 'LEVEL', -12, 24, 36, 'dB'),
+        ],
+      EffectKind.eq => const [
+          _ControlDefinition('eq_low_db', 'LOW', -12, 12, 48, 'dB'),
+          _ControlDefinition('eq_mid_db', 'MID', -12, 12, 48, 'dB'),
+          _ControlDefinition('eq_high_db', 'HIGH', -12, 12, 48, 'dB'),
+        ],
+      EffectKind.chorus => const [
+          _ControlDefinition('chorus_rate_hz', 'RATE', 0.05, 8, 40, 'Hz'),
+          _ControlDefinition('chorus_depth', 'DEPTH', 0, 1, 20, '%',
+              percent: true),
+          _ControlDefinition('chorus_mix', 'MIX', 0, 1, 20, '%', percent: true),
+        ],
+      EffectKind.flanger => const [
+          _ControlDefinition('flanger_rate_hz', 'RATE', .05, 5, 40, 'Hz'),
+          _ControlDefinition('flanger_depth', 'DEPTH', 0, 1, 20, '%',
+              percent: true),
+          _ControlDefinition('flanger_feedback', 'FEEDBACK', -.85, .85, 34, '%',
+              percent: true),
+          _ControlDefinition('flanger_mix', 'MIX', 0, 1, 20, '%',
+              percent: true),
+        ],
+      EffectKind.tremolo => const [
+          _ControlDefinition('tremolo_rate_hz', 'RATE', .1, 18, 55, 'Hz'),
+          _ControlDefinition('tremolo_depth', 'DEPTH', 0, 1, 20, '%',
+              percent: true),
+        ],
+      EffectKind.octaver => const [
+          _ControlDefinition('octaver_mix', 'OCTAVE MIX', 0, 1, 20, '%',
+              percent: true),
+        ],
+      EffectKind.delay => const [
+          _ControlDefinition('delay_time_ms', 'TIME', 20, 1800, 89, 'ms'),
+          _ControlDefinition('delay_feedback', 'FEEDBACK', 0, .92, 23, '%',
+              percent: true),
+          _ControlDefinition('delay_mix', 'MIX', 0, 1, 20, '%', percent: true),
+          _ControlDefinition('delay_duck', 'DUCK', 0, 1, 20, '%',
+              percent: true),
+        ],
+      EffectKind.reverb => const [
+          _ControlDefinition('reverb_decay_seconds', 'DECAY', .3, 12, 47, 's'),
+          _ControlDefinition('reverb_mix', 'MIX', 0, 1, 20, '%', percent: true),
+          _ControlDefinition('reverb_duck', 'DUCK', 0, 1, 20, '%',
+              percent: true),
+        ],
+      EffectKind.harmonizer => const [
+          _ControlDefinition('harmonizer_key', 'KEY', 0, 11, 11, '',
+              labels: scaleKeyNames),
+          _ControlDefinition('harmonizer_scale', 'SCALE', 0, 5, 5, '',
+              labels: harmonizerScaleNames),
+          _ControlDefinition('harmonizer_interval', 'INTERVAL', -7, 7, 14, '',
+              labels: harmonizerIntervalNames),
+          _ControlDefinition('harmonizer_mix', 'HARMONY', 0, 1, 20, '%',
+              percent: true),
+        ],
+    };

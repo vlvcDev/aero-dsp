@@ -243,11 +243,14 @@ class _RailToggleChipState extends State<RailToggleChip> {
 /// One cell of the deck's control row: a fixed width, or a share of the
 /// leftover width (never narrower than [minWidth]).
 class _DeckCell {
-  const _DeckCell(this.child, {this.flex = 1, this.minWidth = 78, this.fixed});
+  _DeckCell(this.child, {this.flex = 1, this.minWidth = 78, this.fixed});
   final Widget child;
   final int flex;
   final double minWidth;
   final double? fixed;
+
+  /// The controls this cell shows.
+  Set<String> keys = const {};
 }
 
 /// The deck's control row. Each parameter gets the control that fits it:
@@ -263,7 +266,11 @@ class _DeckKnobBank extends StatelessWidget {
     required this.onChangeEnd,
     this.onToggle,
     this.meters,
+    this.highlight = const {},
   });
+
+  /// Controls to mark (the command bar's preview of a change).
+  final Set<String> highlight;
 
   final List<_ControlDefinition> controls;
   final Map<String, double> values;
@@ -315,7 +322,17 @@ class _DeckKnobBank extends StatelessWidget {
   List<_DeckCell> _cells() {
     final cells = <_DeckCell>[];
     final used = <String>{};
+    // Each iteration adds at most one cell; it shows the keys it used.
+    var mark = 0;
+    var had = <String>{};
+    void settle() {
+      if (cells.length > mark) cells[mark].keys = used.difference(had);
+      mark = cells.length;
+      had = used.toSet();
+    }
+
     for (final c in controls) {
+      settle();
       final key = c.keyName;
       if (used.contains(key)) continue;
       used.add(key);
@@ -452,7 +469,27 @@ class _DeckKnobBank extends StatelessWidget {
         onToggle: _toggles(c) ? () => onToggle!(c) : null,
       )));
     }
-    return cells;
+    settle();
+    if (highlight.isEmpty) return cells;
+    return [
+      for (final cell in cells)
+        if (cell.keys.any(highlight.contains))
+          (_DeckCell(
+            DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: LostChrome.electric, width: 2),
+              ),
+              child: cell.child,
+            ),
+            flex: cell.flex,
+            minWidth: cell.minWidth,
+            fixed: cell.fixed,
+          )..keys = cell.keys)
+        else
+          cell,
+    ];
   }
 
   @override

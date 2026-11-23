@@ -1,6 +1,6 @@
 # Command bar: plan
 
-Status: plan, not started.
+Status: milestones 1–2 started. The bar, navigation, pedal on/off and "pedal control value" commands with a preview on the pedal's own controls are in `apps/pedal_ui/lib/command_bar.dart`. Still to come: the amp, drive and cab controls, presets, studio actions, the coverage test, and undo labels.
 
 Press **/** anywhere in AERO>>DSP to open a search bar that reaches everything:
 - **screens**, e.g. "chords", "advanced", "studio";
