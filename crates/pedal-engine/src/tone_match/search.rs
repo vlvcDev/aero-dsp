@@ -10,27 +10,42 @@
 //! 1. **Tails**: reverb and delay starting values, from comparing the
 //!    target's clean stops with a small table of reverb and delay tails
 //!    rendered through the engine.
-//! 2. **Captures**: every amp capture at three input levels, lite size, with a
+//! 2. **Captures**: every amp capture at two input levels, lite size, with a
 //!    neutral cab, each snippet's first [`SearchOptions::screen_seconds`]. The
 //!    render is EQ-matched to the target before scoring, so the score asks
 //!    "how close can this capture get once cab and EQ are fitted?"
 //!    (distortion, flatness, dynamics, fine spectrum), plus a little of the
-//!    raw spectrum. The best amps are tried again between the levels and with
-//!    TIGHT; drive captures go in front of the best amps and are kept when
-//!    they clearly beat the amp alone.
+//!    raw spectrum. Near-identical captures are grouped into **families**
+//!    ([`cluster`], on these renders). The best families' best members are
+//!    screened with the front of the rig (other levels, TIGHT, a compressor),
+//!    drive captures go in front of the best (full or blended) and are kept
+//!    when they clearly beat the amp alone, and every member of the best
+//!    families is tried at its family's best settings. One capture per
+//!    family is kept.
 //! 3. **Cab + EQ**: each kept capture is recorded once (Tone Lab's capture
 //!    views). For every cab, the tone stack, cab cuts and amp EQ are fitted on
 //!    the stored capture output's spectrum (all linear), and the best cabs are
 //!    rendered exactly from the view.
-//! 4. **Refine**: settings before the capture (input trim, TIGHT, compressor,
-//!    drive level) by grids, each point a new recording; CMA-ES over the
-//!    settings after the capture (tone stack, amp EQ, cab cuts, reverb,
-//!    delay), every evaluation a replay of the stored output.
-//! 5. **Choose**: the best few, each with a different amp capture.
+//! 4. **Refine**: reverb and delay only on evidence ([`super::evidence`]);
+//!    then, for the finalists, the settings before the capture (input trim,
+//!    TIGHT, compressor threshold, ratio, attack and release, and the drive's
+//!    gain, blend and level) **jointly**, by a pattern search on a lattice of
+//!    cached screening renders, the best points verified by full recordings;
+//!    then CMA-ES over the settings after the capture (tone stack, amp EQ,
+//!    cab cuts, reverb, delay), every evaluation a replay of the stored
+//!    output. Extreme trims and drive gains carry a cost ([`Pre::prior`]).
+//! 5. **Choose**: the best few, each from a different family.
+//!
+//! Every render here uses the offline convolver layout
+//! ([`crate::convolution::offline`]): the same audio to float rounding, at a
+//! fraction of the cost for long cab IRs.
 
 use super::{
     BANDS, Features, Mode, Parts, RATE, Score, Snippet, WEIGHTS_EXACT, WEIGHTS_REPLAYED,
-    band_levels, bands, candidate_tail, cmaes::Cmaes, score_features, tail_distance,
+    band_levels, bands, candidate_tail,
+    cmaes::Cmaes,
+    evidence::{EffectEvidence, TAIL_EXCESS_DB, effect_evidence},
+    score_features, tail_distance,
 };
 use crate::{
     EngineState, capture_info,
@@ -39,6 +54,7 @@ use crate::{
 };
 use rustfft::{FftPlanner, num_complex::Complex32};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -170,8 +186,12 @@ pub struct SearchOptions {
     pub screen_levels_db: Vec<f32>,
     /// Captures kept after stage 2 (each a different amp).
     pub keep: usize,
-    /// Drives are tried in front of this many of the best amps (0: never).
+    /// Every drive is tried in front of this many of the best families'
+    /// best members (0: no drives).
     pub drive_amps: usize,
+    /// The best drive settings found there are also tried in front of the
+    /// next this many families' best members.
+    pub drive_spread: usize,
     /// A drive is kept when it beats its amp alone by this much (stage 2
     /// score), and by [`SearchOptions::drive_margin_share`] of it.
     pub drive_margin: f64,
@@ -179,8 +199,8 @@ pub struct SearchOptions {
     /// Cabs rendered exactly per capture in stage 3, after the estimate.
     pub cabs_verified: usize,
     /// CMA-ES evaluations per candidate: every kept capture gets
-    /// `refine_first`, the best [`SearchOptions::results`] then get the rest
-    /// of `refine_evaluations`.
+    /// `refine_first` (0: none), the best [`SearchOptions::results`] then get
+    /// the rest of `refine_evaluations`.
     pub refine_first: usize,
     pub refine_evaluations: usize,
     /// CMA-ES's starting step, as a share of each control's range.
@@ -188,9 +208,20 @@ pub struct SearchOptions {
     /// CMA-ES evaluates with the short (64 ms) cab IR, twice as fast; its
     /// best point is then rendered exactly.
     pub fast_refine: bool,
-    /// Stage 2 tries this many of the best amps again at their level ±4.5 dB.
+    /// Stage 2 tries the best member of this many of the best families again
+    /// at its level ±4.5 dB, with TIGHT, and with a compressor.
     pub level_refine: usize,
-    /// Candidates returned, each with a different amp capture.
+    /// Two captures are in the same family when their stage 2 renders are
+    /// within this share of the median distance between two captures (the
+    /// score without its tail, after EQ matching, averaged over the levels;
+    /// complete linkage). Relative, as the distances scale with the take.
+    pub family_distance: f64,
+    /// Rounds of the joint search of the settings before the capture (each
+    /// round tries the best point's neighbours on the lattice).
+    pub front_rounds: usize,
+    /// The best points of that search verified by full recordings.
+    pub front_verified: usize,
+    /// Candidates returned, each from a different family.
     pub results: usize,
     /// Keep the base state's gate, DE-MUD and DEHISS (the player's cleanup
     /// for their own guitar); otherwise they are switched off.
@@ -202,21 +233,25 @@ impl Default for SearchOptions {
     fn default() -> Self {
         Self {
             mode: Mode::Replayed,
-            threads: 16,
+            threads: 6,
             preroll_seconds: 1.0,
             screen_seconds: 1.5,
             screen_preroll_seconds: 0.25,
-            screen_levels_db: vec![-9.0, 0.0, 9.0],
-            keep: 5,
+            screen_levels_db: vec![-6.0, 6.0],
+            keep: 6,
             drive_amps: 2,
+            drive_spread: 20,
             drive_margin: 0.3,
             drive_margin_share: 0.08,
             cabs_verified: 3,
-            refine_first: 60,
-            refine_evaluations: 300,
+            refine_first: 0,
+            refine_evaluations: 200,
             refine_sigma: 0.04,
             fast_refine: true,
-            level_refine: 12,
+            level_refine: 20,
+            family_distance: FAMILY_DISTANCE,
+            front_rounds: 3,
+            front_verified: 2,
             results: 3,
             keep_cleanup: true,
             seed: 0x70AE_3A7C,
@@ -269,13 +304,30 @@ pub struct TailEstimate {
     pub none_distance: f64,
 }
 
-/// One stage 2 result.
+/// One stage 2 result: an amp capture at its best settings.
 #[derive(Clone, Debug, Serialize)]
 pub struct Screened {
     pub capture: String,
     pub drive: Option<String>,
     pub trim_db: f32,
+    /// The settings before the amp in a line ("TIGHT 180 Hz, compressor
+    /// ...", empty if none).
+    pub front: String,
+    /// Stage 2 score plus [`Pre::prior`].
     pub score: f64,
+    /// Index into [`SearchReport::families`].
+    pub family: usize,
+}
+
+/// A family of near-identical captures (stage 2).
+#[derive(Clone, Debug, Serialize)]
+pub struct Family {
+    /// Capture names, best first.
+    pub members: Vec<String>,
+    /// Its best member's stage 2 score.
+    pub score: f64,
+    /// Kept for stage 3.
+    pub shortlisted: bool,
 }
 
 /// One rig found.
@@ -288,6 +340,8 @@ pub struct Candidate {
     pub capture: String,
     pub drive: Option<String>,
     pub cab: Option<String>,
+    /// Index into [`SearchReport::families`].
+    pub family: usize,
     /// The settings in a line.
     pub summary: String,
     /// The candidate against the target in Tone Lab's words.
@@ -311,8 +365,13 @@ pub struct SearchReport {
     /// Best first.
     pub candidates: Vec<Candidate>,
     pub tails: TailEstimate,
-    /// Stage 2, best first (each capture at its best level).
+    /// The evidence for reverb and delay (the best rig rendered dry against
+    /// the target); effects are only switched on with it.
+    pub evidence: EffectEvidence,
+    /// Stage 2, best first (each amp capture at its best settings).
     pub screened: Vec<Screened>,
+    /// Stage 2's families, best first.
+    pub families: Vec<Family>,
     /// Drive + amp pairs that beat the amp alone in stage 2.
     pub drives_kept: usize,
     /// Seconds per stage.
@@ -325,16 +384,57 @@ pub struct SearchReport {
 
 // ---------------------------------------------------------------- internals
 
+/// The compressor settings the search controls (its make-up, level and mix
+/// stay the base state's).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Compression {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+}
+
 /// Settings before the captures: changing any of them needs a new recording.
 #[derive(Clone, Debug, PartialEq)]
 struct Pre {
     amp: usize,
     drive: Option<usize>,
     trim_db: f32,
+    /// The drive pedal's gain, blend (1 = all pedal) and output level.
     drive_db: f32,
+    drive_mix: f32,
+    drive_level_db: f32,
     tight_hz: f32,
-    /// (threshold dB, ratio)
-    compressor: Option<(f32, f32)>,
+    compressor: Option<Compression>,
+}
+
+impl Pre {
+    fn plain(amp: usize, trim_db: f32) -> Self {
+        Self {
+            amp,
+            drive: None,
+            trim_db,
+            drive_db: 0.0,
+            drive_mix: 1.0,
+            drive_level_db: 0.0,
+            tight_hz: 0.0,
+            compressor: None,
+        }
+    }
+
+    /// What extreme gains cost (added to the score wherever the search
+    /// compares rigs; the reported scores stay exact): input trims beyond
+    /// ±[`TRIM_FREE_DB`] and drive gains or levels beyond ±12 dB. A big trim
+    /// can imitate compression or a drive; it now has to clearly help.
+    fn prior(&self) -> f64 {
+        let beyond = |value: f32, free: f32| f64::from((value.abs() - free).max(0.0));
+        TRIM_COST_PER_DB * beyond(self.trim_db, TRIM_FREE_DB)
+            + if self.drive.is_some() {
+                TRIM_COST_PER_DB * (beyond(self.drive_db, 12.0) + beyond(self.drive_level_db, 12.0))
+            } else {
+                0.0
+            }
+    }
 }
 
 /// Settings after the amp capture: answered by replaying its stored output.
@@ -387,9 +487,6 @@ impl Layout {
 /// and the exact score of the render.
 type Recording = (Arc<Views>, Arc<Vec<Vec<f64>>>, Score);
 
-/// A named set of variants of the settings before the capture.
-type PrePhase<'a> = (&'a str, &'a dyn Fn(&Work) -> Vec<Pre>);
-
 /// A candidate under refinement.
 #[derive(Clone)]
 struct Work {
@@ -399,6 +496,34 @@ struct Work {
     /// Power spectrum of the amp capture's output per snippet.
     spectra: Arc<Vec<Vec<f64>>>,
     score: Score,
+    /// Its stage 2 family.
+    family: usize,
+}
+
+impl Work {
+    /// What the search minimizes: the exact score plus the prior.
+    fn cost(&self) -> f64 {
+        self.score.total + self.pre.prior()
+    }
+}
+
+/// One amp capture's best stage 2 result.
+#[derive(Clone)]
+struct Entry {
+    pre: Pre,
+    cost: f64,
+}
+
+/// Stage 2's outcome.
+struct Screening {
+    /// Per amp (the order of `Library::amps`).
+    entries: Vec<Entry>,
+    /// Indices into `entries`, each family best member first, best family
+    /// first.
+    families: Vec<Vec<usize>>,
+    /// Families kept (indices into `families`).
+    shortlist: Vec<usize>,
+    drives_kept: usize,
 }
 
 struct Search<'a> {
@@ -418,6 +543,288 @@ struct Search<'a> {
 }
 
 const CANCELLED: &str = "cancelled";
+
+/// Default [`SearchOptions::family_distance`]: on the dev takes, 0.2 of the
+/// median groups the APP 5153 channels' near-identical settings and the ENGL
+/// E530 variants, and nothing across different amps; 0.25 starts to.
+pub const FAMILY_DISTANCE: f64 = 0.2;
+/// Trims within ±this are free; beyond, each dB costs [`TRIM_COST_PER_DB`].
+const TRIM_FREE_DB: f32 = 6.0;
+const TRIM_COST_PER_DB: f64 = 0.03;
+/// The compressor stage 2 tries (on the lattice of the joint search).
+const SCREEN_COMPRESSION: Compression = Compression {
+    threshold_db: -30.0,
+    ratio: 6.0,
+    attack_ms: 4.0,
+    release_ms: 120.0,
+};
+/// A blended drive's mix in stage 2.
+const SCREEN_DRIVE_MIX: f32 = 0.3;
+/// Drive settings spread to the next families in stage 2.
+const SPREAD_DRIVES: usize = 3;
+/// Default reverb and delay when the evidence shows one but the tails gave
+/// no estimate: (decay s, mix), (feedback, mix).
+const DEFAULT_REVERB: (f32, f32) = (2.0, 0.2);
+const DEFAULT_DELAY: (f32, f32) = (0.3, 0.2);
+
+/// Renders through the rig with the offline convolver layout.
+fn render(state: &EngineState, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
+    crate::convolution::offline(|| tone_lab::render(state, Capture::Run, Capture::Run, input))
+}
+
+fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), String> {
+    crate::convolution::offline(|| tone_lab::record(state, input))
+}
+
+fn replay(state: &EngineState, views: &Views, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
+    crate::convolution::offline(|| tone_lab::replay_with(state, views, input))
+}
+
+/// Complete-linkage clustering of `0..n`: groups in which every two members
+/// are within `threshold` (`distance` must be symmetric; NaN counts as
+/// infinitely far). Each group sorted, groups in order of their first member.
+pub fn cluster(
+    n: usize,
+    distance: impl Fn(usize, usize) -> f64,
+    threshold: f64,
+) -> Vec<Vec<usize>> {
+    let mut link: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    let d = if i == j {
+                        0.0
+                    } else {
+                        distance(i.min(j), i.max(j))
+                    };
+                    if d.is_nan() { f64::INFINITY } else { d }
+                })
+                .collect()
+        })
+        .collect();
+    let mut groups: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    let mut alive = vec![true; n];
+    loop {
+        let mut best: Option<(usize, usize, f64)> = None;
+        for a in (0..n).filter(|&a| alive[a]) {
+            for b in (a + 1..n).filter(|&b| alive[b]) {
+                let d = link[a][b];
+                if d <= threshold && best.is_none_or(|(_, _, e)| d < e) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+        let Some((a, b, _)) = best else { break };
+        let moved = std::mem::take(&mut groups[b]);
+        groups[a].extend(moved);
+        alive[b] = false;
+        for c in (0..n).filter(|&c| alive[c] && c != a) {
+            let d = link[a][c].max(link[b][c]);
+            link[a][c] = d;
+            link[c][a] = d;
+        }
+    }
+    let mut out: Vec<Vec<usize>> = groups
+        .into_iter()
+        .zip(alive)
+        .filter(|(_, alive)| *alive)
+        .map(|(mut g, _)| {
+            g.sort_unstable();
+            g
+        })
+        .collect();
+    out.sort_by_key(|g| g[0]);
+    out
+}
+
+// ------------------------------------------------------------ the lattice
+
+/// The lattice the joint search of the settings before the capture moves on.
+/// Dimensions: 0 trim (1.5 dB steps), 1 TIGHT, 2 compressor ratio (0 = off),
+/// 3 threshold (3 dB steps from −48), 4 attack, 5 release, 6 drive gain
+/// (3 dB steps), 7 drive mix, 8 drive level (3 dB steps).
+const LATTICE_TIGHT: [f32; 6] = [0.0, 100.0, 140.0, 180.0, 230.0, 280.0];
+const LATTICE_RATIO: [f32; 9] = [1.0, 1.5, 2.0, 3.0, 4.5, 6.0, 9.0, 14.0, 20.0];
+const LATTICE_ATTACK: [f32; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+const LATTICE_RELEASE: [f32; 5] = [40.0, 70.0, 120.0, 200.0, 350.0];
+const LATTICE_MIX: [f32; 6] = [0.1, 0.2, 0.3, 0.5, 0.7, 1.0];
+/// Inclusive index ranges per dimension.
+const LATTICE_RANGE: [(i32, i32); 9] = [
+    (-16, 16),
+    (0, LATTICE_TIGHT.len() as i32 - 1),
+    (0, LATTICE_RATIO.len() as i32 - 1),
+    (0, 14),
+    (0, LATTICE_ATTACK.len() as i32 - 1),
+    (0, LATTICE_RELEASE.len() as i32 - 1),
+    (-8, 8),
+    (0, LATTICE_MIX.len() as i32 - 1),
+    (-8, 8),
+];
+/// The compressor and drive dimensions' values when they are off.
+const LATTICE_IDLE: [i32; 9] = [0, 0, 0, 6, 3, 2, 0, 5, 0];
+
+fn nearest(table: &[f32], value: f32, log: bool) -> i32 {
+    let key = |v: f32| if log { v.max(1e-3).ln() } else { v };
+    (0..table.len())
+        .min_by(|&a, &b| {
+            (key(table[a]) - key(value))
+                .abs()
+                .total_cmp(&(key(table[b]) - key(value)).abs())
+        })
+        .unwrap_or(0) as i32
+}
+
+/// A point of the lattice for one amp (and drive).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Point {
+    amp: usize,
+    drive: Option<usize>,
+    x: [i32; 9],
+}
+
+impl Point {
+    /// The nearest point to `pre`.
+    fn snap(pre: &Pre) -> Self {
+        let step = |v: f32, s: f32, d: usize| {
+            ((v / s).round() as i32).clamp(LATTICE_RANGE[d].0, LATTICE_RANGE[d].1)
+        };
+        let mut x = LATTICE_IDLE;
+        x[0] = step(pre.trim_db, 1.5, 0);
+        x[1] = nearest(&LATTICE_TIGHT, pre.tight_hz, false);
+        if let Some(c) = pre.compressor {
+            x[2] = nearest(&LATTICE_RATIO[1..], c.ratio, true) + 1;
+            x[3] = step(c.threshold_db + 48.0, 3.0, 3);
+            x[4] = nearest(&LATTICE_ATTACK, c.attack_ms, true);
+            x[5] = nearest(&LATTICE_RELEASE, c.release_ms, true);
+        }
+        if pre.drive.is_some() {
+            x[6] = step(pre.drive_db, 3.0, 6);
+            x[7] = nearest(&LATTICE_MIX, pre.drive_mix, false);
+            x[8] = step(pre.drive_level_db, 3.0, 8);
+        }
+        Self {
+            amp: pre.amp,
+            drive: pre.drive,
+            x,
+        }
+        .normalized()
+    }
+
+    /// Idle dimensions at their idle values, so equal rigs are equal points.
+    fn normalized(mut self) -> Self {
+        for (x, (low, high)) in self.x.iter_mut().zip(LATTICE_RANGE) {
+            *x = (*x).clamp(low, high);
+        }
+        if self.x[2] == 0 {
+            self.x[3..6].copy_from_slice(&LATTICE_IDLE[3..6]);
+        }
+        if self.drive.is_none() {
+            self.x[6..9].copy_from_slice(&LATTICE_IDLE[6..9]);
+        }
+        self
+    }
+
+    fn pre(&self) -> Pre {
+        let x = &self.x;
+        Pre {
+            amp: self.amp,
+            drive: self.drive,
+            trim_db: 1.5 * x[0] as f32,
+            drive_db: 3.0 * x[6] as f32,
+            drive_mix: LATTICE_MIX[x[7] as usize],
+            drive_level_db: 3.0 * x[8] as f32,
+            tight_hz: LATTICE_TIGHT[x[1] as usize],
+            compressor: (x[2] > 0).then(|| Compression {
+                threshold_db: -48.0 + 3.0 * x[3] as f32,
+                ratio: LATTICE_RATIO[x[2] as usize],
+                attack_ms: LATTICE_ATTACK[x[4] as usize],
+                release_ms: LATTICE_RELEASE[x[5] as usize],
+            }),
+        }
+    }
+
+    fn moved(&self, changes: &[(usize, i32)]) -> Option<Self> {
+        let mut p = *self;
+        for &(d, by) in changes {
+            p.x[d] += by;
+            if !(LATTICE_RANGE[d].0..=LATTICE_RANGE[d].1).contains(&p.x[d]) {
+                return None;
+            }
+        }
+        let p = p.normalized();
+        (p != *self).then_some(p)
+    }
+
+    /// One step along each active dimension, and the coupled steps of the
+    /// trim with the compressor's ratio and threshold, and with the drive's
+    /// level (each pair trades level into the amp against compression or
+    /// drive, so one at a time would stall).
+    fn neighbours(&self) -> Vec<Self> {
+        let mut dims = vec![0, 1, 2];
+        let on = self.x[2] > 0;
+        if on {
+            dims.extend([3, 4, 5]);
+        }
+        if self.drive.is_some() {
+            dims.extend([6, 7, 8]);
+        }
+        let mut out: Vec<Self> = Vec::new();
+        let mut push = |p: Option<Self>| {
+            if let Some(p) = p
+                && !out.contains(&p)
+            {
+                out.push(p);
+            }
+        };
+        for &d in &dims {
+            push(self.moved(&[(d, -1)]));
+            push(self.moved(&[(d, 1)]));
+        }
+        for (a, b) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            push(self.moved(&[(2, a), (0, b)]));
+            if on {
+                push(self.moved(&[(3, a), (0, b)]));
+            }
+        }
+        if self.drive.is_some() {
+            push(self.moved(&[(8, 1), (0, -1)]));
+            push(self.moved(&[(8, -1), (0, 1)]));
+        }
+        out
+    }
+
+    /// Where the joint search starts: this point, and the compressor off or
+    /// at four settings, each with the trim at −3, 0 and +3 dB (compression
+    /// changes the level into the amp, so the trim moves with it); without
+    /// the drive, if there is one.
+    fn seeds(&self) -> Vec<Self> {
+        let mut out = vec![*self];
+        let mut push = |p: Self| {
+            let p = p.normalized();
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        };
+        for (ratio, threshold) in [(0, 6), (3, 4), (3, 8), (6, 4), (6, 8)] {
+            for trim in [0, -2, 2] {
+                let mut p = *self;
+                p.x[2] = ratio;
+                p.x[3] = threshold;
+                p.x[0] = (p.x[0] + trim).clamp(LATTICE_RANGE[0].0, LATTICE_RANGE[0].1);
+                push(p);
+            }
+        }
+        if self.drive.is_some() {
+            for trim in [0, 2] {
+                let mut p = *self;
+                p.drive = None;
+                p.x[0] = (p.x[0] + trim).clamp(LATTICE_RANGE[0].0, LATTICE_RANGE[0].1);
+                push(p);
+            }
+        }
+        out
+    }
+}
 
 /// Stage 2: the raw (un-EQ-matched) spectrum counts this much against the
 /// EQ-matched score.
@@ -572,12 +979,16 @@ fn mean_abs(a: &[f32], b: &[f32]) -> f64 {
     mean(a.iter().zip(b).map(|(x, y)| f64::from((x - y).abs())))
 }
 
-/// The score's total without its tail part (stage 2 renders excerpts).
-fn total_without_tail(parts: &Parts, mode: Mode) -> f64 {
-    let weights = match mode {
+fn weights(mode: Mode) -> [f64; 7] {
+    match mode {
         Mode::Exact => WEIGHTS_EXACT,
         Mode::Replayed => WEIGHTS_REPLAYED,
-    };
+    }
+}
+
+/// The score's total without its tail part (stage 2 renders excerpts).
+fn total_without_tail(parts: &Parts, mode: Mode) -> f64 {
+    let weights = weights(mode);
     parts
         .to_array()
         .iter()
@@ -752,6 +1163,18 @@ impl<'a> Search<'a> {
     }
 
     fn mark(&self, step: &str, works: &[Work]) {
+        if std::env::var_os("TONEMATCH_DEBUG").is_some() {
+            for w in works {
+                eprintln!(
+                    "{step}: {} {:.2} (prior {:.2}) parts {:.2?} | {}",
+                    self.library.captures[w.pre.amp].name,
+                    w.score.total,
+                    w.pre.prior(),
+                    w.score.parts.to_array(),
+                    summary(&self.state(&w.pre, &w.post))
+                );
+            }
+        }
         let best = works
             .iter()
             .map(|w| w.score.total)
@@ -782,14 +1205,18 @@ impl<'a> Search<'a> {
         if let Some(d) = pre.drive {
             s.pre_model = Some(lib[d].path.clone());
             s.pedal_drive_db = pre.drive_db;
+            s.pedal_mix = pre.drive_mix;
+            s.pedal_level_db = pre.drive_level_db;
         }
         s.input_trim_db = pre.trim_db;
         s.amp_tight_hz = pre.tight_hz;
-        if let Some((threshold, ratio)) = pre.compressor {
+        if let Some(c) = pre.compressor {
             s.compressor_enabled = true;
             s.compressor_visible = true;
-            s.compressor_threshold_db = threshold;
-            s.compressor_ratio = ratio;
+            s.compressor_threshold_db = c.threshold_db;
+            s.compressor_ratio = c.ratio;
+            s.compressor_attack_ms = c.attack_ms;
+            s.compressor_release_ms = c.release_ms;
         }
         match post.cab {
             Some(c) => {
@@ -879,7 +1306,7 @@ impl<'a> Search<'a> {
         let distance = |effects: &Effects| -> Result<f64, String> {
             let mut s = self.neutral.clone();
             apply_effects(&mut s, effects);
-            let output = tone_lab::render(&s, Capture::Run, Capture::Run, &burst)?;
+            let output = render(&s, &burst)?;
             self.count(|c| c.other += 1);
             let f = Features::analyze(&super::downmix(&output));
             let tail = candidate_tail(&f.envelope_db, stop, 0.0);
@@ -954,25 +1381,26 @@ impl<'a> Search<'a> {
             effects: Effects::default(),
         };
         let mut s = self.state(pre, &post);
-        // Fast and plain: lite captures, the short IR, no cleanup.
+        // Fast: lite captures, the short IR. The cleanup stays as in every
+        // exact render: DEHISS and the gate change the tone with the level,
+        // which is what the distortion profile measures (milestone 2 screened
+        // without them, and the true rig often screened worse than a dozen
+        // others).
         s.render_nam_quality = 0;
         s.render_quality_profile = 0;
-        s.gate_enabled = false;
-        s.demud_enabled = false;
-        s.dehiss_enabled = false;
         s
     }
 
-    /// Stage 2 score of one rig on the excerpts.
-    fn screen(&self, pre: &Pre, neutral_cab: Option<usize>) -> f64 {
-        let state = self.screen_state(pre, neutral_cab);
-        let Ok(output) = tone_lab::render(
-            &state,
-            Capture::Run,
-            Capture::Run,
-            &self.screen_layout.input,
-        ) else {
-            return f64::INFINITY;
+    /// Stage 2 cost of one rig on the excerpts (score plus [`Pre::prior`]),
+    /// and, if `keep`, its EQ-matched features (compact) for the families.
+    fn screen(&self, pre: &Pre, neutral_cab: Option<usize>, keep: bool) -> (f64, Vec<Features>) {
+        self.screen_rendered(&self.screen_state(pre, neutral_cab), pre.prior(), keep)
+    }
+
+    /// [`Self::screen`] for a rendered screening state and its prior.
+    fn screen_rendered(&self, state: &EngineState, prior: f64, keep: bool) -> (f64, Vec<Features>) {
+        let Ok(output) = render(state, &self.screen_layout.input) else {
+            return (f64::INFINITY, Vec::new());
         };
         self.count(|c| c.screens += 1);
         let mut planner = FftPlanner::new();
@@ -994,7 +1422,362 @@ impl<'a> Search<'a> {
             self.screen_targets.iter().zip(&candidate),
             self.options.mode,
         );
-        total_without_tail(&matched.parts, self.options.mode) + LOOSE_SPECTRUM * mean(raw)
+        let parts = total_without_tail(&matched.parts, self.options.mode);
+        let cost = parts + LOOSE_SPECTRUM * mean(raw) + prior;
+        let features = if keep {
+            candidate.into_iter().map(Features::compact).collect()
+        } else {
+            Vec::new()
+        };
+        (cost, features)
+    }
+
+    /// Screens `jobs` in parallel (costs only), reporting stage 2 progress
+    /// from `from` to `to`.
+    fn screen_all(
+        &self,
+        jobs: &[Pre],
+        neutral_cab: Option<usize>,
+        (from, to): (f32, f32),
+    ) -> Result<Vec<f64>, String> {
+        let done = AtomicUsize::new(0);
+        self.parallel(jobs.len(), |j| {
+            let cost = self.screen(&jobs[j], neutral_cab, false).0;
+            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if d.is_multiple_of(16) {
+                self.report(
+                    Stage::Captures,
+                    from + (to - from) * d as f32 / jobs.len() as f32,
+                );
+            }
+            cost
+        })
+    }
+
+    /// Stage 2: amps alone at the screening levels; families; the best
+    /// families' best members with the front of the rig; drives in front of
+    /// the best; every member of the best families at its family's best
+    /// settings. See the module notes.
+    fn screen_captures(
+        &self,
+        amps: &[usize],
+        neutral_cab: Option<usize>,
+    ) -> Result<Screening, String> {
+        let o = self.options;
+        let levels = &o.screen_levels_db;
+        let jobs: Vec<Pre> = amps
+            .iter()
+            .flat_map(|&a| levels.iter().map(move |&l| Pre::plain(a, l)))
+            .collect();
+        let done = AtomicUsize::new(0);
+        let results = self.parallel(jobs.len(), |j| {
+            let r = self.screen(&jobs[j], neutral_cab, true);
+            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if d.is_multiple_of(16) {
+                self.report(Stage::Captures, 0.5 * d as f32 / jobs.len() as f32);
+            }
+            r
+        })?;
+        // Each amp at its best level, and its renders' features per level.
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut signatures: Vec<Vec<Vec<Features>>> = Vec::new();
+        let mut results = results.into_iter();
+        for &amp in amps {
+            let mut entry = Entry {
+                pre: Pre::plain(amp, levels[0]),
+                cost: f64::INFINITY,
+            };
+            let mut signature = Vec::new();
+            for &level in levels {
+                let (cost, features) = results.next().expect("one result per job");
+                if cost < entry.cost {
+                    entry = Entry {
+                        pre: Pre::plain(amp, level),
+                        cost,
+                    };
+                }
+                signature.push(features);
+            }
+            entries.push(entry);
+            signatures.push(signature);
+        }
+        // Families: the renders' distance after EQ matching, level by level.
+        let n = amps.len();
+        let rows = self.parallel(n, |i| {
+            (0..n)
+                .map(|j| {
+                    if j <= i {
+                        return 0.0;
+                    }
+                    let (a, b) = (&signatures[i], &signatures[j]);
+                    if a.iter().chain(b).any(|f| f.is_empty()) {
+                        return f64::INFINITY;
+                    }
+                    mean(a.iter().zip(b).map(|(x, y)| {
+                        let score = score_features(x.iter().zip(y), Mode::Replayed);
+                        total_without_tail(&score.parts, Mode::Replayed)
+                    }))
+                })
+                .collect::<Vec<f64>>()
+        })?;
+        drop(signatures);
+        let mut finite: Vec<f64> = (0..n)
+            .flat_map(|i| rows[i][i + 1..].iter().copied())
+            .filter(|d| d.is_finite())
+            .collect();
+        finite.sort_by(f64::total_cmp);
+        let typical = finite.get(finite.len() / 2).copied().unwrap_or(0.0);
+        let groups = cluster(
+            n,
+            |i, j| if i < j { rows[i][j] } else { rows[j][i] },
+            o.family_distance * typical,
+        );
+        let order = |entries: &[Entry], groups: Vec<Vec<usize>>| -> Vec<Vec<usize>> {
+            let mut groups: Vec<Vec<usize>> = groups
+                .into_iter()
+                .map(|mut g| {
+                    g.sort_by(|&a, &b| entries[a].cost.total_cmp(&entries[b].cost));
+                    g
+                })
+                .collect();
+            groups.sort_by(|a, b| entries[a[0]].cost.total_cmp(&entries[b[0]].cost));
+            groups
+        };
+        let mut families = order(&entries, groups);
+        if std::env::var_os("TONEMATCH_DEBUG").is_some() {
+            let q = |p: f64| {
+                finite
+                    .get(((finite.len() as f64 - 1.0) * p) as usize)
+                    .copied()
+            };
+            eprintln!(
+                "family distances: 1% {:?} 5% {:?} 10% {:?} 50% {:?}",
+                q(0.01),
+                q(0.05),
+                q(0.1),
+                q(0.5)
+            );
+            if let Some(path) = std::env::var_os("TONEMATCH_DEBUG_FAMILIES") {
+                let names: Vec<&str> = amps
+                    .iter()
+                    .map(|&a| self.library.captures[a].name.as_str())
+                    .collect();
+                let costs: Vec<f64> = entries.iter().map(|e| e.cost).collect();
+                let _ = std::fs::write(
+                    path,
+                    serde_json::json!({"names": names, "rows": rows, "costs": costs}).to_string(),
+                );
+            }
+            for f in &families {
+                let names: Vec<String> = f
+                    .iter()
+                    .map(|&e| self.library.captures[amps[e]].name.clone())
+                    .collect();
+                eprintln!("family {:.2}: {}", entries[f[0]].cost, names.join(" | "));
+            }
+        }
+        self.check()?;
+
+        // The best families' best members with the front of the rig.
+        let reps: Vec<usize> = families.iter().take(o.level_refine).map(|f| f[0]).collect();
+        let jobs: Vec<(usize, Pre)> = reps
+            .iter()
+            .flat_map(|&r| {
+                let p = entries[r].pre.clone();
+                let tight = SCREEN_TIGHT_HZ;
+                [
+                    Pre {
+                        trim_db: p.trim_db - 4.5,
+                        ..p.clone()
+                    },
+                    Pre {
+                        trim_db: p.trim_db + 4.5,
+                        ..p.clone()
+                    },
+                    Pre {
+                        tight_hz: tight,
+                        ..p.clone()
+                    },
+                    Pre {
+                        compressor: Some(SCREEN_COMPRESSION),
+                        ..p.clone()
+                    },
+                    Pre {
+                        compressor: Some(SCREEN_COMPRESSION),
+                        tight_hz: tight,
+                        ..p
+                    },
+                ]
+                .map(|pre| (r, pre))
+            })
+            .collect();
+        let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+        let costs = self.screen_all(&pres, neutral_cab, (0.5, 0.65))?;
+        for ((r, pre), cost) in jobs.into_iter().zip(costs) {
+            if cost < entries[r].cost {
+                entries[r] = Entry { pre, cost };
+            }
+        }
+        families = order(&entries, families);
+        self.check()?;
+
+        // Drives in front of the best families' best members: every drive
+        // at full mix (4.5 dB less into it), then the best three blended.
+        let drives = self.library.drives();
+        let mut drives_kept = 0;
+        if o.drive_amps > 0 && !drives.is_empty() {
+            let fronts: Vec<(usize, Entry)> = families
+                .iter()
+                .take(o.drive_amps)
+                .map(|f| (f[0], entries[f[0]].clone()))
+                .collect();
+            let jobs: Vec<(usize, Pre)> = fronts
+                .iter()
+                .flat_map(|(r, e)| {
+                    drives.iter().map(move |&d| {
+                        (
+                            *r,
+                            Pre {
+                                drive: Some(d),
+                                drive_db: 0.0,
+                                drive_mix: 1.0,
+                                drive_level_db: 0.0,
+                                trim_db: e.pre.trim_db - 4.5,
+                                ..e.pre.clone()
+                            },
+                        )
+                    })
+                })
+                .collect();
+            let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+            let costs = self.screen_all(&pres, neutral_cab, (0.65, 0.8))?;
+            let mut tried: Vec<(usize, Pre, f64)> = jobs
+                .into_iter()
+                .zip(costs)
+                .map(|((r, p), c)| (r, p, c))
+                .collect();
+            let blends: Vec<(usize, Pre)> = fronts
+                .iter()
+                .flat_map(|(r, e)| {
+                    let mut mine: Vec<&(usize, Pre, f64)> =
+                        tried.iter().filter(|(q, _, _)| q == r).collect();
+                    mine.sort_by(|a, b| a.2.total_cmp(&b.2));
+                    mine.into_iter()
+                        .take(3)
+                        .map(|(_, p, _)| {
+                            (
+                                *r,
+                                Pre {
+                                    drive_mix: SCREEN_DRIVE_MIX,
+                                    trim_db: e.pre.trim_db,
+                                    ..p.clone()
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let pres: Vec<Pre> = blends.iter().map(|(_, p)| p.clone()).collect();
+            let costs = self.screen_all(&pres, neutral_cab, (0.8, 0.85))?;
+            tried.extend(blends.into_iter().zip(costs).map(|((r, p), c)| (r, p, c)));
+            // The best drive settings found so far (drive, blend, gain into
+            // it relative to the amp's level), also in front of the next
+            // families' best members: an amp that needs a drive in front
+            // screens badly alone.
+            tried.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut spread: Vec<(Option<usize>, f32, f32)> = Vec::new();
+            for (r, p, _) in &tried {
+                let offset = p.trim_db - entries[*r].pre.trim_db;
+                let key = (p.drive, p.drive_mix, offset);
+                if !spread.contains(&key) {
+                    spread.push(key);
+                }
+                if spread.len() >= SPREAD_DRIVES {
+                    break;
+                }
+            }
+            let others: Vec<(usize, Entry)> = families
+                .iter()
+                .skip(o.drive_amps)
+                .take(o.drive_spread)
+                .map(|f| (f[0], entries[f[0]].clone()))
+                .collect();
+            let jobs: Vec<(usize, Pre)> = others
+                .iter()
+                .flat_map(|(r, e)| {
+                    spread.iter().map(move |&(drive, mix, offset)| {
+                        (
+                            *r,
+                            Pre {
+                                drive,
+                                drive_db: 0.0,
+                                drive_mix: mix,
+                                drive_level_db: 0.0,
+                                trim_db: e.pre.trim_db + offset,
+                                ..e.pre.clone()
+                            },
+                        )
+                    })
+                })
+                .collect();
+            let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+            let costs = self.screen_all(&pres, neutral_cab, (0.85, 0.9))?;
+            tried.extend(jobs.into_iter().zip(costs).map(|((r, p), c)| (r, p, c)));
+            for (r, alone) in fronts.iter().chain(&others) {
+                let best = tried
+                    .iter()
+                    .filter(|(q, _, _)| q == r)
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                if let Some((_, pre, cost)) = best
+                    && *cost < alone.cost - o.drive_margin.max(o.drive_margin_share * alone.cost)
+                {
+                    entries[*r] = Entry {
+                        pre: pre.clone(),
+                        cost: *cost,
+                    };
+                    drives_kept += 1;
+                }
+            }
+            families = order(&entries, families);
+        }
+        self.check()?;
+
+        // Every member of the best families at its family's best settings.
+        let jobs: Vec<(usize, Pre)> = families
+            .iter()
+            .take(o.keep)
+            .flat_map(|f| {
+                let best = entries[f[0]].pre.clone();
+                f[1..]
+                    .iter()
+                    .map(move |&m| {
+                        (
+                            m,
+                            Pre {
+                                amp: amps[m],
+                                ..best.clone()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|(m, p)| *p != entries[*m].pre)
+            .collect();
+        let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+        let costs = self.screen_all(&pres, neutral_cab, (0.9, 1.0))?;
+        for ((m, pre), cost) in jobs.into_iter().zip(costs) {
+            if cost < entries[m].cost {
+                entries[m] = Entry { pre, cost };
+            }
+        }
+        families = order(&entries, families);
+        let shortlist = (0..families.len().min(o.keep)).collect();
+        Ok(Screening {
+            entries,
+            families,
+            shortlist,
+            drives_kept,
+        })
     }
 
     // ------------------------------------------------------------ stage 3
@@ -1142,7 +1925,7 @@ impl<'a> Search<'a> {
     /// Records `pre` (with `post` after it): the exact score of that render
     /// and the capture views.
     fn record(&self, pre: &Pre, post: &Post) -> Result<Recording, String> {
-        let (views, output) = tone_lab::record(&self.state(pre, post), &self.layout.input)?;
+        let (views, output) = record(&self.state(pre, post), &self.layout.input)?;
         self.count(|c| c.recordings += 1);
         let score = self.score_output(&output, &self.layout, &self.targets);
         let spectra = self.capture_spectra(&views);
@@ -1165,7 +1948,7 @@ impl<'a> Search<'a> {
         if fast {
             state.render_quality_profile = 0;
         }
-        let output = tone_lab::replay_with(&state, views, &self.layout.input)?;
+        let output = replay(&state, views, &self.layout.input)?;
         self.count(|c| c.replays += 1);
         Ok(self.score_output(&output, &self.layout, &self.targets))
     }
@@ -1200,8 +1983,8 @@ impl<'a> Search<'a> {
             x.push((decay / 0.3).ln() as f64 / 40f64.ln());
             x.push(f64::from(mix));
         }
-        if let Some((time, feedback, mix)) = post.effects.delay {
-            x.push((time / 20.0).ln() as f64 / 90f64.ln());
+        // The delay time stays where the evidence measured it.
+        if let Some((_, feedback, mix)) = post.effects.delay {
             x.push(f64::from(feedback / 0.92));
             x.push(f64::from(mix));
         }
@@ -1238,8 +2021,7 @@ impl<'a> Search<'a> {
             let decay = 0.3 * 40f32.powf(next());
             post.effects.reverb = Some((decay, next()));
         }
-        if post.effects.delay.is_some() {
-            let time = 20.0 * 90f32.powf(next());
+        if let Some((time, _, _)) = post.effects.delay {
             let feedback = 0.92 * next();
             post.effects.delay = Some((time, feedback, next()));
         }
@@ -1271,6 +2053,7 @@ impl<'a> Search<'a> {
                 views,
                 spectra,
                 score,
+                family: work.family,
             };
             let fit = self.fit(&best.spectra, best.post.cab.map(|c| &responses[c]), tables);
             let mut post = best.post.clone();
@@ -1287,11 +2070,217 @@ impl<'a> Search<'a> {
         for ((w, _), result) in jobs.iter().zip(results) {
             let candidate = result?;
             self.note_best(candidate.score.total);
-            if candidate.score.total < works[*w].score.total {
+            if candidate.cost() < works[*w].cost() {
                 works[*w] = candidate;
             }
         }
         Ok(())
+    }
+
+    /// [`Self::replay`], with the render's features per snippet.
+    fn replay_features(
+        &self,
+        pre: &Pre,
+        post: &Post,
+        views: &Views,
+    ) -> Result<(Score, Vec<Features>), String> {
+        let output = replay(&self.state(pre, post), views, &self.layout.input)?;
+        self.count(|c| c.replays += 1);
+        let features: Vec<Features> = self
+            .layout
+            .mono_segments(&output)
+            .iter()
+            .map(|a| Features::analyze(a))
+            .collect();
+        let score = score_features(self.targets.iter().zip(&features), self.options.mode);
+        Ok((score, features))
+    }
+
+    /// Reverb and delay on evidence only. The best work is rendered dry and
+    /// compared with the target ([`effect_evidence`]). An effect the evidence
+    /// shows is switched on (from stage 1's tail estimate, the delay at the
+    /// measured time) where that beats the dry rig's score by
+    /// [`EFFECT_MARGIN`] and improves its spectrum, STFT and tail parts, not
+    /// only the dynamics; every other effect stays off.
+    fn decide_effects(
+        &self,
+        works: &mut [Work],
+        tails: &TailEstimate,
+    ) -> Result<EffectEvidence, String> {
+        // Works arrive dry (stage 3 fits cabs without effects).
+        let Some(best) =
+            (0..works.len()).min_by(|&a, &b| works[a].cost().total_cmp(&works[b].cost()))
+        else {
+            return Ok(EffectEvidence::default());
+        };
+        let (_, dry) =
+            self.replay_features(&works[best].pre, &works[best].post, &works[best].views)?;
+        let evidence = effect_evidence(&self.targets, &dry);
+        let tail_effect = evidence.tail_excess_db.is_some_and(|e| e >= TAIL_EXCESS_DB);
+        let reverb = (evidence.reverb || tail_effect && tails.effects.reverb.is_some())
+            .then(|| tails.effects.reverb.unwrap_or(DEFAULT_REVERB));
+        let delay = evidence.delay_ms.map(|time| {
+            let (feedback, mix) = tails
+                .effects
+                .delay
+                .map_or(DEFAULT_DELAY, |(_, f, m)| (f, m));
+            (time, feedback, mix)
+        });
+        let mut options: Vec<Effects> = Vec::new();
+        if reverb.is_some() {
+            options.push(Effects {
+                reverb,
+                delay: None,
+            });
+        }
+        if delay.is_some() {
+            options.push(Effects {
+                reverb: None,
+                delay,
+            });
+        }
+        if reverb.is_some() && delay.is_some() {
+            options.push(Effects { reverb, delay });
+        }
+        if options.is_empty() {
+            return Ok(evidence);
+        }
+        let mut jobs: Vec<(usize, Post)> = Vec::new();
+        for (w, work) in works.iter().enumerate() {
+            for effects in &options {
+                jobs.push((
+                    w,
+                    Post {
+                        effects: *effects,
+                        ..work.post.clone()
+                    },
+                ));
+            }
+        }
+        let results = self.parallel(jobs.len(), |j| {
+            let (w, post) = &jobs[j];
+            self.replay(&works[*w].pre, post, &works[*w].views)
+        })?;
+        let weights = weights(self.options.mode);
+        let shown = |p: &Parts| p.spectrum * weights[0] + p.stft * weights[1] + p.tail * weights[5];
+        let mut best_of: Vec<Option<(Post, Score)>> = vec![None; works.len()];
+        for ((w, post), score) in jobs.into_iter().zip(results) {
+            let score = score?;
+            self.note_best(score.total);
+            let current = best_of[w].as_ref().map_or(&works[w].score, |(_, s)| s);
+            if score.total < current.total - EFFECT_MARGIN
+                && shown(&score.parts) < shown(&works[w].score.parts)
+            {
+                best_of[w] = Some((post, score));
+            }
+        }
+        for (w, found) in best_of.into_iter().enumerate() {
+            if let Some((post, score)) = found {
+                works[w].post = post;
+                works[w].score = score;
+            }
+        }
+        Ok(evidence)
+    }
+
+    /// The joint search of the settings before the capture, for each work:
+    /// a pattern search on the lattice ([`Point`]) from its current settings
+    /// and the seeds, scored by stage 2's screening renders (cached by
+    /// point), then the best [`SearchOptions::front_verified`] points
+    /// recorded at full size, refitted and scored exactly.
+    fn front_search(
+        &self,
+        works: &mut [Work],
+        neutral_cab: Option<usize>,
+        tables: &Tables,
+        responses: &[Vec<f64>],
+        report: impl Fn(f32),
+    ) -> Result<(), String> {
+        let mut cache: HashMap<Point, f64> = HashMap::new();
+        let evaluate =
+            |cache: &mut HashMap<Point, f64>, points: Vec<Point>| -> Result<(), String> {
+                let mut fresh: Vec<Point> = Vec::new();
+                for p in points {
+                    if !cache.contains_key(&p) && !fresh.contains(&p) {
+                        fresh.push(p);
+                    }
+                }
+                let costs = self.parallel(fresh.len(), |j| {
+                    self.screen(&fresh[j].pre(), neutral_cab, false).0
+                })?;
+                cache.extend(fresh.into_iter().zip(costs));
+                Ok(())
+            };
+        let starts: Vec<Point> = works.iter().map(|w| Point::snap(&w.pre)).collect();
+        evaluate(&mut cache, starts.iter().flat_map(Point::seeds).collect())?;
+        let best_near = |cache: &HashMap<Point, f64>, points: &[Point]| -> Point {
+            *points
+                .iter()
+                .min_by(|a, b| cache[a].total_cmp(&cache[b]))
+                .expect("a point")
+        };
+        let mut best: Vec<Point> = starts
+            .iter()
+            .map(|p| best_near(&cache, &p.seeds()))
+            .collect();
+        let mut moving = vec![true; works.len()];
+        for round in 0..self.options.front_rounds {
+            report(round as f32 / (self.options.front_rounds + 1) as f32);
+            let neighbours: Vec<Vec<Point>> = best.iter().map(Point::neighbours).collect();
+            evaluate(
+                &mut cache,
+                neighbours
+                    .iter()
+                    .zip(&moving)
+                    .filter(|(_, m)| **m)
+                    .flat_map(|(n, _)| n.iter().copied())
+                    .collect(),
+            )?;
+            for (i, n) in neighbours.iter().enumerate() {
+                if !moving[i] {
+                    continue;
+                }
+                let candidate = best_near(&cache, n);
+                if cache[&candidate] < cache[&best[i]] - 1e-9 {
+                    best[i] = candidate;
+                } else {
+                    moving[i] = false;
+                }
+            }
+            if !moving.iter().any(|m| *m) {
+                break;
+            }
+        }
+        // The best points of each work, verified by full recordings.
+        let verify: Vec<Vec<Pre>> = works
+            .iter()
+            .zip(&starts)
+            .map(|(w, start)| {
+                let mut mine: Vec<(&Point, &f64)> = cache
+                    .iter()
+                    .filter(|(p, _)| p.amp == start.amp && **p != *start)
+                    .collect();
+                mine.sort_by(|a, b| a.1.total_cmp(b.1).then(a.0.x.cmp(&b.0.x)));
+                mine.into_iter()
+                    .take(self.options.front_verified)
+                    .map(|(p, _)| p.pre())
+                    .filter(|p| *p != w.pre)
+                    .collect()
+            })
+            .collect();
+        report(self.options.front_rounds as f32 / (self.options.front_rounds + 1) as f32);
+        let verify: Vec<(usize, Vec<Pre>)> = works.iter().map(|w| w.pre.amp).zip(verify).collect();
+        self.try_pre(
+            works,
+            |w| {
+                verify
+                    .iter()
+                    .find(|(amp, _)| *amp == w.pre.amp)
+                    .map_or_else(Vec::new, |(_, v)| v.clone())
+            },
+            tables,
+            responses,
+        )
     }
 
     /// Replays each work item's post-capture variants and keeps the best.
@@ -1438,6 +2427,122 @@ impl<'a> Search<'a> {
     }
 }
 
+impl<'a> Search<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        target: &[f32],
+        di: &[f32],
+        snippets: &[Snippet],
+        base: &EngineState,
+        library: &'a Library,
+        options: &'a SearchOptions,
+        progress: &'a (dyn Fn(&Progress) + Sync),
+        cancel: &'a AtomicBool,
+    ) -> Self {
+        let cut = |audio: &[f32], (start, end): (f32, f32)| {
+            let a = ((start.max(0.0) * HZ) as usize).min(audio.len());
+            let b = ((end.max(0.0) * HZ) as usize).clamp(a, audio.len());
+            audio[a..b].to_vec()
+        };
+        let shorten = |(start, end): (f32, f32)| (start, end.min(start + options.screen_seconds));
+        let targets: Vec<Features> = snippets
+            .iter()
+            .map(|s| Features::analyze(&cut(target, s.target)))
+            .collect();
+        let screen_targets: Vec<Features> = snippets
+            .iter()
+            .map(|s| Features::analyze(&cut(target, shorten(s.target))))
+            .collect();
+        let windows: Vec<(f32, f32)> = snippets.iter().map(|s| s.candidate).collect();
+        let short: Vec<(f32, f32)> = windows.iter().map(|w| shorten(*w)).collect();
+        let neutral = neutral_state(base, options.keep_cleanup);
+        Search {
+            options,
+            library,
+            eq_layout: neutral.amp_eq,
+            neutral,
+            targets,
+            screen_targets,
+            layout: Layout::new(di, &windows, options.preroll_seconds),
+            screen_layout: Layout::new(di, &short, options.screen_preroll_seconds),
+            cancel,
+            progress,
+            counts: Mutex::new(Counts::default()),
+            best: Mutex::new(f64::INFINITY),
+            trace: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+/// The stage 2 cost (score after EQ matching, on the excerpts, lite
+/// captures, neutral cab, plus the trim prior) of `rig`'s settings before
+/// the amp, as the search screens a capture: for diagnosing why a capture
+/// was not shortlisted. With `effects`, the rig's reverb and delay are kept
+/// too (stage 2 never has them).
+#[allow(clippy::too_many_arguments)]
+pub fn screen_cost(
+    target: &[f32],
+    di: &[f32],
+    snippets: &[Snippet],
+    base: &EngineState,
+    library: &Library,
+    options: &SearchOptions,
+    rig: &EngineState,
+    effects: bool,
+) -> Result<f64, String> {
+    let never = AtomicBool::new(false);
+    let s = Search::new(
+        target,
+        di,
+        snippets,
+        base,
+        library,
+        options,
+        &|_| {},
+        &never,
+    );
+    let responses = s.cab_responses()?;
+    let neutral_cab = s.neutral_cab(&responses);
+    let mut state = s.screen_state(&Pre::plain(0, 0.0), neutral_cab);
+    let includes_cab = rig
+        .model
+        .as_deref()
+        .is_some_and(|m| capture_info::includes_cab(Path::new(m)));
+    if includes_cab {
+        state.cabinet_enabled = false;
+        state.cabinet_ir = None;
+    }
+    state.model = rig.model.clone();
+    state.pre_model = rig.pre_model.clone().filter(|_| !rig.pre_bypassed);
+    state.pedal_drive_db = rig.pedal_drive_db;
+    state.pedal_mix = rig.pedal_mix;
+    state.pedal_level_db = rig.pedal_level_db;
+    state.pedal_normalize_enabled = rig.pedal_normalize_enabled;
+    state.pedal_align_enabled = rig.pedal_align_enabled;
+    state.pedal_eq = rig.pedal_eq;
+    state.input_trim_db = rig.input_trim_db;
+    state.amp_tight_hz = rig.amp_tight_hz;
+    state.compressor_enabled = rig.compressor_enabled;
+    state.compressor_visible = rig.compressor_enabled;
+    state.compressor_threshold_db = rig.compressor_threshold_db;
+    state.compressor_ratio = rig.compressor_ratio;
+    state.compressor_attack_ms = rig.compressor_attack_ms;
+    state.compressor_release_ms = rig.compressor_release_ms;
+    state.compressor_level_db = rig.compressor_level_db;
+    state.compressor_auto_makeup = rig.compressor_auto_makeup;
+    state.compressor_mix = rig.compressor_mix;
+    if effects {
+        let reverb = rig
+            .reverb_enabled
+            .then_some((rig.reverb_decay_seconds, rig.reverb_mix));
+        let delay =
+            rig.delay_enabled
+                .then_some((rig.delay_time_ms, rig.delay_feedback, rig.delay_mix));
+        apply_effects(&mut state, &Effects { reverb, delay });
+    }
+    Ok(s.screen_rendered(&state, 0.0, false).0)
+}
+
 /// Searches `library` for the rig that turns `di` into `target` over
 /// `snippets` (target ranges in `target`, candidate ranges in `di`; mono,
 /// 48 kHz). `base` supplies every setting the search does not control.
@@ -1463,38 +2568,9 @@ pub fn search(
     if amps.is_empty() {
         return Err("the library has no amp captures".into());
     }
-    let cut = |audio: &[f32], (start, end): (f32, f32)| {
-        let a = ((start.max(0.0) * HZ) as usize).min(audio.len());
-        let b = ((end.max(0.0) * HZ) as usize).clamp(a, audio.len());
-        audio[a..b].to_vec()
-    };
-    let shorten = |(start, end): (f32, f32)| (start, end.min(start + options.screen_seconds));
-    let targets: Vec<Features> = snippets
-        .iter()
-        .map(|s| Features::analyze(&cut(target, s.target)))
-        .collect();
-    let screen_targets: Vec<Features> = snippets
-        .iter()
-        .map(|s| Features::analyze(&cut(target, shorten(s.target))))
-        .collect();
-    let windows: Vec<(f32, f32)> = snippets.iter().map(|s| s.candidate).collect();
-    let short: Vec<(f32, f32)> = windows.iter().map(|w| shorten(*w)).collect();
-    let neutral = neutral_state(base, options.keep_cleanup);
-    let s = Search {
-        options,
-        library,
-        eq_layout: neutral.amp_eq,
-        neutral,
-        targets,
-        screen_targets,
-        layout: Layout::new(di, &windows, options.preroll_seconds),
-        screen_layout: Layout::new(di, &short, options.screen_preroll_seconds),
-        cancel,
-        progress,
-        counts: Mutex::new(Counts::default()),
-        best: Mutex::new(f64::INFINITY),
-        trace: Mutex::new(Vec::new()),
-    };
+    let s = Search::new(
+        target, di, snippets, base, library, options, progress, cancel,
+    );
     let mut seconds = Vec::new();
     let mut clock = Instant::now();
     let mut lap = |stage: Stage, clock: &mut Instant| {
@@ -1508,117 +2584,20 @@ pub fn search(
     s.check()?;
     lap(Stage::Tails, &mut clock);
 
-    // Stage 2: captures and input level.
+    // Stage 2: captures, families and the front of the rig.
     s.report(Stage::Captures, 0.0);
     let responses = s.cab_responses()?;
     let neutral_cab = s.neutral_cab(&responses);
-    let levels = &options.screen_levels_db;
-    let plain = |amp: usize, drive: Option<usize>, trim_db: f32| Pre {
-        amp,
-        drive,
-        trim_db,
-        drive_db: 0.0,
-        tight_hz: 0.0,
-        compressor: None,
-    };
-    let jobs: Vec<Pre> = amps
-        .iter()
-        .flat_map(|&a| levels.iter().map(move |&l| (a, l)))
-        .map(|(a, l)| plain(a, None, l))
-        .collect();
-    let done = AtomicUsize::new(0);
-    let scores = s.parallel(jobs.len(), |j| {
-        let v = s.screen(&jobs[j], neutral_cab);
-        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if d.is_multiple_of(16) {
-            s.report(Stage::Captures, d as f32 / jobs.len() as f32);
-        }
-        v
-    })?;
-    // Each amp at its best level, best first.
-    let mut screened: Vec<(Pre, f64)> = Vec::new();
-    for (pre, score) in jobs.into_iter().zip(scores) {
-        match screened.iter_mut().find(|(p, _)| p.amp == pre.amp) {
-            Some(entry) if score < entry.1 => *entry = (pre, score),
-            Some(_) => {}
-            None => screened.push((pre, score)),
-        }
-    }
-    screened.sort_by(|a, b| a.1.total_cmp(&b.1));
-    // The best amps again between the grid's levels, and with TIGHT (a low
-    // cut before the amp; without it, a bass-cutting drive pedal wins here
-    // for the wrong reason).
-    let jobs: Vec<Pre> = screened
-        .iter()
-        .take(options.level_refine)
-        .flat_map(|(p, _)| {
-            [
-                Pre {
-                    trim_db: p.trim_db - 4.5,
-                    ..p.clone()
-                },
-                Pre {
-                    trim_db: p.trim_db + 4.5,
-                    ..p.clone()
-                },
-                Pre {
-                    tight_hz: SCREEN_TIGHT_HZ,
-                    ..p.clone()
-                },
-            ]
-        })
-        .collect();
-    let scores = s.parallel(jobs.len(), |j| s.screen(&jobs[j], neutral_cab))?;
-    for (pre, score) in jobs.into_iter().zip(scores) {
-        if let Some(entry) = screened.iter_mut().find(|(p, _)| p.amp == pre.amp)
-            && score < entry.1
-        {
-            *entry = (pre, score);
-        }
-    }
-    screened.sort_by(|a, b| a.1.total_cmp(&b.1));
-    // Drives in front of the best amps, at the amp's level and at 9 dB less.
-    let drives = library.drives();
-    let mut drives_kept = 0;
-    if options.drive_amps > 0 && !drives.is_empty() {
-        let fronts: Vec<(Pre, f64)> = screened.iter().take(options.drive_amps).cloned().collect();
-        let jobs: Vec<(usize, Pre)> = fronts
-            .iter()
-            .enumerate()
-            .flat_map(|(f, (amp, _))| {
-                drives.iter().flat_map(move |&d| {
-                    [amp.trim_db, amp.trim_db - 9.0]
-                        .into_iter()
-                        .map(move |t| (f, plain(amp.amp, Some(d), t)))
-                })
-            })
-            .collect();
-        let scores = s.parallel(jobs.len(), |j| s.screen(&jobs[j].1, neutral_cab))?;
-        for (f, (amp, alone)) in fronts.iter().enumerate() {
-            let best = jobs
-                .iter()
-                .zip(&scores)
-                .filter(|((g, _), _)| *g == f)
-                .min_by(|a, b| a.1.total_cmp(b.1));
-            if let Some(((_, pre), score)) = best
-                && *score < alone - options.drive_margin.max(options.drive_margin_share * alone)
-                && let Some(entry) = screened.iter_mut().find(|(p, _)| p.amp == amp.amp)
-            {
-                *entry = (pre.clone(), *score);
-                drives_kept += 1;
-            }
-        }
-        screened.sort_by(|a, b| a.1.total_cmp(&b.1));
-    }
+    let screening = s.screen_captures(&amps, neutral_cab)?;
     s.check()?;
     lap(Stage::Captures, &mut clock);
 
     // Stage 3: cab and EQ, fitted on each kept capture's stored output.
     s.report(Stage::Cabs, 0.0);
-    let kept: Vec<Pre> = screened
+    let kept: Vec<(Pre, usize)> = screening
+        .shortlist
         .iter()
-        .take(options.keep)
-        .map(|(p, _)| p.clone())
+        .map(|&f| (screening.entries[screening.families[f][0]].pre.clone(), f))
         .collect();
     let tone_table = ResponseTable::new(3, TONE_RANGE, |c, g, f| {
         let mut gains = [0.0; 3];
@@ -1645,15 +2624,16 @@ pub fn search(
         low,
         high,
     };
+    // Dry: reverb and delay are decided in stage 4, on evidence.
     let start_post = Post {
         cab: neutral_cab,
         tone: [0.0; 3],
         eq: [0.0; 6],
         low_cut_hz: 0.0,
         high_cut_hz: 0.0,
-        effects: tails.effects,
+        effects: Effects::default(),
     };
-    let recorded = s.parallel(kept.len(), |k| s.record(&kept[k], &start_post))?;
+    let recorded = s.parallel(kept.len(), |k| s.record(&kept[k].0, &start_post))?;
     let mut cab_jobs: Vec<(usize, Post)> = Vec::new();
     let mut views = Vec::new();
     for (k, result) in recorded.into_iter().enumerate() {
@@ -1675,24 +2655,25 @@ pub fn search(
     }
     let cab_scores = s.parallel(cab_jobs.len(), |j| {
         let (k, post) = &cab_jobs[j];
-        s.replay(&kept[*k], post, &views[*k].0)
+        s.replay(&kept[*k].0, post, &views[*k].0)
     })?;
     let mut works: Vec<Work> = Vec::new();
     for ((k, post), score) in cab_jobs.into_iter().zip(cab_scores) {
         let score = score?;
         s.note_best(score.total);
-        match works.iter_mut().find(|w| w.pre == kept[k]) {
+        match works.iter_mut().find(|w| w.pre == kept[k].0) {
             Some(w) if score.total < w.score.total => {
                 w.post = post;
                 w.score = score;
             }
             Some(_) => {}
             None => works.push(Work {
-                pre: kept[k].clone(),
+                pre: kept[k].0.clone(),
                 post,
                 views: Arc::clone(&views[k].0),
                 spectra: Arc::clone(&views[k].1),
                 score,
+                family: kept[k].1,
             }),
         }
     }
@@ -1700,204 +2681,32 @@ pub fn search(
     s.mark("cab + EQ fit", &works);
     lap(Stage::Cabs, &mut clock);
 
-    // Stage 4: refine. Effects on or off first (from the tail estimate, or
-    // the defaults if there was no tail to read).
+    // Stage 4: refine. Effects on evidence only.
     s.report(Stage::Refine, 0.0);
-    let default_reverb = (2.0f32, 0.2f32);
-    let default_delay = (tails.echo_ms.unwrap_or(380.0), 0.3f32, 0.2f32);
-    s.try_post(&mut works, |w| {
-        let mut out = Vec::new();
-        let mut toggled = w.post.clone();
-        toggled.effects.reverb = match w.post.effects.reverb {
-            Some(_) => None,
-            None => Some(default_reverb),
-        };
-        let margin = if toggled.effects.reverb.is_some() {
-            EFFECT_MARGIN
-        } else {
-            0.0
-        };
-        out.push((toggled, margin));
-        let mut toggled = w.post.clone();
-        toggled.effects.delay = match w.post.effects.delay {
-            Some(_) => None,
-            None => Some(default_delay),
-        };
-        let margin = if toggled.effects.delay.is_some() {
-            EFFECT_MARGIN
-        } else {
-            0.0
-        };
-        out.push((toggled, margin));
-        out
-    })?;
-    s.mark("effects on/off", &works);
-    s.report(Stage::Refine, 0.05);
-    // Before the capture, every kept capture: the input trim by a line
-    // search (3 dB steps while they help, then 1.5 dB). Each variant is a new
-    // recording.
-    let trims = |s: &Search, works: &mut Vec<Work>| -> Result<(), String> {
-        let step = |d: f32| {
-            move |w: &Work| {
-                vec![Pre {
-                    trim_db: w.pre.trim_db + d,
-                    ..w.pre.clone()
-                }]
-            }
-        };
-        let before: Vec<(usize, f32)> = works.iter().map(|w| (w.pre.amp, w.pre.trim_db)).collect();
-        s.try_pre(
-            works,
-            |w| {
-                [-3.0f32, 3.0]
-                    .map(|d| Pre {
-                        trim_db: w.pre.trim_db + d,
-                        ..w.pre.clone()
-                    })
-                    .to_vec()
-            },
-            &tables,
-            &responses,
-        )?;
-        let mut moved: Vec<(usize, f32)> = works
-            .iter()
-            .map(|w| {
-                let old = before
-                    .iter()
-                    .find(|(a, _)| *a == w.pre.amp)
-                    .map_or(w.pre.trim_db, |b| b.1);
-                (w.pre.amp, w.pre.trim_db - old)
-            })
-            .collect();
-        for _ in 0..3 {
-            if moved.iter().all(|(_, d)| *d == 0.0) {
-                break;
-            }
-            let last: Vec<(usize, f32)> =
-                works.iter().map(|w| (w.pre.amp, w.pre.trim_db)).collect();
-            let directions = moved.clone();
-            s.try_pre(
-                works,
-                |w| {
-                    let d = directions
-                        .iter()
-                        .find(|(a, _)| *a == w.pre.amp)
-                        .map_or(0.0, |m| m.1);
-                    if d == 0.0 { vec![] } else { step(d)(w) }
-                },
-                &tables,
-                &responses,
-            )?;
-            moved = works
-                .iter()
-                .map(|w| {
-                    let old = last
-                        .iter()
-                        .find(|(a, _)| *a == w.pre.amp)
-                        .map_or(w.pre.trim_db, |b| b.1);
-                    (w.pre.amp, w.pre.trim_db - old)
-                })
-                .collect();
-        }
-        s.try_pre(
-            works,
-            |w| {
-                [-1.5f32, 1.5]
-                    .map(|d| Pre {
-                        trim_db: w.pre.trim_db + d,
-                        ..w.pre.clone()
-                    })
-                    .to_vec()
-            },
-            &tables,
-            &responses,
-        )
-    };
-    trims(&s, &mut works)?;
-    s.mark("trim", &works);
-    s.report(Stage::Refine, 0.15);
-    // After the capture: CMA-ES, every kept capture briefly.
+    let evidence = s.decide_effects(&mut works, &tails)?;
+    s.mark("effects on evidence", &works);
     let first = options.refine_first.min(options.refine_evaluations);
-    s.refine(&mut works, first, options.seed, |f| {
-        s.report(Stage::Refine, 0.15 + 0.15 * f)
-    })?;
-    s.mark("CMA-ES, all", &works);
-    // The best few: TIGHT, the compressor (with the trim lowered with it, as
-    // its make-up gain raises the level into the amp), the drive's level,
-    // and the trim again.
-    works.sort_by(|a, b| a.score.total.total_cmp(&b.score.total));
-    let finalists = options.results.max(1).min(works.len());
-    works.truncate(finalists);
-    let pre_phases: [PrePhase; 4] = [
-        ("TIGHT", &|w: &Work| {
-            [0.0f32, 100.0, 150.0, 200.0, 250.0]
-                .into_iter()
-                .filter(|t| (t - w.pre.tight_hz).abs() > 1.0)
-                .map(|t| Pre {
-                    tight_hz: t,
-                    ..w.pre.clone()
-                })
-                .collect()
-        }),
-        ("compressor", &|w: &Work| {
-            let mut out = Vec::new();
-            for c in [None, Some((-35.0f32, 3.0f32)), Some((-20.0, 6.0))] {
-                if c == w.pre.compressor {
-                    continue;
-                }
-                let offsets: &[f32] = if c.is_some() && w.pre.compressor.is_none() {
-                    &[0.0, -6.0, -12.0]
-                } else if c.is_none() {
-                    &[0.0, 6.0, 12.0]
-                } else {
-                    &[0.0]
-                };
-                for d in offsets {
-                    out.push(Pre {
-                        compressor: c,
-                        trim_db: w.pre.trim_db + d,
-                        ..w.pre.clone()
-                    });
-                }
-            }
-            out
-        }),
-        ("drive level", &|w: &Work| {
-            if w.pre.drive.is_none() {
-                return vec![];
-            }
-            [-6.0f32, 0.0, 6.0, 12.0]
-                .into_iter()
-                .filter(|d| (d - w.pre.drive_db).abs() > 0.1)
-                .map(|d| Pre {
-                    drive_db: d,
-                    ..w.pre.clone()
-                })
-                .collect()
-        }),
-        ("trim ±1.5", &|w: &Work| {
-            [-1.5f32, 1.5]
-                .map(|d| Pre {
-                    trim_db: w.pre.trim_db + d,
-                    ..w.pre.clone()
-                })
-                .to_vec()
-        }),
-    ];
-    for (i, (name, phase)) in pre_phases.iter().enumerate() {
-        s.try_pre(&mut works, phase, &tables, &responses)?;
-        s.mark(name, &works);
-        s.report(
-            Stage::Refine,
-            0.3 + 0.2 * (i + 1) as f32 / pre_phases.len() as f32,
-        );
+    if first > 0 {
+        s.refine(&mut works, first, options.seed, |f| {
+            s.report(Stage::Refine, 0.05 + 0.05 * f)
+        })?;
+        s.mark("CMA-ES, all", &works);
     }
+    // The finalists (each from a different family): the settings before
+    // the capture, jointly.
+    works.sort_by(|a, b| a.cost().total_cmp(&b.cost()));
+    works.truncate(options.results.max(1).min(works.len()));
+    s.front_search(&mut works, neutral_cab, &tables, &responses, |f| {
+        s.report(Stage::Refine, 0.1 + 0.4 * f)
+    })?;
+    s.mark("front of the rig (joint)", &works);
     s.refine(
         &mut works,
         options.refine_evaluations - first,
         options.seed ^ 0xF1,
         |f| s.report(Stage::Refine, 0.5 + 0.5 * f),
     )?;
+    s.mark("CMA-ES", &works);
     // A last look at switching each effect off.
     s.try_post(&mut works, |w| {
         let mut out = Vec::new();
@@ -1913,21 +2722,20 @@ pub fn search(
         }
         out
     })?;
-    s.mark("CMA-ES, finalists", &works);
+    s.mark("effects off check", &works);
     s.check()?;
     lap(Stage::Refine, &mut clock);
 
-    // Stage 5: the best, each with a different amp capture (they already are:
-    // stage 2 keeps one entry per amp).
+    // Stage 5: the best, each from a different family (they already are:
+    // stage 2 keeps one capture per family).
     s.report(Stage::Choose, 0.0);
-    works.sort_by(|a, b| a.score.total.total_cmp(&b.score.total));
+    works.sort_by(|a, b| a.cost().total_cmp(&b.cost()));
     let mut candidates: Vec<Candidate> = Vec::new();
     for w in &works {
         if candidates.len() >= options.results {
             break;
         }
-        let capture = library.captures[w.pre.amp].path.clone();
-        if candidates.iter().any(|c| c.capture == capture) {
+        if candidates.iter().any(|c| c.family == w.family) {
             continue;
         }
         let state = s.state(&w.pre, &w.post);
@@ -1936,35 +2744,53 @@ pub fn search(
             comparison: w.score.describe(),
             drive: w.pre.drive.map(|d| library.captures[d].path.clone()),
             cab: w.post.cab.map(|c| library.cabs[c].clone()),
-            capture,
+            capture: library.captures[w.pre.amp].path.clone(),
+            family: w.family,
             score: w.score.clone(),
             state,
         });
     }
     lap(Stage::Choose, &mut clock);
     s.report(Stage::Choose, 1.0);
-    let names = |p: &Pre| {
-        (
-            library.captures[p.amp].name.clone(),
-            p.drive.map(|d| library.captures[d].name.clone()),
-        )
+    let name = |i: usize| library.captures[i].name.clone();
+    let family_of = |e: usize| {
+        screening
+            .families
+            .iter()
+            .position(|f| f.contains(&e))
+            .unwrap_or(0)
     };
+    let mut screened: Vec<(usize, &Entry)> = screening.entries.iter().enumerate().collect();
+    screened.sort_by(|a, b| a.1.cost.total_cmp(&b.1.cost));
     Ok(SearchReport {
         candidates,
         tails,
+        evidence,
         screened: screened
-            .iter()
-            .map(|(p, score)| {
-                let (capture, drive) = names(p);
+            .into_iter()
+            .map(|(e, entry)| {
+                let p = &entry.pre;
                 Screened {
-                    capture,
-                    drive,
+                    capture: name(p.amp),
+                    drive: p.drive.map(name),
                     trim_db: p.trim_db,
-                    score: *score,
+                    front: front_summary(&s.state(p, &start_post)),
+                    score: entry.cost,
+                    family: family_of(e),
                 }
             })
             .collect(),
-        drives_kept,
+        families: screening
+            .families
+            .iter()
+            .enumerate()
+            .map(|(f, members)| Family {
+                members: members.iter().map(|&e| name(amps[e])).collect(),
+                score: screening.entries[members[0]].cost,
+                shortlisted: screening.shortlist.contains(&f),
+            })
+            .collect(),
+        drives_kept: screening.drives_kept,
         seconds,
         total_seconds: started.elapsed().as_secs_f64(),
         counts: s.counts.into_inner().expect("counts"),
@@ -2031,7 +2857,7 @@ fn cab_response_with(
     s.squelch_enabled = false;
     let mut input = vec![0.0f32; FINE];
     input[0] = 0.05;
-    let output = tone_lab::render(&s, Capture::Run, Capture::Run, &input)?;
+    let output = render(&s, &input)?;
     let mut buffer: Vec<Complex32> = output
         .iter()
         .map(|[l, r]| Complex32::new(0.5 * (l + r) / 0.05, 0.0))
@@ -2067,7 +2893,7 @@ pub fn render_snippets(
 ) -> Result<Vec<Vec<f32>>, String> {
     let windows: Vec<(f32, f32)> = snippets.iter().map(|s| s.candidate).collect();
     let layout = Layout::new(di, &windows, preroll_seconds);
-    let output = tone_lab::render(state, Capture::Run, Capture::Run, &layout.input)?;
+    let output = render(state, &layout.input)?;
     Ok(layout.mono_segments(&output))
 }
 
@@ -2094,6 +2920,39 @@ pub fn evaluate(
     Ok((score, audio))
 }
 
+/// The settings before the amp in a line (drive, TIGHT, compressor).
+fn front_parts(s: &EngineState) -> Vec<String> {
+    let name = |p: &Option<String>| p.as_deref().map(stem).unwrap_or_else(|| "none".into());
+    let mut parts = Vec::new();
+    if s.pre_model.is_some() && !s.pre_bypassed {
+        let mut drive = format!("drive {} {:+.1} dB", name(&s.pre_model), s.pedal_drive_db);
+        if s.pedal_mix < 0.995 {
+            drive.push_str(&format!(" mix {:.0} %", 100.0 * s.pedal_mix));
+        }
+        if s.pedal_level_db.abs() >= 0.05 {
+            drive.push_str(&format!(" level {:+.1} dB", s.pedal_level_db));
+        }
+        parts.push(drive);
+    }
+    if s.amp_tight_hz > 0.0 {
+        parts.push(format!("TIGHT {:.0} Hz", s.amp_tight_hz));
+    }
+    if s.compressor_enabled {
+        parts.push(format!(
+            "compressor {:.0} dB {:.1}:1 attack {:.1} ms release {:.0} ms",
+            s.compressor_threshold_db,
+            s.compressor_ratio,
+            s.compressor_attack_ms,
+            s.compressor_release_ms
+        ));
+    }
+    parts
+}
+
+fn front_summary(s: &EngineState) -> String {
+    front_parts(s).join(", ")
+}
+
 /// The rig in a line: "ENGL Savage +3 dB, TS808 +6 dB, cab X (low cut
 /// 90 Hz), bass −2 mid +1 treble +3, reverb 2.1 s 25 %".
 pub fn summary(s: &EngineState) -> String {
@@ -2103,22 +2962,7 @@ pub fn summary(s: &EngineState) -> String {
         name(&s.model),
         s.input_trim_db
     )];
-    if s.pre_model.is_some() {
-        parts.push(format!(
-            "drive {} {:+.1} dB",
-            name(&s.pre_model),
-            s.pedal_drive_db
-        ));
-    }
-    if s.amp_tight_hz > 0.0 {
-        parts.push(format!("TIGHT {:.0} Hz", s.amp_tight_hz));
-    }
-    if s.compressor_enabled {
-        parts.push(format!(
-            "compressor {:.0} dB {:.1}:1",
-            s.compressor_threshold_db, s.compressor_ratio
-        ));
-    }
+    parts.extend(front_parts(s));
     let mut cab = if s.cabinet_enabled {
         format!("cab {}", name(&s.cabinet_ir))
     } else {
@@ -2239,5 +3083,117 @@ mod tests {
         }
         let error = worst;
         assert!(error < 0.4, "mean band error {error:.2} dB");
+    }
+
+    #[test]
+    fn families_are_complete_linkage_groups() {
+        let at = [0.0, 0.1, 0.15, 5.0, 5.2, 10.0];
+        let d = |i: usize, j: usize| f64::abs(at[i] - at[j]);
+        assert_eq!(
+            cluster(at.len(), d, 0.5),
+            vec![vec![0, 1, 2], vec![3, 4], vec![5]]
+        );
+        // A chain is not one family: every two members must be close.
+        let chain = [0.0, 0.4, 0.8];
+        let d = |i: usize, j: usize| f64::abs(chain[i] - chain[j]);
+        assert_eq!(cluster(3, d, 0.5), vec![vec![0, 1], vec![2]]);
+        // Unknown distances never join.
+        assert_eq!(cluster(2, |_, _| f64::NAN, 1.0), vec![vec![0], vec![1]]);
+        assert_eq!(cluster(4, |_, _| 0.0, 0.0), vec![vec![0, 1, 2, 3]]);
+        assert!(cluster(0, |_, _| 0.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn the_lattice_round_trips_and_steps_jointly() {
+        let mut pre = Pre::plain(3, -4.5);
+        assert_eq!(Point::snap(&pre).pre(), pre);
+        pre.tight_hz = 180.0;
+        pre.compressor = Some(SCREEN_COMPRESSION);
+        pre.drive = Some(7);
+        pre.drive_mix = SCREEN_DRIVE_MIX;
+        pre.drive_db = -3.0;
+        pre.drive_level_db = 6.0;
+        let point = Point::snap(&pre);
+        assert_eq!(point.pre(), pre);
+        let neighbours = point.neighbours();
+        // Nine dimensions both ways, the trim with ratio and threshold
+        // (4 + 4) and with the drive level (2).
+        assert_eq!(neighbours.len(), 18 + 8 + 2);
+        assert!(
+            neighbours
+                .iter()
+                .all(|n| *n != point && n.normalized() == *n)
+        );
+        // Compressor off: its settings fold into one point.
+        let mut off = point;
+        off.x[2] = 0;
+        off.x[3] = 0;
+        assert_eq!(off.normalized().pre().compressor, None);
+        assert_eq!(off.normalized(), {
+            let mut o = point;
+            o.x[2] = 0;
+            o.normalized()
+        });
+        let seeds = point.seeds();
+        assert_eq!(seeds[0], point);
+        assert!(seeds.iter().any(|p| p.x[2] == 0));
+        assert!(seeds.iter().any(|p| p.drive.is_none()));
+        // Extreme trims cost; moderate ones are free.
+        assert_eq!(Pre::plain(0, 6.0).prior(), 0.0);
+        assert!((Pre::plain(0, -16.0).prior() - 10.0 * TRIM_COST_PER_DB).abs() < 1e-9);
+    }
+
+    /// The search renders with the offline convolver layout: the same audio
+    /// as the live renderer to float rounding, for a long stereo IR and a
+    /// long mono IR (with cuts, reverb and the base's cleanup). A mono IR
+    /// plays both channels identically. Skips without the local IRs.
+    #[test]
+    fn offline_renders_match_the_live_renderer() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/irs");
+        let cabs = [
+            root.join("Megabite-669726.wav"),
+            root.join("Modern-HIGH-GAIN---Mix-Ready-174178.wav"),
+        ];
+        if !cabs.iter().all(|c| c.exists()) {
+            return;
+        }
+        let n = (3.0 * HZ) as usize;
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = (i % (HZ as usize / 2)) as f32 / HZ;
+                0.2 * (std::f32::consts::TAU * 110.0 * t).sin() * (-t * 4.0).exp()
+            })
+            .collect();
+        for (k, cab) in cabs.iter().enumerate() {
+            let state = EngineState {
+                cabinet_enabled: true,
+                cabinet_ir: Some(cab.to_string_lossy().into_owned()),
+                cabinet_low_cut_hz: 90.0,
+                cabinet_high_cut_hz: 9000.0,
+                reverb_enabled: true,
+                reverb_visible: true,
+                ..EngineState::default()
+            };
+            let live = tone_lab::render(&state, Capture::Run, Capture::Run, &input).unwrap();
+            let offline = render(&state, &input).unwrap();
+            let peak = live.iter().flatten().fold(0.0f32, |p, v| p.max(v.abs()));
+            let worst = live
+                .iter()
+                .flatten()
+                .zip(offline.iter().flatten())
+                .fold(0.0f32, |w, (a, b)| w.max((a - b).abs()));
+            assert!(peak > 1e-3, "cab {k}: silent render");
+            assert!(
+                worst <= 1e-5 * peak.max(1.0),
+                "cab {k}: worst {worst}, peak {peak}"
+            );
+            if k == 1 {
+                let mut dry = state.clone();
+                dry.reverb_enabled = false;
+                dry.reverb_visible = false;
+                let out = render(&dry, &input).unwrap();
+                assert!(out.iter().all(|[l, r]| l == r), "mono IR: channels differ");
+            }
+        }
     }
 }

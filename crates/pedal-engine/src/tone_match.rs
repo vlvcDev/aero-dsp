@@ -28,11 +28,13 @@
 //! (results at the end of docs/tone-match-plan.md).
 
 pub mod cmaes;
+pub mod evidence;
 pub mod search;
 
+pub use evidence::{EffectEvidence, effect_evidence};
 pub use search::{
-    Candidate, Effects, Library, LibraryCapture, Progress, SearchOptions, SearchReport, Stage,
-    evaluate, render_snippets, search, summary,
+    Candidate, Compression, Effects, Family, Library, LibraryCapture, Progress, SearchOptions,
+    SearchReport, Stage, cluster, evaluate, render_snippets, screen_cost, search, summary,
 };
 
 use crate::tone_lab::{self, Attribute, Attributes};
@@ -415,6 +417,16 @@ impl Features {
             dynamics,
             tail,
         }
+    }
+
+    /// The features without their frame-by-frame parts (STFT frames,
+    /// envelope, tail): enough for [`Mode::Replayed`] comparisons, a small
+    /// fraction of the memory.
+    pub(crate) fn compact(mut self) -> Self {
+        self.stft_frames = Vec::new();
+        self.envelope_db = Vec::new();
+        self.tail = None;
+        self
     }
 
     /// Richness (share of energy above 1.5 kHz, dB) per 6 dB level bin from

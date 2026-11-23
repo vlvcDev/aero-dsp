@@ -11,15 +11,20 @@
 //! the true amp and drive captures removed.
 //!
 //! Prints and writes (`summary.json`, `searches.jsonl`) score recovery, how
-//! often the true capture is in the top 3, the audio distance of the best
-//! match, parameter errors and time; and writes a listening pack for the
-//! first `--pack` takes (Replayed, A) under `OUT/pack`.
+//! often the true capture (and its family) is in the top 3 and in stage 2's
+//! shortlist, the audio distance of the best match, parameter errors and
+//! time; and writes a listening pack for the first `--pack` takes
+//! (Replayed, A) under `OUT/pack`.
+//!
+//! Runs on 6 threads unless `--threads` says otherwise; run it under
+//! `nice -n 19`.
 //!
 //! cargo run --release --example tonematch_search -- [--quick] [--takes N]
 //!     [--modes replayed,exact] [--conditions a,b] [--rigs preset,random]
-//!     [--pack 6] [--budget 300] [--first 60] [--threads 16] [--take NAME]
+//!     [--pack 6] [--budget 200] [--first 0] [--threads 6] [--take NAME]
 //!     [--indices 0,5,11]
 //!     [--out DIR]
+#![recursion_limit = "256"]
 mod tonematch_common;
 
 use pedal_engine::{
@@ -69,6 +74,10 @@ fn mr_stft(target: &[Vec<f32>], candidate: &[Vec<f32>]) -> f64 {
         .stft
 }
 
+fn s_trim(s: &EngineState) -> f32 {
+    s.input_trim_db
+}
+
 fn median(v: &[f64]) -> f64 {
     if v.is_empty() {
         return f64::NAN;
@@ -103,7 +112,7 @@ fn main() {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out_dir = PathBuf::from(value("--out").unwrap_or_else(|| {
-        "/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2".into()
+        "/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2b".into()
     }));
     std::fs::create_dir_all(&out_dir).expect("output dir");
     let modes: Vec<Mode> = list("--modes", "replayed,exact")
@@ -122,12 +131,18 @@ fn main() {
     let limit = value("--takes")
         .and_then(|v| v.parse().ok())
         .unwrap_or(if quick { 8 } else { usize::MAX });
-    let mut options = SearchOptions::default();
+    let mut options = SearchOptions {
+        threads: 6,
+        ..SearchOptions::default()
+    };
     if let Some(b) = value("--budget").and_then(|v| v.parse().ok()) {
         options.refine_evaluations = b;
     }
     if let Some(b) = value("--first").and_then(|v| v.parse().ok()) {
         options.refine_first = b;
+    }
+    if let Some(t) = value("--screen-seconds").and_then(|v| v.parse().ok()) {
+        options.screen_seconds = t;
     }
     if let Some(t) = value("--threads").and_then(|v| v.parse().ok()) {
         options.threads = t;
@@ -291,6 +306,38 @@ fn main() {
                         .iter()
                         .position(|c| name_of(Some(&c.capture)) == true_name);
                     let screen_rank = report.screened.iter().position(|e| e.capture == true_name);
+                    // The true capture's family (condition A; in B it was
+                    // removed from the library).
+                    let true_family = report
+                        .families
+                        .iter()
+                        .position(|f| f.members.contains(&true_name));
+                    let family_shortlisted = true_family.map(|f| report.families[f].shortlisted);
+                    let family_rank =
+                        true_family.map(|f| report.candidates.iter().position(|c| c.family == f));
+                    let true_trim = truth.input_trim_db
+                        - if mode == Mode::Replayed {
+                            rig.perturbation.gain_db
+                        } else {
+                            0.0
+                        };
+                    let trim_error = (s_trim(&best.state) - true_trim).abs();
+                    // The true rig's front as stage 2 screens it (condition
+                    // A), against the best screened capture's cost.
+                    let (true_screen, true_screen_wet) = if condition == "a" {
+                        let mut front = truth.clone();
+                        front.input_trim_db = true_trim;
+                        let cost = |effects| {
+                            tone_match::screen_cost(
+                                &target, search_di, &snippets, &base, &library, &options, &front,
+                                effects,
+                            )
+                            .ok()
+                        };
+                        (cost(false), cost(true))
+                    } else {
+                        (None, None)
+                    };
                     let true_cab = truth.cabinet_ir.clone().filter(|_| truth.cabinet_enabled);
                     let found_cab = s.cabinet_ir.clone().filter(|_| s.cabinet_enabled);
                     let record = json!({
@@ -305,6 +352,21 @@ fn main() {
                         "found_captures": report.candidates.iter().map(|c| name_of(Some(&c.capture))).collect::<Vec<_>>(),
                         "found_drive": name_of(best.drive.as_deref()),
                         "true_rank": rank, "screen_rank": screen_rank,
+                        "true_family": true_family,
+                        "true_family_members": true_family.map(|f| report.families[f].members.clone()),
+                        "true_family_shortlisted": family_shortlisted,
+                        "true_family_rank": family_rank.flatten(),
+                        "families": report.families.len(),
+                        "shortlist": report.families.iter().filter(|f| f.shortlisted).map(|f| f.members[0].clone()).collect::<Vec<_>>(),
+                        "trim_error": trim_error,
+                        "true_screen_cost": true_screen,
+                        "true_screen_cost_with_effects": true_screen_wet,
+                        "best_screen_cost": report.screened.first().map(|e| e.score),
+                        "shortlist_screen_cost": report.screened.iter().map(|e| e.score).nth(5),
+                        "true_drive_mix": truth.pedal_mix, "found_drive_mix": s.pedal_mix,
+                        "true_compressor_settings": truth.compressor_enabled.then_some((truth.compressor_threshold_db, truth.compressor_ratio, truth.compressor_attack_ms, truth.compressor_release_ms)),
+                        "found_compressor_settings": s.compressor_enabled.then_some((s.compressor_threshold_db, s.compressor_ratio, s.compressor_attack_ms, s.compressor_release_ms)),
+                        "evidence": report.evidence,
                         "true_cab": name_of(true_cab.as_deref()), "found_cab": name_of(found_cab.as_deref()),
                         "true_trim": truth.input_trim_db, "found_trim": s.input_trim_db,
                         "true_reverb": truth.reverb_enabled.then_some((truth.reverb_decay_seconds, truth.reverb_mix)),
@@ -320,7 +382,7 @@ fn main() {
                         "comparison": best.comparison,
                     });
                     println!(
-                        "{take} {:6} {:8} {} | true {:.2} found {:.2} | capture {} (rank {:?}, screen {:?}) | cab {} | mrstft {:.2} (other rig {:.2}) | {:.1} s",
+                        "{take} {:6} {:8} {} | true {:.2} found {:.2} | capture {} (rank {:?}, screen {:?}, family {:?} shortlisted {:?}) | trim error {:.1} | cab {} | mrstft {:.2} (other rig {:.2}) | {:.1} s",
                         rig.kind,
                         mode_name,
                         condition.to_uppercase(),
@@ -329,6 +391,9 @@ fn main() {
                         name_of(Some(&best.capture)),
                         rank,
                         screen_rank,
+                        true_family,
+                        family_shortlisted,
+                        trim_error,
                         name_of(found_cab.as_deref()),
                         best_mrstft,
                         other_rig_mrstft,
@@ -483,6 +548,15 @@ fn main() {
             .iter()
             .filter_map(|r| r["screen_rank"].as_u64().map(|k| k as f64 + 1.0))
             .collect();
+        let family_shortlisted = rs
+            .iter()
+            .filter(|r| r["true_family_shortlisted"].as_bool() == Some(true))
+            .count();
+        let family_top3 = rs
+            .iter()
+            .filter(|r| r["true_family_rank"].as_u64().is_some())
+            .count();
+        let trim_errors: Vec<f64> = rs.iter().map(|r| f(r, "trim_error")).collect();
         let mrstft: Vec<f64> = rs.iter().map(|r| f(r, "best_mrstft")).collect();
         let other: Vec<f64> = rs.iter().map(|r| f(r, "other_rig_mrstft")).collect();
         let cab_cases: Vec<&&Value> = rs.iter().filter(|r| r["true_cab"] != "none").collect();
@@ -543,13 +617,16 @@ fn main() {
         );
         if condition == "a" {
             println!(
-                "true capture: best {}, in top 3 {}; in stage 2's top 5 {} (median stage-2 rank {:.0})",
+                "true capture: best {}, in top 3 {}; in stage 2's top 5 {} (median stage-2 rank {:.0}); family shortlisted {}, family in top 3 {}",
                 pct(top1, n),
                 pct(top3, n),
                 pct(screen5, n),
-                median(&screen_ranks)
+                median(&screen_ranks),
+                pct(family_shortlisted, n),
+                pct(family_top3, n)
             );
         }
+        println!("trim error: median {:.1} dB", median(&trim_errors));
         println!(
             "MR-STFT of the best vs the target: median {:.2} dB (another true rig: {:.2} dB)",
             median(&mrstft),
@@ -582,6 +659,9 @@ fn main() {
             "ratio_median": median(&ratios), "diff_median": median(&diffs),
             "found_le_true": beat,
             "true_capture_best": top1, "true_capture_top3": top3, "true_capture_screen_top5": screen5,
+            "true_capture_screen_rank_median": median(&screen_ranks),
+            "true_family_shortlisted": family_shortlisted, "true_family_top3": family_top3,
+            "trim_error_median": median(&trim_errors),
             "mrstft_median": median(&mrstft), "other_rig_mrstft_median": median(&other),
             "cab_right": cab_right, "cab_cases": cab_cases.len(),
             "reverb_right": reverb_right, "delay_right": delay_right,

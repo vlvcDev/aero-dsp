@@ -3,8 +3,8 @@
 Rebuild the tone of a guitar recording as an aero-dsp rig, by matching it
 note for note against your own playing.
 
-Status: **milestones 1 and 2 built** (the match score and the search; results
-at the end). Version 1 is the first build; version 2 (training the rig)
+Status: **milestones 1 and 2 built** (the match score and the search), with
+**milestone 2b's search fixes** (results at the end). Version 1 is the first build; version 2 (training the rig)
 follows if version 1 leaves a gap.
 
 ## The idea in one paragraph
@@ -730,3 +730,249 @@ answers are in `answer_key.json`, one level up. Not yet listened to.
    first, and the score weights should be revisited there.
 6. **Run the deferred 46-take sweep** (command above) once the fixes are in, at
    low priority.
+
+## Milestone 2b: search fixes
+
+Milestone 2's failure cases, worked on in the search (`src/tone_match/search.rs`,
+the new `src/tone_match/evidence.rs`) and the renderer (`src/convolution.rs`,
+`src/cabinet.rs`). Not committed yet.
+
+```sh
+nice -n 19 cargo run --release --example tonematch_search -- \
+    --indices 0,2,5,11,14,17,23,28,31,34,40,44 --modes replayed \
+    --conditions a,b --pack 6 --threads 6 --out OUT_DIR
+```
+
+`tonematch_search` now runs on 6 threads by default (`SearchOptions::threads`
+too) and also takes `--screen-seconds`.
+
+### What changed
+
+1. **Capture screening with the front of the rig, by family.**
+   - Every amp is screened alone at −6 and +6 dB (two levels, not three).
+   - **Families:** captures whose screening renders are near-identical
+     (the stage 2 distance after EQ matching, averaged over both levels)
+     are grouped by complete-linkage clustering (`tone_match::cluster`). The
+     threshold is 0.2 of the median distance between two captures, because
+     the distances scale with the take. On the dev takes this joins the APP
+     5153 Ivory channels' near-identical settings (Blue V to X, Red III to
+     VII, Red VIII to X, Green pairs) and the ENGL E530 variants, but nothing
+     across different amps. 0.25 starts to merge unrelated amps. The 12-take
+     run found a median of 77 families among the 94 amps.
+   - The best member of each of the best 20 families is screened with the
+     front of the rig: its level ±4.5 dB, TIGHT 180 Hz, a compressor
+     (−30 dB, 6:1, 4 ms, 120 ms), and the compressor with TIGHT.
+   - **Drives:** every drive goes in front of the best 2 families' best
+     members at full mix, 4.5 dB into it. The best 3 of those are tried
+     blended (mix 0.3). The best 3 drive settings found are also tried in
+     front of the next 20 families' best members. A drive is kept when it
+     beats the amp alone by max(0.3, 8 %), as before. **Pedal mix below 1 is
+     now expressible:** the search sets `pedal_mix` and `pedal_level_db`, not
+     only `pedal_drive_db`.
+   - Every member of the best 6 families is screened at its family's best
+     settings. One capture per family is shortlisted (6 families), and the 3
+     candidates come from 3 different families.
+   - Screens now keep the base's cleanup (gate, DE-MUD, DEHISS), as every
+     exact render does. This made no measurable difference to the ranks (see
+     failure cases).
+   - Reported: `SearchReport::families` (members, best score, shortlisted),
+     each `Screened` entry's family and front settings, and each
+     `Candidate`'s family. The evaluation records the true capture's stage 2
+     rank, whether its family was shortlisted, and the true rig's own stage 2
+     cost (`tone_match::screen_cost`, a public diagnostic).
+2. **The front of the rig searched jointly; trim prior.**
+   - For the 3 finalists, the settings before the amp are searched together
+     on a lattice: trim (1.5 dB steps), TIGHT (6 values), compressor ratio
+     (off and 8 values), threshold (3 dB steps), attack (0.5 to 32 ms) and
+     release (40 to 350 ms). With a drive, its gain, mix (0.1 to 1) and
+     level (3 dB steps) join them.
+   - The seeds are the current point, plus the compressor off or at 4
+     settings, each with the trim at −3, 0 and +3 dB. Without the drive is a
+     seed too.
+   - Then 3 rounds of a pattern search take one step in each dimension plus
+     coupled steps: trim with ratio, trim with threshold, and trim against
+     drive level. Coupled steps are needed because each pair trades level
+     into the amp against compression or drive.
+   - Points are scored by stage 2 screening renders and cached by lattice
+     point, so revisits are free. The best 2 are then recorded at full size,
+     the EQ is refitted, and they are scored exactly.
+   - **Prior:** trims beyond ±6 dB, and drive gains or levels beyond ±12 dB,
+     cost 0.03 per dB (`Pre::prior`). This is added wherever the search
+     compares rigs; reported scores stay exact.
+   - Milestone 2's separate trim, TIGHT, compressor and drive-level grids
+     are gone. CMA-ES now runs only on the finalists, after the joint search,
+     with 200 evaluations each (was 60 on all 5 kept, then 240 more on the
+     finalists). The delay time is no longer a CMA-ES dimension.
+3. **Effects only on evidence** (`tone_match::effect_evidence`). The best rig
+   is rendered dry and compared with the target, snippet by snippet.
+   - **With a clean stop:** a tail at least 4 dB above the dry tail shows a
+     time effect. An echo of at least 100 ms in the target's tail that the
+     dry tail lacks shows a delay at that time. Otherwise the excess shows a
+     reverb, or a reverb also qualifies when stage 1's tail table picked one.
+   - **Without a stop:** a reverb needs the notes to decay at least 8 dB/s
+     slower *and* the envelope floor to sit at least 4 dB higher. A delay
+     needs a repeat in the envelope's autocorrelation 0.25 above the dry
+     render's, at 100 to 1200 ms.
+   - An effect with evidence is switched on (from stage 1's estimate; the
+     delay at the measured time) only if it beats the dry score by 0.05
+     *and* improves the spectrum, STFT and tail parts, not just the
+     dynamics. Every other effect stays off.
+   - The thresholds were set on 4 dev takes outside the 12 (1, 7, 20, 37:
+     64 synthetic cases, each effect on or off, against the true rig dry and
+     against a wrong amp). None of them had a clean stop once an effect was
+     on, so the tail thresholds rest on the synthetic tests.
+   - The first full run showed one bug: a 70 ms "echo" (a reverb's ringing)
+     in a tail hid that reverb. Tail echoes now need at least 100 ms, like
+     the envelope's. That is the only change between the two runs apart from
+     the CMA-ES budget (150 → 200).
+4. **Speed.**
+   - Search renders use a new **offline convolver layout**
+     (`convolution::offline`, `Convolver::new_offline`). It partitions the IR
+     non-uniformly: 64 direct taps, then 64-, 512- and 4096-sample
+     partitions. It is still zero-latency and is chosen per thread, so live
+     audio keeps the uniform 128-sample layout.
+   - Tests check it against direct FIR at every partition edge, against the
+     live layout (within 2e-5), and through the whole renderer: a long stereo
+     IR and a long mono IR with cuts, reverb and cleanup match the live
+     render within 1e-5 of peak.
+   - A replay with the half-second stereo IR (Megabite) fell from 0.19 to
+     0.085 s per 6 s of audio. With a 0.19 s mono IR it fell from 0.078 to
+     0.059 s.
+   - **Mono path, where exact:** with a mono IR the cab plays both channels
+     from one convolution already, so the cuts now filter once and copy it
+     (bit-exact; the test checks L == R).
+   - A mono path for *stereo* IRs is not exact here and was not built.
+     DE-MUD and DEHISS detect on max(|L|, |R|), and the reverb runs a
+     different FDN per channel, so the downmix is not a function of the mid
+     signal.
+   - After the cab, the reverb is now the largest per-replay cost (about
+     0.07 s per 6 s), which a search cannot avoid when the rig has one.
+
+### Results (Replayed, the same 12 takes as milestone 2)
+
+Two full runs, both at 6 threads under `nice -n 19`, all numbers from
+`searches.jsonl`. The table is the second run. The first run (CMA-ES 150, the
+70 ms echo bug) differed only slightly: found score 4.98 / 6.60, compressor
+58 % / 54 %, drive 67 % / 62 %, 53 s median. Milestone 2's numbers are from its
+`searches.jsonl`, so its found score median (4.15) differs from the 3.85
+quoted above, which was the trace's median.
+
+| | M2 A | **M2b A** | M2 B | **M2b B** |
+|---|---:|---:|---:|---:|
+| found score (median) | 4.15 | 4.87 | 5.21 | 6.49 |
+| found − true (median) | +2.30 | +2.83 | +3.35 | +4.99 |
+| true capture best | 38 % (9/24) | 33 % (8/24) | – | – |
+| true capture in top 3 | 38 % (9/24) | 38 % (9/24) | – | – |
+| true capture in stage 2 shortlist (file) | 42 % (10/24) | 42 % (10/24) | – | – |
+| true capture's stage 2 rank (median) | 14 | 13 | – | – |
+| true family in shortlist | – | 46 % (11/24) | – | – |
+| true family in top 3 | 38 % (9/24)¹ | 38 % (9/24) | – | – |
+| cab right | 91 % (20/22) | 95 % (21/22) | 95 % (21/22) | 95 % (21/22) |
+| reverb on/off right | 50 % (12/24) | 46 % (11/24) | 58 % (14/24) | 46 % (11/24) |
+| delay on/off right | 79 % (19/24) | 71 % (17/24) | 79 % (19/24) | 62 % (15/24) |
+| compressor on/off right | 50 % (12/24) | 54 % (13/24) | 54 % (13/24) | 50 % (12/24) |
+| drive yes/no right | 54 % (13/24) | 71 % (17/24) | 54 % (13/24) | 67 % (16/24) |
+| trim error (median, dB)² | 4.9 | 5.9 | 8.4 | 5.5 |
+| MR-STFT best vs target (median, dB) | 2.17 | 2.32 | 2.39 | 2.71 |
+| another true rig (median, dB) | 7.52 | 7.52 | 7.52 | 7.52 |
+| seconds per search, median / max (6 threads, nice 19) | 96 / 142 | **59 / 82** | 98 / 140 | **59 / 83** |
+
+¹ Milestone 2's candidates, checked against milestone 2b's family of the
+true capture for the same take and rig.
+² |found trim − (true trim − the replay's gain)|.
+
+Per stage (median, M2b, A): captures 21.7 s, cabs 3.1 s, refine 33.0 s.
+Per search: about 580 screening renders, 12 full recordings and 630
+replays (milestone 2: 470, 70 and 1,080). Where the score goes (median best
+after each step, A): cab + EQ fit 7.50 → effects on evidence 7.47 → front of
+the rig, jointly 5.76 → CMA-ES 4.87. The joint front search is now the
+largest single gain after the cab fit. Parts of the best match against the
+true rig's (medians, A): spectrum 1.12 / 0.31, STFT 0.48 / 0.14, distortion
+1.12 / 0.43, flatness 1.66 / 0.53, dynamics 2.51 / 1.00, qualities
+0.93 / 0.24.
+
+**Listening pack:**
+`/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2b/replayed12/pack/`,
+the same six takes and format as milestone 2's (`answer_key.json` one level
+up from each take's folder). Not yet listened to.
+
+### What the results say
+
+- **Speed: met.** The median search went from 96 s to 59 s and the maximum
+  from 142 s to 82 s, on 6 threads under `nice -n 19` like milestone 2's
+  Replayed run. This is with more screening work, because there are fewer
+  recordings and replays and the cab is cheaper. The margin is thin. The
+  first run, with CMA-ES at 150, took 53 s.
+- **Drives: better, still half-blind.** Drive yes/no went from 54 to
+  67–71 %, and blended drives can now be found (all 3 drives kept in the A
+  runs were blends at mix 0.3). Presets with a drive still lost their
+  true amp in screening in 8 of 9 A searches.
+- **Compressor: about the same** (50 → 54 % A). The joint search stopped
+  the huge trims (the JC120 case: trim error 6.2 dB, was 16.7 dB, with the
+  compressor on as in the truth). It switches the compressor on for random
+  rigs that have none, though: 5 of the 10 such rigs in A.
+- **Trim error: mixed** (A 4.9 → 5.9 dB, B 8.4 → 5.5 dB). The prior removed
+  the extremes (the maximum fell from 16.7 to 12.9 dB in A and from 29.8 to
+  12.9 dB in B). The trim stays traded
+  against compression and drive level.
+- **Capture identity: not improved.** True capture in the top 3: 38 %, as
+  before. The true family was shortlisted in 46 % (11/24), against 42 % for
+  the file itself.
+- **Effects: more principled, less accurate.** Effects are now on only with
+  evidence. Reverb on/off stayed near a coin flip (46 %): reverb is never
+  switched on without a clean stop, and 14 of 24 true rigs have one. Delay
+  on/off fell from 79 to 71 %, because without a stop the envelope detector
+  rarely reaches its threshold for the true delays. The delay time, when a
+  tail measured it, is within 12 ms (2 of 3; the third came from the
+  envelope, at 1109 against 782 ms).
+- **Found scores are worse** (+2.30 → +2.83 over the true rig in A). Part of
+  milestone 2's score came from effects switched on to shape the dynamics
+  part (its "effects on/off" step took the median from 6.72 to 4.93). Those
+  wins were often for the wrong reason, but sometimes the truth had the
+  effect. The rest is the smaller CMA-ES budget. MR-STFT moved little
+  (2.17 → 2.32 dB, against 7.52 dB for another rig).
+
+### Remaining failure cases, with diagnosis
+
+1. **The screening metric, not its coverage, misses the amp.** For each
+   search, the true rig's own front was scored by stage 2's metric (with the
+   true trim, drive, blend, compressor and TIGHT; `true_screen_cost`). In
+   16 of 24 A searches it scored worse than the 6th shortlisted capture.
+   Even a perfect front search over every capture would miss it.
+   - On the dev takes, these did not help: whole snippets instead of 1.5 s
+     excerpts, full-size instead of lite captures (2.5× the time),
+     reweighting the parts towards the cab-independent ones, and screening
+     with the cleanup.
+   - With the true rig's effects added to its screen, only 8 of 24 score
+     worse than the 6th. This is an upper bound, since the other captures
+     were screened dry. But the target's reverb and delay are the largest
+     confound the screen has. The neutral cab is the other likely one.
+   - Next: screen against an effect-free view of the target (judge only the
+     notes' attacks and bodies, or estimate effects first and add them to
+     the screens), or screen the best ~30 families with a fitted cab.
+2. **Presets with a drive.** GorppenGrop (ENGL Savage + TS808 at mix 0.21
+   behind −30 dB 8:1 compression), mid-dist (5153 Blue IV + TS808) and
+   APP-SD1-Drive-II (E530 + SD1, level −12.6 dB) shortlisted their amp's
+   family in only 1 of 9 A searches (take 317184). In the other 8 the true
+   amp ranked 15th to 42nd, as in milestone 2. Spreading the
+   best drive settings to 20 more families did not change this, which fits
+   case 1.
+3. **Effects without a clean stop are undecidable with these features.**
+   With the base's gate on, a reverb barely moves the decay or the floor
+   between notes. A delay under continuous playing shows in the envelope's
+   autocorrelation, but a wrong amp moves it as much (0.2 to 0.4 on dev
+   takes). Leaving effects off is the honest default. The listener decides,
+   and milestone 3's snippet choice should insist on a clean stop.
+4. **Compressor switched on for uncompressed rigs.** The joint search finds
+   a compressor that improves the screening score for 5 of the 10 random
+   rigs in A that have none, and the exact verification keeps it. A prior on the
+   compressor (as for the trim), or verifying "compressor off" at the joint
+   optimum's trim, is the next thing to try.
+5. **Condition B is worse than in milestone 2** (found − true +4.99 against
+   +3.35). With effects off and one capture per family, the nearest relative
+   is often in a family that was not shortlisted.
+6. **Score regressions from honesty.** Effects switched off without evidence
+   cost score where the truth has them (random rigs: found − true +5.42,
+   against +2.83 for presets). The score is still the judge, so this is a
+   trade of score against parameter accuracy. The listening pack should
+   show which the ear prefers.

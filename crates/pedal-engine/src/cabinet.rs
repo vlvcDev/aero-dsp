@@ -488,12 +488,11 @@ impl<P> CabinetProcessor<P> {
     /// from the playing one; clearing the IR (or installing one while the cab
     /// is inaudible) still fades through dry, since there is nothing to blend.
     fn install_pending(&mut self) {
-        if self.crossfade >= 1.0 {
-            if let Some(old) = self.outgoing.take() {
-                if let Err(Some(old)) = self.mailbox.retire(Some(old)) {
-                    self.outgoing = Some(old); // mailbox busy: retry next block
-                }
-            }
+        if self.crossfade >= 1.0
+            && let Some(old) = self.outgoing.take()
+            && let Err(Some(old)) = self.mailbox.retire(Some(old))
+        {
+            self.outgoing = Some(old); // mailbox busy: retry next block
         }
         if self.wet_mix < 0.001 {
             if self.outgoing.is_none() && self.mailbox.swap_pending(&mut self.active) {
@@ -501,11 +500,12 @@ impl<P> CabinetProcessor<P> {
             }
             return;
         }
-        if self.outgoing.is_none() && self.active.is_some() {
-            if let Some(Some(next)) = self.mailbox.take_pending_if(|ir| ir.is_some()) {
-                self.outgoing = std::mem::replace(&mut self.active, Some(next));
-                self.crossfade = 0.0;
-            }
+        if self.outgoing.is_none()
+            && self.active.is_some()
+            && let Some(Some(next)) = self.mailbox.take_pending_if(|ir| ir.is_some())
+        {
+            self.outgoing = self.active.replace(next);
+            self.crossfade = 0.0;
         }
     }
 
@@ -569,6 +569,11 @@ impl<P: MonoProcessor> MonoProcessor for CabinetProcessor<P> {
         let (low_target, high_target) = self.cut_targets();
         let step = 1.0 / (0.005 * self.sample_rate);
         let settings = self.cut_settings(samples.len());
+        // A mono IR (and a mono IR fading out, if any) gives both channels
+        // the same signal: filter it once (exact, as the filters' states
+        // stay equal).
+        let mono = self.active.as_ref().is_some_and(|ir| ir.right.is_none())
+            && self.outgoing.as_ref().is_none_or(|ir| ir.right.is_none());
         for (dry, frame) in samples.iter().zip(output) {
             let Some(ir) = &mut self.active else {
                 *frame = [*dry; 2];
@@ -587,11 +592,18 @@ impl<P: MonoProcessor> MonoProcessor for CabinetProcessor<P> {
             self.low_mix = move_mix(self.low_mix, low_target, step);
             self.high_mix = move_mix(self.high_mix, high_target, step);
             let left_out = self.cuts[0].tick(left, settings, self.low_mix, self.high_mix);
-            let right_out = self.cuts[1].tick(right, settings, self.low_mix, self.high_mix);
+            let right_out = if mono {
+                left_out
+            } else {
+                self.cuts[1].tick(right, settings, self.low_mix, self.high_mix)
+            };
             *frame = [
                 *dry + (left_out * self.gain - *dry) * self.wet_mix,
                 *dry + (right_out * self.gain - *dry) * self.wet_mix,
             ];
+        }
+        if mono {
+            self.cuts[1] = self.cuts[0];
         }
     }
     fn process(&mut self, samples: &mut [f32]) {
