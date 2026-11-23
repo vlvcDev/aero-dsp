@@ -5,49 +5,90 @@ part of 'main.dart';
 // [BarCommand]s; layer 2 reads "<pedal> <control> <value>" into a change,
 // previewed on the pedal's own control row before it runs.
 
-/// A pedal on the rig, as the bar reads and changes it.
+/// A pedal on the rig (or the drive, amp or cab), as the bar reads and
+/// changes it.
 class BarPedal {
-  const BarPedal({
-    required this.effect,
+  /// An effect pedal.
+  BarPedal({
+    required EffectKind this.effect,
     required this.title,
     required this.on,
     required this.values,
     required this.setValue,
     required this.setOn,
     required this.open,
-  });
+  })  : icon = effect.icon,
+        color = effect.color,
+        _controls = _effectControlDefinitions(effect),
+        _aliases = _effectAliases(effect);
 
-  final EffectKind effect;
+  /// The drive, amp or cab, with its rack controls.
+  BarPedal._unit({
+    required this.title,
+    required this.icon,
+    required this.color,
+    required List<_ControlDefinition> controls,
+    required List<String> aliases,
+    required this.on,
+    required this.values,
+    required this.setValue,
+    required this.setOn,
+    required this.open,
+  })  : effect = null,
+        _controls = controls,
+        _aliases = aliases;
+
+  final EffectKind? effect;
 
   /// "REVERB", or "REVERB #2" when the rig has two.
   final String title;
+  final IconData icon;
+  final Color color;
   final bool on;
   final Map<String, double> values;
   final Future<void> Function(String control, double value) setValue;
   final Future<void> Function(bool on) setOn;
   final VoidCallback open;
-
-  List<_ControlDefinition> get _controls => _effectControlDefinitions(effect);
+  final List<_ControlDefinition> _controls;
+  final List<String> _aliases;
 
   /// Other names people use for it.
-  List<String> get aliases => [
-        effect.name,
-        ...switch (effect) {
-          EffectKind.reverb => ['verb', 'room', 'hall', 'space'],
-          EffectKind.delay => ['echo', 'repeats'],
-          EffectKind.compressor => ['compressor', 'squash', 'sustain'],
-          EffectKind.gate => ['noise gate'],
-          EffectKind.harmonizer => ['harmony', 'harmonizer'],
-          EffectKind.dehiss => ['hiss'],
-          EffectKind.demud => ['demud', 'mud', 'boom'],
-          EffectKind.octaver => ['octave'],
-          EffectKind.eq => ['equalizer', 'equaliser'],
-          EffectKind.tremolo => ['trem'],
-          EffectKind.flanger => ['flange', 'jet'],
-          EffectKind.chorus => ['shimmer'],
-        },
-      ];
+  List<String> get aliases => _aliases;
 }
+
+List<String> _effectAliases(EffectKind effect) => [
+      effect.name,
+      ...switch (effect) {
+        EffectKind.reverb => ['verb', 'room', 'hall', 'space'],
+        EffectKind.delay => ['echo', 'repeats'],
+        EffectKind.compressor => ['compressor', 'squash', 'sustain'],
+        EffectKind.gate => ['noise gate'],
+        EffectKind.harmonizer => ['harmony', 'harmonizer'],
+        EffectKind.dehiss => ['hiss'],
+        EffectKind.demud => ['demud', 'mud', 'boom'],
+        EffectKind.octaver => ['octave'],
+        EffectKind.eq => ['equalizer', 'equaliser'],
+        EffectKind.tremolo => ['trem'],
+        EffectKind.flanger => ['flange', 'jet'],
+        EffectKind.chorus => ['shimmer'],
+      },
+    ];
+
+/// Controls where 0 means off (TIGHT and the cab's cuts): "off" sets 0.
+const _barOffable = {
+  'amp_tight_hz',
+  'cabinet_low_cut_hz',
+  'cabinet_high_cut_hz',
+};
+
+/// Level controls: a rise of more than 6 dB in one command asks first.
+const _barLoud = {
+  'amp_volume_db',
+  'pedal_level_db',
+  'pedal_drive_db',
+  'cabinet_gain_db',
+  'compressor_level_db',
+};
 
 /// One thing the bar can do: go somewhere, run an action, or change a
 /// pedal. Commands with [fill] and no [run] complete the query instead
@@ -70,7 +111,11 @@ class BarCommand {
     this.highlight = const {},
     this.value,
     this.change,
+    this.confirm,
   });
+
+  /// Asked before running: for changes that would hurt by accident.
+  final String? confirm;
 
   final String id;
   final String title;
@@ -245,11 +290,15 @@ bool barNamesPedal(String query, List<BarPedal> pedals) {
 
 String _barFormat(_ControlDefinition c, double v) => c.labels != null
     ? c.format(v)
-    : c.percent
-        ? '${(v * 100).round()}${c.unit}'
-        : c.unit == ':1'
-            ? '${_trim(v)}:1'
-            : '${_trim(v)} ${c.unit}'.trim();
+    : v == 0 && _barOffable.contains(c.keyName)
+        ? 'off'
+        : c.unit == 'Hz' && v >= 1000
+            ? '${_trim(v / 1000)} kHz'
+            : c.percent
+                ? '${(v * 100).round()}${c.unit}'
+                : c.unit == ':1'
+                    ? '${_trim(v)}:1'
+                    : '${_trim(v)} ${c.unit}'.trim();
 
 String _trim(double v) {
   final s = v.abs() >= 100 ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
@@ -263,7 +312,7 @@ List<BarCommand> _pedalRest(BarPedal pedal, String rest) {
         title: '${pedal.title} › Turn ${on ? 'on' : 'off'}',
         section: 'PEDALS',
         icon: on ? Icons.power_settings_new : Icons.power_off_outlined,
-        color: pedal.effect.color,
+        color: pedal.color,
         value: pedal.on ? 'ON' : 'OFF',
         change: on ? 'ON' : 'OFF',
         pedal: pedal,
@@ -276,8 +325,8 @@ List<BarCommand> _pedalRest(BarPedal pedal, String rest) {
         id: 'pedal.${pedal.title}.open',
         title: '${pedal.title} › Open controls',
         section: 'PEDALS',
-        icon: pedal.effect.icon,
-        color: pedal.effect.color,
+        icon: pedal.icon,
+        color: pedal.color,
         value: pedal.on ? 'ON' : 'OFF',
         pedal: pedal,
         run: pedal.open,
@@ -289,7 +338,7 @@ List<BarCommand> _pedalRest(BarPedal pedal, String rest) {
           title: '${pedal.title} › ${_titleCase(c.label)}',
           section: 'PEDALS',
           icon: Icons.tune,
-          color: pedal.effect.color,
+          color: pedal.color,
           value: _barFormat(c, pedal.values[c.keyName] ?? c.minimum),
           pedal: pedal,
           highlight: {c.keyName},
@@ -329,7 +378,7 @@ List<BarCommand> _pedalRest(BarPedal pedal, String rest) {
         title: '${pedal.title} › ${_titleCase(c.label)}',
         section: 'PEDALS',
         icon: Icons.tune,
-        color: pedal.effect.color,
+        color: pedal.color,
         value: _barFormat(c, now),
         pedal: pedal,
         highlight: {c.keyName},
@@ -337,19 +386,27 @@ List<BarCommand> _pedalRest(BarPedal pedal, String rest) {
       ));
       continue;
     }
-    final next = _barParseValue(c, value, now);
+    final next = value == 'off' && _barOffable.contains(c.keyName)
+        ? 0.0
+        : _barParseValue(c, value, now);
     if (next == null) continue;
+    final loud = _barLoud.contains(c.keyName) && next - now > 6;
     out.add(BarCommand(
       id: 'pedal.${pedal.title}.${c.keyName}.set',
       title: '${pedal.title} › ${_titleCase(c.label)}',
       section: 'PEDALS',
       icon: Icons.tune,
-      color: pedal.effect.color,
+      color: pedal.color,
       value: _barFormat(c, now),
       change: _barFormat(c, next),
       pedal: pedal,
       preview: {...pedal.values, c.keyName: next},
       highlight: {c.keyName},
+      confirm: loud
+          ? 'Raise ${pedal.title} ${c.label.toLowerCase()} by '
+              '${_trim(next - now)} dB in one go? That is a big jump in '
+              'volume.'
+          : null,
       run: () => pedal.setValue(c.keyName, next),
     ));
   }
@@ -508,7 +565,7 @@ class _CommandBarState extends State<CommandBar> {
     _refresh();
   }
 
-  void _run([BarCommand? command]) {
+  Future<void> _run([BarCommand? command]) async {
     if (_results.isEmpty) return;
     final c = command ?? _results[_selected];
     if (!c.enabled) return;
@@ -516,6 +573,26 @@ class _CommandBarState extends State<CommandBar> {
     if (run == null) {
       _fill(c);
       return;
+    }
+    final question = c.confirm;
+    if (question != null) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(c.title),
+          content: Text(question),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('CANCEL')),
+            FilledButton(
+                key: const ValueKey('command-bar-confirm'),
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('DO IT')),
+          ],
+        ),
+      );
+      if (yes != true || !mounted) return;
     }
     final recent = _recent..remove(c.id);
     PracticeMemory.instance
@@ -609,8 +686,8 @@ class _CommandBarState extends State<CommandBar> {
                 focusNode: _focus,
                 autofocus: true,
                 onChanged: (_) => _refresh(),
-                onSubmitted: (_) {
-                  _run();
+                onSubmitted: (_) async {
+                  await _run();
                   if (mounted) _focus.requestFocus();
                 },
                 style: const TextStyle(fontSize: 18, color: LostChrome.pearl),
@@ -669,7 +746,7 @@ class _CommandBarState extends State<CommandBar> {
     return InkWell(
       key: ValueKey('command-bar-row-${c.id}'),
       borderRadius: BorderRadius.circular(10),
-      onTap: () => _run(c),
+      onTap: () => unawaited(_run(c)),
       onHover: (on) {
         if (on && _selected != index) setState(() => _selected = index);
       },
@@ -795,15 +872,13 @@ class _PedalPreview extends StatelessWidget {
               width: 26,
               height: 26,
               decoration: BoxDecoration(
-                  color: pedal.effect.color,
-                  borderRadius: BorderRadius.circular(7)),
-              child: Icon(pedal.effect.icon,
-                  size: 16, color: const Color(0xff04101f)),
+                  color: pedal.color, borderRadius: BorderRadius.circular(7)),
+              child: Icon(pedal.icon, size: 16, color: const Color(0xff04101f)),
             ),
             const SizedBox(width: 10),
             Text('${pedal.title} PARAMETERS',
                 style: TextStyle(
-                    color: pedal.effect.color,
+                    color: pedal.color,
                     fontWeight: FontWeight.w900,
                     letterSpacing: .9)),
             const Spacer(),
@@ -833,6 +908,9 @@ class _PedalPreview extends StatelessWidget {
                   highlight: command.highlight,
                   onChanged: (_, __) {},
                   onChangeEnd: (_, __) async {},
+                  // Shows TIGHT and the cab's cuts as OFF at 0, as the deck
+                  // does.
+                  onToggle: (_) {},
                 ),
               ),
             ),

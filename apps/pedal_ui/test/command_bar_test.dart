@@ -39,6 +39,16 @@ class BarClient extends ControlClient {
   BarClient() : super(socketPath: '/nonexistent/command-bar-test.sock');
   final controls = <(String, double)>[];
   final bypass = <(EffectKind, bool)>[];
+  final loaded = <String>[];
+
+  @override
+  Future<List<PresetSummary>> listPresets() async => const [
+        PresetSummary(
+            id: 'p-crunch', name: 'Crunch Rhythm', preModel: null, model: null),
+      ];
+
+  @override
+  Future<void> loadPreset(String id) async => loaded.add(id);
 
   @override
   Future<void> connect() async {}
@@ -236,6 +246,12 @@ void main() {
         'reverb_enabled': true,
         'reverb_mix': .25,
         'reverb_decay_seconds': 2.5,
+        'model': '/models/amp.nam',
+        'amp_bass_db': 0.0,
+        'amp_mid_db': 0.0,
+        'amp_treble_db': -2.0,
+        'amp_volume_db': 0.0,
+        'amp_tight_hz': 120.0,
       });
       await tester.pump();
       await tester.pump();
@@ -292,6 +308,99 @@ void main() {
       await tester.pumpAndSettle();
       expect(client.controls.single.$1, 'reverb_mix');
       expect(client.controls.single.$2, closeTo(.4, 1e-9));
+      await finish(tester);
+    });
+
+    Future<void> type(WidgetTester tester, String text) async {
+      await tester.enterText(
+          find.byKey(const ValueKey('command-bar-input')), text);
+      await tester.pump();
+    }
+
+    Future<void> enter(WidgetTester tester) async {
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the amp\'s knobs, with the amp\'s own controls as preview',
+        (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'amp treble -4');
+      expect(find.text('→ -4 dB'), findsOneWidget);
+      expect(find.text('AMP PARAMETERS'), findsOneWidget);
+      await enter(tester);
+      expect(client.controls.single, ('amp_treble_db', -4.0));
+      expect(find.text('AMP treble -4 dB'), findsOneWidget,
+          reason: 'an undo snackbar names the change');
+
+      await openBar(tester);
+      await type(tester, 'amp tight off');
+      expect(find.text('→ off'), findsOneWidget);
+      await enter(tester);
+      expect(client.controls.last, ('amp_tight_hz', 0.0));
+      await finish(tester);
+    });
+
+    testWidgets('a big jump in volume asks first', (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'amp volume 12');
+      await enter(tester);
+      expect(find.byKey(const ValueKey('command-bar-confirm')), findsOneWidget);
+      expect(client.controls, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('command-bar-confirm')));
+      await tester.pumpAndSettle();
+      expect(client.controls.single, ('amp_volume_db', 12.0));
+
+      await openBar(tester);
+      await type(tester, 'amp volume up 3');
+      await enter(tester);
+      expect(find.byKey(const ValueKey('command-bar-confirm')), findsNothing,
+          reason: 'small steps just run');
+      expect(client.controls.last.$1, 'amp_volume_db');
+      await finish(tester);
+    });
+
+    testWidgets('a preset loads by name', (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'crunch');
+      expect(find.byKey(const ValueKey('command-bar-row-preset.p-crunch')),
+          findsOneWidget);
+      await enter(tester);
+      expect(client.loaded, ['p-crunch']);
+      await finish(tester);
+    });
+
+    testWidgets('every header menu item and practice section is in the bar',
+        (tester) async {
+      await pumpApp(tester);
+      for (final label in [
+        'AI Tone Maker',
+        'TONE3000',
+        'Save what I just played',
+        'Riff Vault',
+        'Tone Lab (last take)',
+      ]) {
+        await openBar(tester);
+        await type(tester, label);
+        expect(
+            find.byKey(ValueKey('command-bar-row-menu.$label')), findsOneWidget,
+            reason: label);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+      }
+      for (final section in PracticeSection.values) {
+        await openBar(tester);
+        await type(tester, section.label);
+        expect(
+            find.byKey(ValueKey('command-bar-row-go.practice.${section.name}')),
+            findsOneWidget,
+            reason: section.label);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+      }
       await finish(tester);
     });
 

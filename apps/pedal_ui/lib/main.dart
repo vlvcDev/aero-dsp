@@ -1912,42 +1912,149 @@ class _RigScreenState extends State<RigScreen> {
         .addPostFrameCallback((_) => _practice.currentState?.show(section));
   }
 
-  void _openCommandBar() {
+  /// Presets for the command bar, fetched when it opens.
+  List<PresetSummary> _barPresets = const [];
+
+  Future<void> _openCommandBar() async {
     if (ModalRoute.of(context)?.isCurrent == false) return;
-    unawaited(
-        showCommandBar(context, commands: _barCommands, pedals: _barPedals));
+    if (_engine.connected) {
+      try {
+        _barPresets = await _client
+            .listPresets()
+            .timeout(const Duration(milliseconds: 400));
+      } catch (_) {
+        // The list is a nicety; the bar opens without it.
+      }
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    await showCommandBar(context, commands: _barCommands, pedals: _barPedals);
   }
 
-  /// The rig's pedals, for the command bar: read from the rig document like
-  /// the board, changed the way the board changes them.
+  /// Runs a change from the command bar as an undoable step, and says so.
+  Future<void> _barChange(String label, Future<void> Function() change) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await RigHistory.instance.record(label, change);
+      if (mounted) showUndoSnackBar(context, label);
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text('$error')));
+    }
+  }
+
+  String _barLabel(String title, List<_ControlDefinition> controls,
+      String control, double value) {
+    final c = controls.where((c) => c.keyName == control).firstOrNull;
+    if (c == null) return title;
+    return '$title ${c.label.toLowerCase()} ${_barFormat(c, value)}';
+  }
+
+  /// Opens a pedal or rack unit's controls on the pedals screen.
+  void _barOpen(BoardItem item) {
+    _showWorkspace();
+    if (_advanced) _setAdvanced(false);
+    _select(item);
+  }
+
+  /// The rig's pedals and its drive, amp and cab, for the command bar: read
+  /// like the board reads them, changed the way the board changes them.
   List<BarPedal> _barPedals() {
     if (!_engine.connected || !_rigSync.loaded) return const [];
     final view = BoardView.fromDocument(_patchDocument.data);
+    final e = _engine;
+    BarPedal unit(
+            String title,
+            IconData icon,
+            Color color,
+            List<_ControlDefinition> controls,
+            List<String> aliases,
+            bool on,
+            String item,
+            Future<void> Function(bool on) toggle) =>
+        BarPedal._unit(
+          title: title,
+          icon: icon,
+          color: color,
+          controls: controls,
+          aliases: aliases,
+          on: on,
+          values: {
+            for (final c in controls)
+              c.keyName:
+                  (e.audioSettings[c.keyName] as num?)?.toDouble() ?? c.minimum,
+          },
+          setValue: (control, value) => _barChange(
+              _barLabel(title, controls, control, value),
+              () => _client.setControl(control, value)),
+          setOn: (on) =>
+              _barChange('$title ${on ? 'on' : 'off'}', () => toggle(on)),
+          open: () => _barOpen(item),
+        );
     return [
       for (final p in view.pedals)
-        BarPedal(
-          effect: p.effect,
-          title: '${p.effect.label}${p.number == null ? '' : ' #${p.number}'}',
-          on: p.enabled,
-          values: nodeSnapshot(_engine, p.effect, p.params)
-              .effectControls(p.effect),
-          setValue: _custom
-              ? (control, value) async => _patchDocument.setNodeControl(
-                  p.nodeId, p.effect, control, value)
-              : _client.setControl,
-          setOn: _custom
-              ? (on) async => _patchDocument.setNodeEnabled(p.nodeId, on)
-              : (on) => _toggleEffect(p.effect, !on),
-          open: () {
-            _showWorkspace();
-            if (_advanced) _setAdvanced(false);
-            _select(_custom ? p.item : 'effect:${p.effect.name}');
-          },
-        ),
+        () {
+          final title =
+              '${p.effect.label}${p.number == null ? '' : ' #${p.number}'}';
+          final controls = _effectControlDefinitions(p.effect);
+          return BarPedal(
+            effect: p.effect,
+            title: title,
+            on: p.enabled,
+            values: nodeSnapshot(_engine, p.effect, p.params)
+                .effectControls(p.effect),
+            setValue: (control, value) => _barChange(
+                _barLabel(title, controls, control, value),
+                _custom
+                    ? () async => _patchDocument.setNodeControl(
+                        p.nodeId, p.effect, control, value)
+                    : () => _client.setControl(control, value)),
+            setOn: (on) => _barChange(
+                '$title ${on ? 'on' : 'off'}',
+                _custom
+                    ? () async => _patchDocument.setNodeEnabled(p.nodeId, on)
+                    : () => _toggleEffect(p.effect, !on)),
+            open: () => _barOpen(_custom ? p.item : 'effect:${p.effect.name}'),
+          );
+        }(),
+      // The rack's units go through the engine's controls; a custom
+      // patch's captures are edited as nodes, in advanced mode.
+      if (!_custom) ...[
+        if (e.preModel != null)
+          unit(
+              'DRIVE',
+              Mdi.lightningBolt,
+              NodeColors.drive,
+              _slotControlDefinitions(ModelSlot.pre),
+              ['boost', 'overdrive', 'od', 'distortion', 'pedal capture'],
+              !e.preBypassed,
+              'pre',
+              (on) => _toggleSlot(ModelSlot.pre, !on)),
+        if (e.model != null)
+          unit(
+              'AMP',
+              Mdi.amplifier,
+              NodeColors.capture,
+              _slotControlDefinitions(ModelSlot.amp),
+              ['amplifier', 'head', 'tone stack'],
+              !e.ampBypassed,
+              'amp',
+              (on) => _toggleSlot(ModelSlot.amp, !on)),
+        if (e.cabinetIr != null)
+          unit(
+              'CAB',
+              Mdi.speaker,
+              NodeColors.cabinet,
+              _CabinetControlsSheetState._controls,
+              ['cabinet', 'ir', 'speaker'],
+              e.cabinetEnabled,
+              'cab',
+              (on) => _toggleCabinet(!on)),
+      ],
     ];
   }
 
   /// Everything else the command bar reaches: screens, tools and actions.
+  /// The header menus' items come straight from the menus, so the bar has
+  /// everything they have.
   List<BarCommand> _barCommands() {
     final online = _engine.connected;
     const offline = 'Engine offline';
@@ -1968,19 +2075,38 @@ class _RigScreenState extends State<RigScreen> {
             {String path = '',
             List<String> aliases = const [],
             String? shortcut,
-            bool needsEngine = true,
-            Color color = route}) =>
+            bool needsEngine = true}) =>
         BarCommand(
             id: 'act.$id',
             title: title,
             section: section,
             icon: icon,
-            color: color,
+            color: route,
             path: path,
             aliases: aliases,
             shortcut: shortcut,
             run: run,
             disabledReason: needsEngine && !online ? offline : null);
+    BarCommand menu(String section, _HeaderMenuItem item,
+            {List<String> aliases = const []}) =>
+        BarCommand(
+            id: 'menu.${item.label}',
+            title: item.label,
+            section: section,
+            icon: item.icon,
+            color: route,
+            path: section == 'TONE' ? 'Tone menu' : 'Takes menu',
+            aliases: aliases,
+            shortcut: item.shortcut,
+            run: item.onSelected,
+            disabledReason: item.onSelected == null ? offline : null);
+    const menuAliases = {
+      'AI Tone Maker': ['ai', 'make a tone', 'describe a tone'],
+      'TONE3000': ['download captures', 'tone 3000'],
+      'Save what I just played': ['save riff', 'keep that', 'capture'],
+      'Riff Vault': ['riffs', 'takes', 'recordings'],
+      'Tone Lab (last take)': ['tone lab', 'compare tones'],
+    };
     return [
       go('pedals', 'Pedals', Icons.electric_bolt_rounded,
           () => _showWorkspace(),
@@ -2009,14 +2135,27 @@ class _RigScreenState extends State<RigScreen> {
       },
           path: 'Pedals',
           aliases: ['advanced', 'graph', 'nodes', 'patch lab', 'routing']),
+      for (final item in _toneItems())
+        menu('TONE', item, aliases: menuAliases[item.label] ?? const []),
+      for (final item in _takeItems())
+        menu('TAKES', item, aliases: menuAliases[item.label] ?? const []),
       act('TONE', 'presets', 'Presets', Icons.star_outline, _showPresets,
           aliases: ['load preset', 'save preset', 'patches']),
-      act('TONE', 'tone-maker', 'AI Tone Maker', Icons.auto_awesome,
-          _showToneMaker,
-          path: 'Tone', aliases: ['ai', 'make a tone', 'describe a tone']),
-      act('TONE', 'tone3000', 'TONE3000', Icons.cloud_download_outlined,
-          _showTone3000,
-          path: 'Tone', aliases: ['download captures', 'tone 3000']),
+      for (final preset in _barPresets)
+        BarCommand(
+          id: 'preset.${preset.id}',
+          title: preset.name,
+          section: 'PRESETS',
+          icon: Icons.star,
+          color: NodeColors.capture,
+          path:
+              preset.id == _engine.presetId ? 'Preset · playing now' : 'Preset',
+          aliases: ['preset ${preset.name}', 'load ${preset.name}'],
+          value: preset.id == _engine.presetId ? 'NOW' : null,
+          disabledReason: online ? null : offline,
+          run: () => _barChange(
+              'Load “${preset.name}”', () => _client.loadPreset(preset.id)),
+        ),
       act('TONE', 'amp', 'Change amp capture', Mdi.amplifier,
           () => _showToneBrowser(ToneTarget.amp),
           path: 'Tone browser', aliases: ['amp', 'nam', 'model']),
@@ -2029,15 +2168,6 @@ class _RigScreenState extends State<RigScreen> {
       act('PEDALS', 'add-pedal', 'Add a pedal', Icons.add_box_outlined,
           _showAddPedal,
           aliases: ['new pedal', 'insert']),
-      act('TAKES', 'save-riff', 'Save what I just played',
-          Icons.bookmark_add_outlined, _saveLastRiff,
-          shortcut: 'Ctrl+R', aliases: ['save riff', 'keep that', 'capture']),
-      act('TAKES', 'riff-vault', 'Riff Vault', Icons.bookmark_added_outlined,
-          _showRiffVault,
-          needsEngine: false, aliases: ['riffs', 'takes', 'recordings']),
-      act('TAKES', 'tone-lab', 'Tone Lab (last take)', Icons.science_outlined,
-          _showToneLab,
-          aliases: ['tone lab', 'compare tones']),
       act('TOOLS', 'tuner', 'Tuner', Icons.speed, _showTuner,
           shortcut: 'T', aliases: ['tune']),
       act('TOOLS', 'outputs', 'Audio outputs', Icons.speaker_group_outlined,
@@ -2054,67 +2184,6 @@ class _RigScreenState extends State<RigScreen> {
           shortcut: 'Ctrl+Z', aliases: ['go back', 'revert']),
       act('EDIT', 'save', 'Save preset', Icons.save_outlined, _quickSave,
           shortcut: 'Ctrl+S'),
-      ..._barRack(online),
-    ];
-  }
-
-  /// The drive, amp and cab: open and switch on or off.
-  List<BarCommand> _barRack(bool online) {
-    if (!online) return const [];
-    BarCommand unit(String id, String title, IconData icon, Color color,
-            bool on, String item, Future<void> Function(bool on) toggle) =>
-        BarCommand(
-          id: 'rack.$id',
-          title: title,
-          section: 'PEDALS',
-          icon: icon,
-          color: color,
-          value: on ? 'ON' : 'OFF',
-          aliases: [id],
-          run: () {
-            _showWorkspace();
-            if (_advanced) _setAdvanced(false);
-            _select(item);
-          },
-        );
-    BarCommand flip(String id, String title, bool on,
-            Future<void> Function(bool on) toggle) =>
-        BarCommand(
-          id: 'rack.$id.toggle',
-          title: '$title › Turn ${on ? 'off' : 'on'}',
-          section: 'PEDALS',
-          icon: on ? Icons.power_off_outlined : Icons.power_settings_new,
-          color: NodeColors.capture,
-          value: on ? 'ON' : 'OFF',
-          change: on ? 'OFF' : 'ON',
-          aliases: ['$id ${on ? 'off' : 'on'}', '$id bypass'],
-          run: () => toggle(!on),
-        );
-    Future<void> slot(ModelSlot s, bool on) => _toggleSlot(s, !on);
-    return [
-      if (_engine.preModel != null) ...[
-        unit(
-            'drive',
-            'DRIVE › Open controls',
-            Mdi.lightningBolt,
-            NodeColors.drive,
-            !_engine.preBypassed,
-            'pre',
-            (on) => slot(ModelSlot.pre, on)),
-        flip('drive', 'DRIVE', !_engine.preBypassed,
-            (on) => slot(ModelSlot.pre, on)),
-      ],
-      if (_engine.model != null) ...[
-        unit('amp', 'AMP › Open controls', Mdi.amplifier, NodeColors.capture,
-            !_engine.ampBypassed, 'amp', (on) => slot(ModelSlot.amp, on)),
-        flip('amp', 'AMP', !_engine.ampBypassed,
-            (on) => slot(ModelSlot.amp, on)),
-      ],
-      if (_engine.cabinetIr != null) ...[
-        unit('cab', 'CAB › Open controls', Mdi.speaker, NodeColors.cabinet,
-            _engine.cabinetEnabled, 'cab', (on) => _toggleCabinet(!on)),
-        flip('cab', 'CAB', _engine.cabinetEnabled, (on) => _toggleCabinet(!on)),
-      ],
     ];
   }
 
@@ -4251,19 +4320,8 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
     _commit(control, value);
   }
 
-  List<_ControlDefinition> get _controls => widget.slot == ModelSlot.pre
-      ? const [
-          _ControlDefinition('pedal_drive_db', 'DRIVE', -24, 24, 96, 'dB'),
-          _ControlDefinition('pedal_mix', 'MIX', 0, 1, 20, '%', percent: true),
-          _ControlDefinition('pedal_level_db', 'LEVEL', -24, 24, 96, 'dB'),
-        ]
-      : const [
-          _ControlDefinition('amp_bass_db', 'BASS', -12, 12, 48, 'dB'),
-          _ControlDefinition('amp_mid_db', 'MID', -12, 12, 48, 'dB'),
-          _ControlDefinition('amp_treble_db', 'TREBLE', -12, 12, 48, 'dB'),
-          _ControlDefinition('amp_volume_db', 'VOLUME', -24, 24, 96, 'dB'),
-          _ControlDefinition('amp_tight_hz', 'TIGHT', 20, 300, 28, 'Hz'),
-        ];
+  List<_ControlDefinition> get _controls =>
+      _slotControlDefinitions(widget.slot);
 
   Future<void> _commit(_ControlDefinition control, double value) async {
     try {
@@ -17395,3 +17453,19 @@ List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
               percent: true),
         ],
     };
+
+/// The drive's or amp's controls, as its panel shows them.
+List<_ControlDefinition> _slotControlDefinitions(ModelSlot slot) => slot ==
+        ModelSlot.pre
+    ? const [
+        _ControlDefinition('pedal_drive_db', 'DRIVE', -24, 24, 96, 'dB'),
+        _ControlDefinition('pedal_mix', 'MIX', 0, 1, 20, '%', percent: true),
+        _ControlDefinition('pedal_level_db', 'LEVEL', -24, 24, 96, 'dB'),
+      ]
+    : const [
+        _ControlDefinition('amp_bass_db', 'BASS', -12, 12, 48, 'dB'),
+        _ControlDefinition('amp_mid_db', 'MID', -12, 12, 48, 'dB'),
+        _ControlDefinition('amp_treble_db', 'TREBLE', -12, 12, 48, 'dB'),
+        _ControlDefinition('amp_volume_db', 'VOLUME', -24, 24, 96, 'dB'),
+        _ControlDefinition('amp_tight_hz', 'TIGHT', 20, 300, 28, 'Hz'),
+      ];
