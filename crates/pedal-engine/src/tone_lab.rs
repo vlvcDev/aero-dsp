@@ -649,6 +649,39 @@ pub(crate) struct Views {
 /// Full render of `input` through `state` that also records both captures'
 /// outputs (materializes the views).
 pub(crate) fn record(state: &EngineState, input: &[f32]) -> Result<(Views, Vec<[f32; 2]>), String> {
+    record_after(state, None, input)
+}
+
+/// [`record`], with the pedal capture replayed from `pedal` (its stored
+/// output for this same input) instead of run, if given; the returned
+/// pedal view is then `pedal` itself.
+pub(crate) fn record_after(
+    state: &EngineState,
+    pedal: Option<&View>,
+    input: &[f32],
+) -> Result<(Views, Vec<[f32; 2]>), String> {
+    if let Some(view) = pedal {
+        let amp = Arc::new(Tap::default());
+        let output = render(
+            state,
+            Capture::replay(view),
+            Capture::Record(Arc::clone(&amp)),
+            input,
+        )?;
+        let (meta, align) = *amp.info.lock().expect("view info");
+        let amp = View {
+            data: Arc::new(std::mem::take(&mut *amp.data.lock().expect("view log"))),
+            meta,
+            align,
+        };
+        return Ok((
+            Views {
+                pedal: view.clone(),
+                amp,
+            },
+            output,
+        ));
+    }
     let (pedal, amp) = (Arc::new(Tap::default()), Arc::new(Tap::default()));
     let output = render(
         state,

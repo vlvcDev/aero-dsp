@@ -22,8 +22,11 @@
 //! cargo run --release --example tonematch_search -- [--quick] [--takes N]
 //!     [--modes replayed,exact] [--conditions a,b] [--rigs preset,random]
 //!     [--pack 6] [--budget 200] [--first 0] [--threads 6] [--take NAME]
-//!     [--indices 0,5,11]
+//!     [--indices 0,5,11] [--cache DIR]
 //!     [--out DIR]
+//!
+//! `--cache DIR`: stage 2 screens from the pre-render cache built there
+//! (`tonematch_prerender`, milestone 2c).
 #![recursion_limit = "256"]
 mod tonematch_common;
 
@@ -31,7 +34,9 @@ use pedal_engine::{
     EngineState,
     audio_file::write_float_wav,
     tone_lab,
-    tone_match::{self, Features, Library, Mode, SearchOptions, Snippet},
+    tone_match::{
+        self, Features, Library, Mode, SearchOptions, Snippet, prerender::PrerenderCache,
+    },
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -146,6 +151,11 @@ fn main() {
     }
     if let Some(t) = value("--threads").and_then(|v| v.parse().ok()) {
         options.threads = t;
+    }
+    if let Some(dir) = value("--cache") {
+        let cache = PrerenderCache::open(dir).expect("cache");
+        assert!(cache.manifest().is_some(), "--cache: build it first");
+        options.prerender = Some(std::sync::Arc::new(cache));
     }
 
     let store = pedal_engine::presets::load_or_default(&root.join(".pedal-dev/presets.json"));
@@ -315,6 +325,20 @@ fn main() {
                     let family_shortlisted = true_family.map(|f| report.families[f].shortlisted);
                     let family_rank =
                         true_family.map(|f| report.candidates.iter().position(|c| c.family == f));
+                    let cache = report.cache.as_ref();
+                    let true_cache_rank =
+                        cache.and_then(|c| c.ranked.iter().position(|r| r.capture == true_name));
+                    let true_cache_entry =
+                        true_cache_rank.and_then(|r| cache.map(|c| c.ranked[r].clone()));
+                    let family_rendered = match (cache, true_family) {
+                        (Some(c), Some(f)) => Some(c.rendered_families.contains(&f)),
+                        _ => None,
+                    };
+                    let stage2_seconds = report
+                        .seconds
+                        .iter()
+                        .find(|(st, _)| *st == tone_match::Stage::Captures)
+                        .map(|(_, v)| *v);
                     let true_trim = truth.input_trim_db
                         - if mode == Mode::Replayed {
                             rig.perturbation.gain_db
@@ -356,6 +380,14 @@ fn main() {
                         "true_family_members": true_family.map(|f| report.families[f].members.clone()),
                         "true_family_shortlisted": family_shortlisted,
                         "true_family_rank": family_rank.flatten(),
+                        "true_family_rendered": family_rendered,
+                        "true_cache_rank": true_cache_rank,
+                        "true_cache_entry": true_cache_entry,
+                        "stage2_seconds": stage2_seconds,
+                        "cache_seconds": cache.map(|c| c.cache_seconds),
+                        "cache_render_seconds": cache.map(|c| c.render_seconds),
+                        "cache_missing": cache.map(|c| c.missing),
+                        "screen": if cache.is_some() { "cache" } else { "old" },
                         "families": report.families.len(),
                         "shortlist": report.families.iter().filter(|f| f.shortlisted).map(|f| f.members[0].clone()).collect::<Vec<_>>(),
                         "trim_error": trim_error,

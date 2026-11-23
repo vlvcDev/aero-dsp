@@ -29,12 +29,14 @@
 
 pub mod cmaes;
 pub mod evidence;
+pub mod prerender;
 pub mod search;
 
 pub use evidence::{EffectEvidence, effect_evidence};
 pub use search::{
-    Candidate, Compression, Effects, Family, Library, LibraryCapture, Progress, SearchOptions,
-    SearchReport, Stage, cluster, evaluate, render_snippets, screen_cost, search, summary,
+    CacheRanked, CacheScreen, Candidate, Compression, Effects, Family, Library, LibraryCapture,
+    Progress, SearchOptions, SearchReport, Stage, cluster, evaluate, render_snippets, screen_cost,
+    search, summary,
 };
 
 use crate::tone_lab::{self, Attribute, Attributes};

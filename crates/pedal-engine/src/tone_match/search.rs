@@ -45,6 +45,7 @@ use super::{
     band_levels, bands, candidate_tail,
     cmaes::Cmaes,
     evidence::{EffectEvidence, TAIL_EXCESS_DB, effect_evidence},
+    prerender::{self, BandResponse, PrerenderCache, Signature, TargetView},
     score_features, tail_distance,
 };
 use crate::{
@@ -157,13 +158,13 @@ impl Library {
         }
     }
 
-    fn amps(&self) -> Vec<usize> {
+    pub(crate) fn amps(&self) -> Vec<usize> {
         (0..self.captures.len())
             .filter(|&i| !self.captures[i].drive)
             .collect()
     }
 
-    fn drives(&self) -> Vec<usize> {
+    pub(crate) fn drives(&self) -> Vec<usize> {
         (0..self.captures.len())
             .filter(|&i| self.captures[i].drive)
             .collect()
@@ -227,6 +228,20 @@ pub struct SearchOptions {
     /// for their own guitar); otherwise they are switched off.
     pub keep_cleanup: bool,
     pub seed: u64,
+    /// The pre-render cache ([`prerender`]). With one, stage 2 shortlists
+    /// from it (every amp alone and every drive → amp pair, the cab
+    /// applied analytically) and renders only the shortlist; without, it
+    /// screens by rendering as before.
+    #[serde(skip)]
+    pub prerender: Option<Arc<PrerenderCache>>,
+    /// With the cache: the families whose best members are then rendered
+    /// (their front of the rig and best drives), and how many of them are
+    /// chosen by their best drive pair rather than their amp alone.
+    pub cache_families: usize,
+    pub cache_drive_families: usize,
+    /// With the cache: each rendered family's best drive pairs (distinct
+    /// drives) tried by real renders.
+    pub cache_pairs: usize,
 }
 
 impl Default for SearchOptions {
@@ -255,6 +270,10 @@ impl Default for SearchOptions {
             results: 3,
             keep_cleanup: true,
             seed: 0x70AE_3A7C,
+            prerender: None,
+            cache_families: 20,
+            cache_drive_families: 8,
+            cache_pairs: 2,
         }
     }
 }
@@ -360,6 +379,42 @@ pub struct Counts {
     pub other: usize,
 }
 
+/// One amp's best cached render (stage 2 with the cache).
+#[derive(Clone, Debug, Serialize)]
+pub struct CacheRanked {
+    pub capture: String,
+    pub drive: Option<String>,
+    /// On the search's DI.
+    pub trim_db: f32,
+    pub mix: f32,
+    /// Cache screen cost plus [`Pre::prior`].
+    pub cost: f64,
+    /// [`prerender::EntryScore::parts`].
+    pub parts: [f64; 5],
+    /// Its amp alone (best level).
+    pub alone_cost: f64,
+    /// Index into [`SearchReport::families`].
+    pub family: usize,
+}
+
+/// Stage 2's use of the pre-render cache.
+#[derive(Clone, Debug, Serialize)]
+pub struct CacheScreen {
+    /// Units (amps alone, drive → amp pairs) found, and missing or stale.
+    pub units: usize,
+    pub missing: usize,
+    /// Trim on the search's DI = the cache's level + this.
+    pub level_offset_db: f32,
+    /// Every amp at its best cached setting, best first.
+    pub ranked: Vec<CacheRanked>,
+    /// Families rendered after the cache screen (indices into
+    /// [`SearchReport::families`]).
+    pub rendered_families: Vec<usize>,
+    /// Seconds: scoring the cache (loading included), then the real renders.
+    pub cache_seconds: f64,
+    pub render_seconds: f64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchReport {
     /// Best first.
@@ -374,6 +429,8 @@ pub struct SearchReport {
     pub families: Vec<Family>,
     /// Drive + amp pairs that beat the amp alone in stage 2.
     pub drives_kept: usize,
+    /// Stage 2 from the pre-render cache, if one was given.
+    pub cache: Option<CacheScreen>,
     /// Seconds per stage.
     pub seconds: Vec<(Stage, f64)>,
     pub total_seconds: f64,
@@ -524,6 +581,10 @@ struct Screening {
     /// Families kept (indices into `families`).
     shortlist: Vec<usize>,
     drives_kept: usize,
+    /// Per entry, its cache screen cost (orders what was not rendered);
+    /// empty without the cache.
+    cache_cost: Vec<f64>,
+    cache: Option<CacheScreen>,
 }
 
 struct Search<'a> {
@@ -540,6 +601,8 @@ struct Search<'a> {
     best: Mutex<f64>,
     trace: Mutex<Vec<(String, f64)>>,
     eq_layout: NamEqSettings,
+    /// The target as the cache screen sees it (with a built cache).
+    cache_target: Option<TargetView>,
 }
 
 const CANCELLED: &str = "cancelled";
@@ -558,6 +621,10 @@ const SCREEN_COMPRESSION: Compression = Compression {
     attack_ms: 4.0,
     release_ms: 120.0,
 };
+/// What a drive pair costs in the cache screen: there are 38 times as many
+/// pairs as amps alone, so without it a pair wins by chance (dev takes).
+/// Near the stage 2 margin a drive has to beat its amp alone by.
+const CACHE_DRIVE_COST: f64 = 0.5;
 /// A blended drive's mix in stage 2.
 const SCREEN_DRIVE_MIX: f32 = 0.3;
 /// Drive settings spread to the next families in stage 2.
@@ -568,7 +635,7 @@ const DEFAULT_REVERB: (f32, f32) = (2.0, 0.2);
 const DEFAULT_DELAY: (f32, f32) = (0.3, 0.2);
 
 /// Renders through the rig with the offline convolver layout.
-fn render(state: &EngineState, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
+pub(super) fn render(state: &EngineState, input: &[f32]) -> Result<Vec<[f32; 2]>, String> {
     crate::convolution::offline(|| tone_lab::render(state, Capture::Run, Capture::Run, input))
 }
 
@@ -843,7 +910,7 @@ const EQ_WORTH_DB: f64 = 0.15;
 const EFFECT_MARGIN: f64 = 0.05;
 
 /// Runs `job(0..count)` on `threads` threads; None if cancelled.
-fn parallel<T: Send>(
+pub(super) fn parallel<T: Send>(
     threads: usize,
     count: usize,
     cancel: &AtomicBool,
@@ -883,7 +950,7 @@ fn parallel<T: Send>(
 
 /// The base state with every setting the search controls at neutral, and
 /// time-varying and pitch effects (out of version 1's scope) off.
-fn neutral_state(base: &EngineState, keep_cleanup: bool) -> EngineState {
+pub(super) fn neutral_state(base: &EngineState, keep_cleanup: bool) -> EngineState {
     let mut s = base.clone();
     s.custom_patch = None;
     s.sample_rate = RATE;
@@ -1777,6 +1844,373 @@ impl<'a> Search<'a> {
             families,
             shortlist,
             drives_kept,
+            cache_cost: Vec::new(),
+            cache: None,
+        })
+    }
+
+    /// Stage 2 with the pre-render cache ([`prerender`]): every amp alone
+    /// and every drive → amp pair scored from the cache (the neutral cab
+    /// applied analytically, the long-term spectrum matched to the target,
+    /// then richness and flatness against level, the change in dynamics,
+    /// and the raw spectrum with the best library cab); families from the
+    /// cached renders; then real renders only for the best
+    /// [`SearchOptions::cache_families`] families' best members (their
+    /// level ±4.5 dB, TIGHT, a compressor, and their best cached drive
+    /// pairs), and every member of the best families at its family's best
+    /// settings, as [`Self::screen_captures`] does.
+    fn screen_cached(
+        &self,
+        amps: &[usize],
+        neutral_cab: Option<usize>,
+        responses: &[Vec<f64>],
+        cache: &PrerenderCache,
+        view: &TargetView,
+    ) -> Result<Screening, String> {
+        let o = self.options;
+        let started = Instant::now();
+        let manifest = cache
+            .manifest()
+            .ok_or("the pre-render cache is not built")?;
+        let cache_di = manifest.di_dynamics();
+        let lib = &self.library.captures;
+        let neutral = neutral_cab.map_or_else(BandResponse::flat, |c| {
+            BandResponse::from_power(&responses[c])
+        });
+        let cabs: Vec<BandResponse> = responses
+            .iter()
+            .map(|r| BandResponse::from_power(r))
+            .collect();
+        let flat = BandResponse::flat();
+        let drives = o.drive_amps > 0 && !self.library.drives().is_empty();
+        let units = prerender::load_all(cache, self.library, drives, o.threads, self.cancel)
+            .ok_or(CANCELLED)?;
+        let expected = amps.len()
+            * (1 + if drives {
+                self.library.drives().len()
+            } else {
+                0
+            });
+        self.report(Stage::Captures, 0.1);
+        let position: HashMap<usize, usize> =
+            amps.iter().enumerate().map(|(e, &a)| (a, e)).collect();
+        let offset = view.level_offset_db;
+        // Every cached render: (entry, its rig, cache cost + prior, parts).
+        let scored = self.parallel(units.len(), |u| {
+            let (drive, amp, unit) = &units[u];
+            let own_cab = lib[*amp].includes_cab;
+            let (n, c): (&BandResponse, &[BandResponse]) = if own_cab {
+                (&flat, &[])
+            } else {
+                (&neutral, &cabs)
+            };
+            let signature = drive.is_none().then(|| Signature::of(unit, &cache_di, n));
+            let rows: Vec<(Pre, f64, [f64; 5])> = unit
+                .renders
+                .iter()
+                .map(|r| {
+                    let score = prerender::score_entry(view, r, &cache_di, n, c);
+                    let pre = Pre {
+                        drive: *drive,
+                        drive_mix: r.mix,
+                        trim_db: (r.level_db + offset).clamp(-24.0, 24.0),
+                        ..Pre::plain(*amp, 0.0)
+                    };
+                    let cost = score.cost
+                        + pre.prior()
+                        + if drive.is_some() {
+                            CACHE_DRIVE_COST
+                        } else {
+                            0.0
+                        };
+                    (pre, cost, score.parts)
+                })
+                .collect();
+            (rows, signature)
+        })?;
+        // Per entry: the best alone, the best pairs (one per drive).
+        let n = amps.len();
+        let mut alone: Vec<Option<(Pre, f64, [f64; 5])>> = vec![None; n];
+        let mut pairs: Vec<Vec<(Pre, f64, [f64; 5])>> = vec![Vec::new(); n];
+        let mut signatures: Vec<Option<Signature>> = vec![None; n];
+        for ((drive, amp, _), (rows, signature)) in units.iter().zip(scored) {
+            let Some(&e) = position.get(amp) else {
+                continue;
+            };
+            let Some(best) = rows.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+                continue;
+            };
+            if drive.is_none() {
+                signatures[e] = signature;
+                alone[e] = Some(best);
+            } else {
+                pairs[e].push(best);
+            }
+        }
+        for p in &mut pairs {
+            p.sort_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        let best_cached = |e: usize| -> Option<(Pre, f64, [f64; 5])> {
+            alone[e]
+                .iter()
+                .chain(pairs[e].first())
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .cloned()
+        };
+        let cache_cost: Vec<f64> = (0..n)
+            .map(|e| best_cached(e).map_or(f64::INFINITY, |b| b.1))
+            .collect();
+        let alone_cost = |e: usize| alone[e].as_ref().map_or(f64::INFINITY, |a| a.1);
+        let pair_cost = |e: usize| pairs[e].first().map_or(f64::INFINITY, |a| a.1);
+        self.check()?;
+
+        // Families: the cached renders of the amps alone, level by level.
+        let rows = self.parallel(n, |i| {
+            (0..n)
+                .map(|j| match (&signatures[i], &signatures[j]) {
+                    _ if j <= i => 0.0,
+                    (Some(a), Some(b)) => a.distance(b),
+                    _ => f64::INFINITY,
+                })
+                .collect::<Vec<f64>>()
+        })?;
+        let mut finite: Vec<f64> = (0..n)
+            .flat_map(|i| rows[i][i + 1..].iter().copied())
+            .filter(|d| d.is_finite())
+            .collect();
+        finite.sort_by(f64::total_cmp);
+        let typical = finite.get(finite.len() / 2).copied().unwrap_or(0.0);
+        let groups = cluster(
+            n,
+            |i, j| if i < j { rows[i][j] } else { rows[j][i] },
+            o.family_distance * typical,
+        );
+        drop(rows);
+        let cache_seconds = started.elapsed().as_secs_f64();
+        let render_started = Instant::now();
+
+        // Entries start at their best cached rig, not yet rendered.
+        let mut entries: Vec<Entry> = (0..n)
+            .map(|e| Entry {
+                pre: best_cached(e).map_or_else(|| Pre::plain(amps[e], offset), |b| b.0),
+                cost: f64::INFINITY,
+            })
+            .collect();
+        let order = |entries: &[Entry], groups: Vec<Vec<usize>>| -> Vec<Vec<usize>> {
+            let key = |e: usize| (entries[e].cost, cache_cost[e]);
+            let before = |a: usize, b: usize| {
+                let (x, y) = (key(a), key(b));
+                x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1))
+            };
+            let mut groups: Vec<Vec<usize>> = groups
+                .into_iter()
+                .map(|mut g| {
+                    g.sort_by(|&a, &b| before(a, b));
+                    g
+                })
+                .collect();
+            groups.sort_by(|a, b| before(a[0], b[0]));
+            groups
+        };
+        let mut families = order(&entries, groups);
+        if std::env::var_os("TONEMATCH_DEBUG").is_some() {
+            eprintln!(
+                "cache: {} of {expected} units, offset {offset:+.1} dB, {} families, {cache_seconds:.1} s",
+                units.len(),
+                families.len()
+            );
+            let mut ranked: Vec<usize> = (0..n).collect();
+            ranked.sort_by(|&a, &b| cache_cost[a].total_cmp(&cache_cost[b]));
+            for &e in ranked.iter().take(25) {
+                if let Some((p, c, parts)) = best_cached(e) {
+                    eprintln!(
+                        "  {:.2} {:?} {} {} trim {:+.1} mix {:.1}",
+                        c,
+                        parts.map(|v| (v * 100.0).round() / 100.0),
+                        lib[amps[e]].name,
+                        p.drive.map_or("-".into(), |d| lib[d].name.clone()),
+                        p.trim_db,
+                        p.drive_mix
+                    );
+                }
+            }
+        }
+
+        // The families rendered: the best by their amp alone, then by
+        // their best drive pair.
+        let by = |cost: &dyn Fn(usize) -> f64| -> Vec<usize> {
+            let mut f: Vec<usize> = (0..families.len()).collect();
+            let best = |i: usize| {
+                families[i]
+                    .iter()
+                    .map(|&e| cost(e))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            f.sort_by(|&a, &b| best(a).total_cmp(&best(b)));
+            f.retain(|&i| best(i).is_finite());
+            f
+        };
+        let mut chosen: Vec<usize> = by(&alone_cost)
+            .into_iter()
+            .take(o.cache_families.saturating_sub(o.cache_drive_families))
+            .collect();
+        if drives {
+            for f in by(&pair_cost) {
+                if chosen.len() >= o.cache_families {
+                    break;
+                }
+                if !chosen.contains(&f) {
+                    chosen.push(f);
+                }
+            }
+        }
+        for f in by(&|e| cache_cost[e]) {
+            if chosen.len() >= o.cache_families {
+                break;
+            }
+            if !chosen.contains(&f) {
+                chosen.push(f);
+            }
+        }
+        let reps: Vec<usize> = chosen.iter().map(|&f| families[f][0]).collect();
+        // Each one alone with the front of the rig, and its best pairs.
+        let mut jobs: Vec<(usize, Pre)> = Vec::new();
+        for &r in &reps {
+            let p = alone[r]
+                .as_ref()
+                .map_or_else(|| Pre::plain(amps[r], offset), |a| a.0.clone());
+            for pre in [
+                p.clone(),
+                Pre {
+                    trim_db: p.trim_db - 4.5,
+                    ..p.clone()
+                },
+                Pre {
+                    trim_db: p.trim_db + 4.5,
+                    ..p.clone()
+                },
+                Pre {
+                    tight_hz: SCREEN_TIGHT_HZ,
+                    ..p.clone()
+                },
+                Pre {
+                    compressor: Some(SCREEN_COMPRESSION),
+                    ..p.clone()
+                },
+                Pre {
+                    compressor: Some(SCREEN_COMPRESSION),
+                    tight_hz: SCREEN_TIGHT_HZ,
+                    ..p.clone()
+                },
+            ] {
+                jobs.push((r, pre));
+            }
+            for (pre, _, _) in pairs[r].iter().take(o.cache_pairs) {
+                jobs.push((r, pre.clone()));
+            }
+        }
+        let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+        let costs = self.screen_all(&pres, neutral_cab, (0.15, 0.85))?;
+        let mut drives_kept = 0;
+        for &r in &reps {
+            let mine = || {
+                jobs.iter()
+                    .zip(&costs)
+                    .filter(move |((e, _), _)| *e == r)
+                    .map(|((_, p), c)| (p, *c))
+            };
+            let best_of = |drive: bool| {
+                mine()
+                    .filter(|(p, _)| p.drive.is_some() == drive)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            };
+            if let Some((pre, cost)) = best_of(false) {
+                entries[r] = Entry {
+                    pre: pre.clone(),
+                    cost,
+                };
+            }
+            if let Some((pre, cost)) = best_of(true) {
+                let alone = entries[r].cost;
+                if !alone.is_finite()
+                    || cost < alone - o.drive_margin.max(o.drive_margin_share * alone)
+                {
+                    entries[r] = Entry {
+                        pre: pre.clone(),
+                        cost,
+                    };
+                    drives_kept += 1;
+                }
+            }
+        }
+        families = order(&entries, families);
+        self.check()?;
+
+        // Every member of the best families at its family's best settings.
+        let jobs: Vec<(usize, Pre)> = families
+            .iter()
+            .take(o.keep)
+            .filter(|f| entries[f[0]].cost.is_finite())
+            .flat_map(|f| {
+                let best = entries[f[0]].pre.clone();
+                f[1..]
+                    .iter()
+                    .map(move |&m| {
+                        (
+                            m,
+                            Pre {
+                                amp: amps[m],
+                                ..best.clone()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let pres: Vec<Pre> = jobs.iter().map(|(_, p)| p.clone()).collect();
+        let costs = self.screen_all(&pres, neutral_cab, (0.85, 1.0))?;
+        for ((m, pre), cost) in jobs.into_iter().zip(costs) {
+            if cost < entries[m].cost {
+                entries[m] = Entry { pre, cost };
+            }
+        }
+        families = order(&entries, families);
+        let shortlist = (0..families.len().min(o.keep))
+            .filter(|&f| entries[families[f][0]].cost.is_finite())
+            .collect();
+        let family_of = |e: usize| families.iter().position(|f| f.contains(&e)).unwrap_or(0);
+        let mut ranked: Vec<CacheRanked> = (0..n)
+            .filter_map(|e| {
+                let (p, cost, parts) = best_cached(e)?;
+                Some(CacheRanked {
+                    capture: lib[amps[e]].name.clone(),
+                    drive: p.drive.map(|d| lib[d].name.clone()),
+                    trim_db: p.trim_db,
+                    mix: p.drive_mix,
+                    cost,
+                    parts,
+                    alone_cost: alone_cost(e),
+                    family: family_of(e),
+                })
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        let rendered_families = reps.iter().map(|&r| family_of(r)).collect();
+        Ok(Screening {
+            entries,
+            families,
+            shortlist,
+            drives_kept,
+            cache_cost,
+            cache: Some(CacheScreen {
+                units: units.len(),
+                missing: expected.saturating_sub(units.len()),
+                level_offset_db: offset,
+                ranked,
+                rendered_families,
+                cache_seconds,
+                render_seconds: render_started.elapsed().as_secs_f64(),
+            }),
         })
     }
 
@@ -2456,7 +2890,18 @@ impl<'a> Search<'a> {
         let windows: Vec<(f32, f32)> = snippets.iter().map(|s| s.candidate).collect();
         let short: Vec<(f32, f32)> = windows.iter().map(|w| shorten(*w)).collect();
         let neutral = neutral_state(base, options.keep_cleanup);
+        let cache_target = options
+            .prerender
+            .as_ref()
+            .and_then(|c| c.manifest())
+            .map(|manifest| {
+                let target: Vec<Vec<f32>> =
+                    snippets.iter().map(|s| cut(target, s.target)).collect();
+                let di: Vec<Vec<f32>> = snippets.iter().map(|s| cut(di, s.candidate)).collect();
+                TargetView::new(&target, &di, &manifest)
+            });
         Search {
+            cache_target,
             options,
             library,
             eq_layout: neutral.amp_eq,
@@ -2588,7 +3033,12 @@ pub fn search(
     s.report(Stage::Captures, 0.0);
     let responses = s.cab_responses()?;
     let neutral_cab = s.neutral_cab(&responses);
-    let screening = s.screen_captures(&amps, neutral_cab)?;
+    let screening = match (&options.prerender, &s.cache_target) {
+        (Some(cache), Some(view)) => {
+            s.screen_cached(&amps, neutral_cab, &responses, cache, view)?
+        }
+        _ => s.screen_captures(&amps, neutral_cab)?,
+    };
     s.check()?;
     lap(Stage::Captures, &mut clock);
 
@@ -2761,7 +3211,12 @@ pub fn search(
             .unwrap_or(0)
     };
     let mut screened: Vec<(usize, &Entry)> = screening.entries.iter().enumerate().collect();
-    screened.sort_by(|a, b| a.1.cost.total_cmp(&b.1.cost));
+    let cache_cost = |e: usize| screening.cache_cost.get(e).copied().unwrap_or(0.0);
+    screened.sort_by(|a, b| {
+        a.1.cost
+            .total_cmp(&b.1.cost)
+            .then(cache_cost(a.0).total_cmp(&cache_cost(b.0)))
+    });
     Ok(SearchReport {
         candidates,
         tails,
@@ -2791,6 +3246,7 @@ pub fn search(
             })
             .collect(),
         drives_kept: screening.drives_kept,
+        cache: screening.cache.clone(),
         seconds,
         total_seconds: started.elapsed().as_secs_f64(),
         counts: s.counts.into_inner().expect("counts"),
@@ -2838,7 +3294,7 @@ fn cab_response(neutral: &EngineState, cab: &str) -> Result<Vec<f64>, String> {
     cab_response_with(neutral, cab, 0.0, 0.0)
 }
 
-fn cab_response_with(
+pub(super) fn cab_response_with(
     neutral: &EngineState,
     cab: &str,
     low_cut_hz: f32,
@@ -3083,6 +3539,108 @@ mod tests {
         }
         let error = worst;
         assert!(error < 0.4, "mean band error {error:.2} dB");
+    }
+
+    /// Stage 2 through the pre-render cache on a tiny library (three amps,
+    /// two drives, two cabs): the target is the DI through a hidden amp,
+    /// drive and cab, and the cache screen ranks that amp first, with that
+    /// drive. Skips without the local captures.
+    #[test]
+    fn a_tiny_cached_screen_finds_the_amp_and_drive() {
+        let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let models = data.join("models");
+        let names = [
+            "Roland-JC120_CLEAN-758596.nam",
+            "ENGL-SAVAGE-RED-RHYTHM-2-383696.nam",
+            "Fender-65-Deluxe-Reverb---Vol-B-T---5-5-6---Take-1-806243.nam",
+            "IBANEZ-TUBESCREAMER-808-BOOST-773720.nam",
+            "BIG-MUFF_LOW_S3_T5_L6-755711.nam",
+        ];
+        let cabs = [
+            data.join("irs/Mesa_OS_4x12_57_m160-81565.wav"),
+            data.join("irs/1970-Bassman-Cabinet-CTS---SM57-Upper---Cone-352845.wav"),
+        ];
+        if !names.iter().all(|n| models.join(n).exists()) || !cabs.iter().all(|c| c.exists()) {
+            return;
+        }
+        let library = Library {
+            captures: names
+                .iter()
+                .map(|n| Library::capture(&models.join(n).to_string_lossy()))
+                .collect(),
+            cabs: cabs
+                .iter()
+                .map(|c| c.to_string_lossy().into_owned())
+                .collect(),
+        };
+        assert_eq!(library.drives().len(), 2, "two drives by metadata");
+        let dir =
+            std::env::temp_dir().join(format!("tonematch-tiny-screen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Arc::new(PrerenderCache::open(&dir).unwrap());
+        let take = data.join("test-audio/guitarjam-184.wav");
+        let mut build = prerender::BuildOptions::new(&take);
+        build.settings = prerender::Settings {
+            amp_levels_db: vec![-6.0, 0.0, 6.0],
+            drive_levels_db: vec![0.0],
+            drive_mixes: vec![1.0],
+            nam_quality: 0,
+        };
+        build.threads = 2;
+        let never = AtomicBool::new(false);
+        cache.build(&library, &build, &|_| {}, &never).unwrap();
+        // The hidden rig: JC120 behind the Big Muff, the Bassman cab.
+        let audio = crate::audio_file::AudioFile::load(&take).unwrap();
+        let di = crate::audio_file::resample(&audio.mono(), 1, audio.sample_rate, RATE).unwrap();
+        let mut truth = neutral_state(&EngineState::default(), true);
+        truth.model = Some(library.captures[0].path.clone());
+        truth.pre_model = Some(library.captures[4].path.clone());
+        truth.cabinet_enabled = true;
+        truth.cabinet_ir = Some(library.cabs[1].clone());
+        truth.amp_bass_db = 2.0;
+        truth.amp_treble_db = -3.0;
+        let target = super::super::downmix(&render(&truth, &di).unwrap());
+        let snippets = [Snippet::same(0.5, 2.8), Snippet::same(3.0, 5.8)];
+        let options = SearchOptions {
+            mode: Mode::Exact,
+            threads: 2,
+            prerender: Some(Arc::clone(&cache)),
+            ..SearchOptions::default()
+        };
+        let s = Search::new(
+            &target,
+            &di,
+            &snippets,
+            &EngineState::default(),
+            &library,
+            &options,
+            &|_| {},
+            &never,
+        );
+        let responses = s.cab_responses().unwrap();
+        let neutral_cab = s.neutral_cab(&responses);
+        let amps = library.amps();
+        let view = s.cache_target.clone().expect("a built cache");
+        let screening = s
+            .screen_cached(&amps, neutral_cab, &responses, &cache, &view)
+            .unwrap();
+        let report = screening.cache.as_ref().unwrap();
+        eprintln!("{:#?}", report.ranked);
+        assert_eq!(report.missing, 0);
+        assert_eq!(report.units, 3 + 3 * 2);
+        let top = &report.ranked[0];
+        assert_eq!(
+            top.capture, library.captures[0].name,
+            "true amp first in the cache"
+        );
+        assert_eq!(
+            top.drive.as_deref(),
+            Some(library.captures[4].name.as_str())
+        );
+        let best = &screening.entries[screening.families[screening.shortlist[0]][0]];
+        assert_eq!(best.pre.amp, 0, "true amp first after the renders");
+        assert_eq!(best.pre.drive, Some(4), "with the true drive");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

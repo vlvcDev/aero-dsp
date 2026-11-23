@@ -976,3 +976,261 @@ up from each take's folder). Not yet listened to.
    against +2.83 for presets). The score is still the judge, so this is a
    trade of score against parameter accuracy. The listening pack should
    show which the ear prefers.
+
+## Milestone 2c: pre-render cache
+
+Stage 2 took about 22 s of a search (about 580 short lite renders through a
+neutral cab), and drives were only tried in front of the 2 best amps, so a
+drive → amp rig rarely had its amp's family shortlisted (1 of 9 preset
+searches in milestone 2b). The NAM captures are the expensive, non-linear
+part; everything after them is linear and cheap. So the app's clean DI test
+clip (`data/test-audio/guitarjam-184.wav`, 6.2 s) is rendered through the
+whole library once, without a cab, and stage 2 shortlists from that.
+New: `src/tone_match/prerender.rs`, `examples/tonematch_prerender.rs`,
+`examples/tonematch_bench.rs`; `tonematch_search --cache DIR`.
+
+```sh
+# Build (incremental; only missing or stale units render)
+nice -n 19 cargo run --release --example tonematch_prerender -- \
+    --cache CACHE_DIR --threads 6
+# The standard benchmark (exact situation), cache screen against the old one
+nice -n 19 cargo run --release --example tonematch_bench -- \
+    --cache CACHE_DIR --screens cache,old --conditions a,b --pack 6 \
+    --threads 6 --out OUT_DIR
+# Replayed takes with the cache screen
+nice -n 19 cargo run --release --example tonematch_search -- \
+    --indices 0,2,5,11,14,17,23,28,31,34,40,44 --modes replayed \
+    --conditions a,b --pack 6 --threads 6 --cache CACHE_DIR --out OUT_DIR
+```
+
+### Design
+
+**What is rendered.** The clip (resampled to 48 kHz) through every amp
+capture alone at input trims −12, −6, 0, +6 and +12 dB, and through every
+drive → amp pair (the drive at its default gain and level) at trims −6, +3
+and +12 dB into the drive, each at full mix and at a 0.3 blend. Lite
+captures (as stage 2 renders), no cab, no cleanup, every setting the search
+controls neutral (`render_state`). Each drive's output is recorded once per
+level and replayed into every amp (`tone_lab::record_after`): the pedal's
+blend and level act after its capture, so one recording serves both blends.
+
+**What is stored** (`Frames`, `CachedRender`). Per render: frames of 2048
+samples (no overlap, Hann), the FFT bins grouped into 47 bands (about 1/6
+octave from 50 Hz to 16 kHz, merged where a band would hold no bin, with
+edges forced at 100 Hz, 1.5 kHz and 8 kHz), and per band two numbers, each
+quantized to 0.5 dB in one byte: the band's power, and the mean of its
+bins' log power. Plus the output's dynamics (crest factor, envelope
+percentiles, attack, sustain). About 14 KB per render.
+
+**Any cab, analytically** (`BandResponse`). A cab's power response is
+measured as stage 3 measures it (an impulse through the cab alone). On the
+bands it becomes two curves: the log of its mean power over each band
+(added to the band powers; exact only if the band's spectrum is flat) and
+the mean of its log power (added to the log-means; exact per bin, since the
+log of a product is a sum). Cabs added later need nothing new in the cache.
+
+**Features, note-independent** (`TargetView`, `score_entry`). The target's
+snippets get the same frame analysis, pooled. A cached render is compared
+with them after the neutral cab and after matching its long-term spectrum to
+the target's (a gain per band: the difference smoothed over three bands,
+within ±24 dB, the band-domain version of stage 2's EQ matching). Parts,
+weighted 2, 0.25, 0.25, 0.1, 0.25:
+1. the long-term spectrum left after that matching (60 Hz–12 kHz);
+2. richness (share of power above 1.5 kHz) against level, and
+3. spectral flatness (100 Hz–8 kHz, from the bands' log-means and powers)
+   against level, both per 6 dB level bin, as the score's distortion
+   profile;
+4. the *change* in dynamics from DI to output (crest factor, and the
+   envelope's median and 90th percentile): the cache's render against its
+   DI, the target against the search's DI. The dynamics themselves depend
+   on what is played; their change through the rig much less;
+5. the raw long-term spectrum with the best library cab, after taking out
+   the best quadratic trend over the bands (what a tone stack and a broad
+   EQ could fix), "loosely" as in stage 2.
+
+A drive pair costs 0.5 more (there are 38 times as many pairs as amps
+alone; without it, odd pairs won by chance on the dev takes).
+
+**Tuning, on two dev takes outside the evaluation's 12 (1 and 7, Replayed,
+4 rigs).** The first weights (dynamics 0.25 with its 10th percentile,
+attack and sustain; the raw spectrum without the trend; no pair cost) put
+the true amp 56th, 42nd, 9th and 7th, and every top entry was a drive pair.
+The target's reverb and delay, which the dry cache cannot have, moved the
+dynamics part to 7–8.6 for the true amp. After the changes above: 67th,
+31st, 1st and 50th. A wash on two takes; the dev budget stopped there.
+
+The trim on the search's DI is the cache's level plus the difference of the
+two DIs' playing levels (the 90th percentile of 2048-sample frame RMS), so
+a quieter performance is screened with more trim. The trim prior applies.
+
+**Keying** (`PrerenderCache`). One file per amp and per drive → amp pair
+under `units/`, named by a hash of the capture paths. Its key, stored in the
+file: the format version, frame and band layout, quantization step, sample
+rate, a fingerprint of the render state (the engine defaults the renders
+use), the levels, blends and capture size, the DI's hash, and each capture's
+canonical path, size and modification time. `manifest.json` holds the DI's
+level and dynamics and the settings. A file whose key differs is stale and
+is rebuilt in place; adding a capture renders only its own units (its amp
+alone and its pairs). Files are written to a temporary name and renamed;
+a cancelled build keeps the units it finished. `build(library, options,
+progress, cancel)` runs on `BuildOptions::threads`.
+
+**Stage 2 with the cache** (`Search::screen_cached`, on when
+`SearchOptions::prerender` is set):
+1. Every cached render is scored; each amp keeps its best level alone and
+   its best render per drive.
+2. Families: complete-linkage clusters of the amps' cached renders (the
+   same parts, between captures, level by level), threshold 0.2 of the
+   median distance as before.
+3. The best 12 families by their amp alone and the best 8 more by their
+   best drive pair (`cache_families` 20, `cache_drive_families` 8) are
+   rendered for real, as stage 2 renders: the best member at its cached
+   trim, ±4.5 dB, with TIGHT, with the compressor, with both, and its 2 best
+   cached drive pairs. A drive is kept when it beats the amp alone by
+   max(0.3, 8 %), as before.
+4. Every member of the best 6 families at its family's best settings; one
+   capture per family is shortlisted. Stages 3–5 are unchanged.
+
+Without a cache, the old stage 2 runs unchanged.
+
+### Accuracy of the analytic cab
+
+`prerender::tests::the_analytic_cab_matches_a_render`: the capture's output
+analysed and filtered by the cab's band response, against the render
+through the cab (0.5 s IR) analysed directly, for a high-gain and a clean
+capture through three cabs (Mesa 4x12, Megabite, Bassman):
+
+| | long-term spectrum (60 Hz–12 kHz) | per frame and band (frames within 40 dB of the loudest) | richness profile | flatness profile |
+|---|---:|---:|---:|---:|
+| ENGL Savage (high gain) | 0.29–0.32 dB | 1.0–1.2 dB | 0.47–0.73 dB | 0.36–0.48 dB |
+| JC120 (clean) | 0.54–0.69 dB | 1.4 dB | 0.75–0.84 dB | 0.48–0.72 dB |
+
+The test's tolerance: 0.8, 1.6, 1.0 and 1.0 dB. The error is larger for the
+clean capture because its sparse harmonics are not flat within a band (the
+band power then does not scale by the band's mean response), and per frame
+because the cab's ringing spills between frames. Outside 60 Hz–12 kHz a
+cab's response is far down and a render's floor sets the level (errors up
+to 18 dB at 14–16 kHz), so the spectrum is compared over 60 Hz–12 kHz
+only, as the score's is. For scale: two captures' long-term spectra differ
+by several dB.
+
+### Build
+
+Full library (94 amps, 38 drives): 3,666 units, 22,016 renders (470 amps
+alone, 114 drive recordings, 21,432 pair renders), **608 s at 6 threads**
+under `nice -n 19`, **301 MB** (about 14 KB per render). Two drive levels
+instead of three would make it about 200 MB and 7 minutes. Loading and
+scoring the whole cache in a search: **1.6 s** (median, 6 threads).
+
+### Results
+
+Two full runs at 6 threads under `nice -n 19`. Run 1 is the benchmark
+(`tonematch_bench`, 19 rigs: the 5 presets and 14 seeded random rigs, 9 of
+them with a drive; Exact). Run 2 is the 12 Replayed takes with the cache
+screen, against milestone 2b's run on the same takes and rigs. All numbers
+are from `searches.jsonl`. "Rendered" is the true family among the 20 the
+cache sent to real renders; "cache rank" is the true capture's rank in the
+cache screen (best setting, alone or with a drive) among the 94 amps.
+
+**Run 1: benchmark (Exact; the cache holds the target's own DI)**
+
+| | old A | **cache A** | old B | **cache B** |
+|---|---:|---:|---:|---:|
+| found score (median) | 5.23 | 5.44 | 6.53 | 6.40 |
+| MR-STFT best vs target (median, dB) | 2.52 | 2.31 | 2.63 | 2.72 |
+| true capture best | 37 % (7/19) | 42 % (8/19) | – | – |
+| true capture in top 3 | 37 % (7/19) | 47 % (9/19) | – | – |
+| true family shortlisted | 47 % (9/19) | 58 % (11/19) | – | – |
+| … drive rigs | 2/9 | 3/9 | – | – |
+| true family rendered after the cache screen | – | 79 % (15/19); drive rigs 7/9 | – | – |
+| true capture's cache rank (median) | – | 20 | – | – |
+| drive yes/no right | 58 % (11/19) | 58 % (11/19) | 53 % (10/19) | 47 % (9/19) |
+| cab right | 100 % (18/18) | 94 % (17/18) | 89 % (16/18) | 83 % (15/18) |
+| seconds per search, median / max | 27.0 / 39.1 | **22.5 / 43.7** | 26.0 / 47.4 | **22.2 / 31.8** |
+| stage 2 seconds (median) | 10.7 | **5.8** (cache 1.6) | 10.6 | **5.8** |
+
+Guitarjam is a short clip (two snippets), so these searches are faster than
+the Replayed ones.
+
+**Run 2: Replayed, 12 takes (the target's notes are not guitarjam's)**
+
+| | M2b A | **M2c A** | M2b B | **M2c B** |
+|---|---:|---:|---:|---:|
+| found score (median) | 4.87 | 5.18 | 6.49 | 6.18 |
+| found − true (median) | +2.83 | +4.02 | +4.99 | +4.05 |
+| true capture best | 33 % (8/24) | 21 % (5/24) | – | – |
+| true capture in top 3 | 38 % (9/24) | 25 % (6/24) | – | – |
+| true family shortlisted | 46 % (11/24) | 42 % (10/24) | – | – |
+| … drive rigs | 1/10 | **3/10** | – | – |
+| true family in top 3 | 38 % (9/24) | 25 % (6/24) | – | – |
+| true family rendered after the cache screen | – | 63 % (15/24); drive rigs 7/10 | – | – |
+| true capture's cache rank (median) | – | 23 | – | – |
+| true capture's stage 2 rank (median) | 13 | 18 | – | – |
+| drive yes/no right | 71 % (17/24) | 67 % (16/24) | 67 % (16/24) | 67 % (16/24) |
+| compressor on/off right | 54 % (13/24) | 62 % (15/24) | 50 % (12/24) | 58 % (14/24) |
+| cab right | 95 % (21/22) | 91 % (20/22) | 95 % (21/22) | 91 % (20/22) |
+| trim error (median, dB) | 5.9 | 5.1 | 5.5 | 5.1 |
+| MR-STFT best vs target (median, dB) | 2.32 | 2.48 | 2.71 | 2.67 |
+| another true rig (median, dB) | 7.52 | 7.52 | 7.52 | 7.52 |
+| seconds per search, median / max | 59 / 82 | **42 / 52** | 59 / 83 | **42 / 50** |
+| stage 2 seconds (median) | 21.7 | **8.6** (cache 1.6) | 21.8 | **8.6** |
+
+**Listening packs** (6 rigs each, same format as before, `answer_key.json`
+one level up; not yet listened to):
+`/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2c/bench/pack/`
+(cache screen, A; `true-rig.wav` is the target itself in the exact
+situation) and
+`/tmp/claude-1000/-home-vlvcdev-Documents-aero-dsp/7bbb7eb7-26a8-49fc-8446-ff550efd995e/scratchpad/tonematch/m2c/replayed12/pack/`.
+
+### What the results say
+
+- **Speed: met.** Stage 2 went from 21.7 s to 8.6 s on the Replayed takes
+  (1.6 s of it the cache), and a whole search from 59 s to 42 s (median;
+  maximum 82 → 52 s). On the benchmark stage 2 halves (10.7 → 5.8 s).
+- **Coverage of drive rigs: better.** The cache screens every drive → amp
+  pair, so the true family of a drive rig now reaches the real renders in
+  7 of 9 (benchmark) and 7 of 10 (Replayed) searches, against only the
+  2 best amps' fronts before. It is shortlisted in 3 of 10 Replayed drive
+  searches, against 1 of 10 in milestone 2b, and 3 of 9 on the benchmark
+  (2 of 9 old).
+- **Capture identity: not better on the Replayed takes, slightly better on
+  the benchmark.** The true capture is in the top 3 for 25 % of the Replayed
+  A searches (38 % in 2b) and its stage 2 rank fell from 13 to 18. On the
+  benchmark the cache screen beats the old one (47 % against 37 %).
+- **The note-independent screen holds up about as well with other notes as
+  with its own.** The true capture's cache rank is 20 (median) on the
+  benchmark, where the cache holds the target's DI, and 23 on the Replayed
+  takes, where it does not; the true family reaches the renders in 79 %
+  and 63 %. The features do not use frame alignment, so the exact
+  situation helps little. But a median rank of 20–23 among 94 means the
+  cache screen is a coarse filter: it works by sending 20 families to the
+  renders, not by ranking the truth first.
+- **Found scores**: B improved (6.49 → 6.18 median), A got worse (4.87 →
+  5.18), in line with the true capture being found less often in A.
+
+### Remaining failure cases, with diagnosis
+
+1. **The true family reaches the renders but is not shortlisted** (A: 5 of
+   15 on the Replayed takes, 4 of 15 on the benchmark, mostly drive rigs).
+   This is milestone 2b's failure case 1 again: the stage 2 render metric
+   on the excerpts, with the neutral cab and no effects, ranks other
+   captures higher than the true one at the true one's own front. The
+   cache gets the candidates to that metric; the metric decides.
+2. **The cache screen itself misses about a third of the true families**
+   (Replayed A: 9 of 24 not rendered). The cache cannot model the target's
+   compressor settings, reverb, delay or extreme cuts, and its drives sit
+   at one gain and level. On the dev takes the dynamics part measured the
+   target's reverb more than the amp (the reason its 10th percentile,
+   attack and sustain were dropped), and the true amp's dynamics part stays
+   high (4–6) where the rig has effects.
+3. **The drive pair the cache picks for the true amp is rarely the true
+   drive** (TS9 for a TS808, which is close; otherwise unrelated pedals):
+   with 38 drives at 6 settings, near-equivalent pairs win by chance. The
+   0.5 pair cost keeps amps alone in the running but does not pick the
+   drive.
+4. **Weights are thinly tuned.** Two dev takes (4 rigs) gave a wash between
+   the first and the final weights (true amp's cache rank 56/42/9/7 →
+   67/31/1/50). More dev data would be the next step, ideally scoring each
+   part's rank of the truth separately; also an effects-aware target view
+   (milestone 2b's suggestion) for part 4.
+
