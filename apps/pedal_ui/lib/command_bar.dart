@@ -81,6 +81,13 @@ const _barOffable = {
   'cabinet_high_cut_hz',
 };
 
+/// What TIGHT and the cab's cuts come back on at, as on their panels.
+const _barCutDefaults = {
+  'amp_tight_hz': 120.0,
+  'cabinet_low_cut_hz': 80.0,
+  'cabinet_high_cut_hz': 8000.0,
+};
+
 /// Level controls: a rise of more than 6 dB in one command asks first.
 const _barLoud = {
   'amp_volume_db',
@@ -502,6 +509,11 @@ class _CommandBarState extends State<CommandBar> {
   List<BarCommand> _results = const [];
   int _selected = 0;
 
+  /// Controls set from the preview, by pedal: shown over the pedal's own
+  /// values (the engine's state catches up a moment later).
+  final _edits = <String, Map<String, double>>{};
+  final _switched = <String, bool>{};
+
   static List<String> get _recent => [
         for (final id
             in PracticeMemory.instance.get<List>('bar:recent') ?? const [])
@@ -584,6 +596,14 @@ class _CommandBarState extends State<CommandBar> {
     final run = c.run;
     if (run == null) {
       _fill(c);
+      return;
+    }
+    // The outlined change was already made by hand in the preview.
+    final pedal = c.pedal;
+    if (pedal != null &&
+        c.preview != null &&
+        c.highlight.every((_edits[pedal.title] ?? const {}).containsKey)) {
+      Navigator.of(context).pop();
       return;
     }
     final question = c.confirm;
@@ -670,7 +690,45 @@ class _CommandBarState extends State<CommandBar> {
                 if (previewHeight > 0 && selected != null && pedal != null)
                   SizedBox(
                       height: previewHeight,
-                      child: _PedalPreview(command: selected, pedal: pedal)),
+                      child: _PedalPreview(
+                        command: selected,
+                        pedal: pedal,
+                        edits: _edits[pedal.title] ?? const {},
+                        on: _switched[pedal.title] ??
+                            switch (selected.change) {
+                              'ON' => true,
+                              'OFF' => false,
+                              _ => pedal.on,
+                            },
+                        onChanged: (control, value) => setState(() =>
+                            (_edits[pedal.title] ??= {})[control] = value),
+                        onChangeEnd: (control, value) {
+                          setState(() =>
+                              (_edits[pedal.title] ??= {})[control] = value);
+                          unawaited(pedal.setValue(control, value));
+                        },
+                        onToggleControl: (control) {
+                          final now =
+                              (_edits[pedal.title] ?? const {})[control] ??
+                                  selected.preview?[control] ??
+                                  pedal.values[control] ??
+                                  0;
+                          final last = pedal.values[control] ?? 0;
+                          final next = now > 0
+                              ? 0.0
+                              : last > 0
+                                  ? last
+                                  : _barCutDefaults[control] ?? 0.0;
+                          setState(() =>
+                              (_edits[pedal.title] ??= {})[control] = next);
+                          unawaited(pedal.setValue(control, next));
+                        },
+                        onSwitch: () {
+                          final next = !(_switched[pedal.title] ?? pedal.on);
+                          setState(() => _switched[pedal.title] = next);
+                          unawaited(pedal.setOn(next));
+                        },
+                      )),
                 _footer(selected),
               ],
             ),
@@ -855,20 +913,35 @@ class _CommandBarState extends State<CommandBar> {
 
 /// The selected command's pedal with its own control row, as the deck
 /// shows it, at the values the command would set; the changed control is
-/// outlined.
+/// outlined. It is live: turning a knob here sets it when let go, and the
+/// ON/BYPASS label switches the pedal, without opening its controls.
 class _PedalPreview extends StatelessWidget {
-  const _PedalPreview({required this.command, required this.pedal});
+  const _PedalPreview({
+    required this.command,
+    required this.pedal,
+    required this.edits,
+    required this.on,
+    required this.onChanged,
+    required this.onChangeEnd,
+    required this.onToggleControl,
+    required this.onSwitch,
+  });
 
   final BarCommand command;
   final BarPedal pedal;
 
+  /// Values set here so far, over the pedal's own.
+  final Map<String, double> edits;
+  final bool on;
+  final void Function(String control, double value) onChanged;
+  final void Function(String control, double value) onChangeEnd;
+  final void Function(String control) onToggleControl;
+  final VoidCallback onSwitch;
+
   @override
   Widget build(BuildContext context) {
-    final on = switch (command.change) {
-      'ON' => true,
-      'OFF' => false,
-      _ => pedal.on,
-    };
+    final pending =
+        command.preview != null && !command.highlight.every(edits.containsKey);
     return Container(
       key: const ValueKey('command-bar-preview'),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
@@ -893,37 +966,42 @@ class _PedalPreview extends StatelessWidget {
                     color: pedal.color,
                     fontWeight: FontWeight.w900,
                     letterSpacing: .9)),
-            const Spacer(),
-            Text(on ? 'ON' : 'BYPASS',
-                style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w900,
-                    color: on ? LostChrome.lime : LostChrome.ice)),
-            if (command.preview != null) ...[
-              const SizedBox(width: 12),
-              const Text('PREVIEW',
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                  pending
+                      ? 'ENTER applies the outlined change · '
+                          'other controls set as you let go'
+                      : 'Controls set as you let go',
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      const TextStyle(fontSize: 11, color: Color(0xff8fa6c4))),
+            ),
+            TextButton(
+              key: const ValueKey('command-bar-preview-switch'),
+              onPressed: onSwitch,
+              style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 10)),
+              child: Text(on ? 'ON' : 'BYPASS',
                   style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                      color: LostChrome.electric)),
-            ],
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      color: on ? LostChrome.lime : LostChrome.ice)),
+            ),
           ]),
           const SizedBox(height: 8),
           Expanded(
-            child: IgnorePointer(
-              child: Opacity(
-                opacity: on ? 1 : .55,
-                child: _DeckKnobBank(
-                  controls: pedal._controls,
-                  values: command.preview ?? pedal.values,
-                  highlight: command.highlight,
-                  onChanged: (_, __) {},
-                  onChangeEnd: (_, __) async {},
-                  // Shows TIGHT and the cab's cuts as OFF at 0, as the deck
-                  // does.
-                  onToggle: (_) {},
-                ),
+            child: Opacity(
+              opacity: on ? 1 : .55,
+              child: _DeckKnobBank(
+                controls: pedal._controls,
+                values: {...command.preview ?? pedal.values, ...edits},
+                highlight: pending ? command.highlight : const {},
+                onChanged: (c, v) => onChanged(c.keyName, v),
+                onChangeEnd: (c, v) async => onChangeEnd(c.keyName, v),
+                // TIGHT and the cab's cuts turn off at 0, as on the deck.
+                onToggle: (c) => onToggleControl(c.keyName),
               ),
             ),
           ),

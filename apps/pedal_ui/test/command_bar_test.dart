@@ -151,11 +151,14 @@ void main() {
       final mixed = [
         command('Riff Vault'),
         const BarCommand(
-            id: 'rec', title: 'Record a take', section: 'STUDIO', icon: Icons.circle),
+            id: 'rec',
+            title: 'Record a take',
+            section: 'STUDIO',
+            icon: Icons.circle),
       ];
       expect(barSearch('r', mixed, const [])[0].title, 'Riff Vault');
-      expect(
-          barSearch('r', mixed, const [], here: {'STUDIO'})[0].title, 'Record a take');
+      expect(barSearch('r', mixed, const [], here: {'STUDIO'})[0].title,
+          'Record a take');
     });
 
     test('recent commands come first, and lift a match', () {
@@ -350,6 +353,44 @@ void main() {
       expect(find.text('→ off'), findsOneWidget);
       await enter(tester);
       expect(client.controls.last, ('amp_tight_hz', 0.0));
+      await finish(tester);
+    });
+
+    testWidgets('the preview\'s controls work in place', (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'reverb');
+      expect(find.byKey(const ValueKey('command-bar-preview')), findsOneWidget);
+      final knob = find.byKey(const ValueKey('deck-knob-reverb_decay_seconds'));
+      expect(knob, findsOneWidget);
+      await tester.drag(knob, const Offset(0, -60));
+      await tester.pumpAndSettle();
+      expect(client.controls.single.$1, 'reverb_decay_seconds');
+      expect(client.controls.single.$2, greaterThan(2.5));
+      expect(find.byKey(const ValueKey('command-bar')), findsOneWidget,
+          reason: 'the bar stays open');
+
+      await tester
+          .tap(find.byKey(const ValueKey('command-bar-preview-switch')));
+      await tester.pumpAndSettle();
+      expect(client.bypass.single, (EffectKind.reverb, true));
+      expect(find.text('BYPASS'), findsOneWidget);
+      await finish(tester);
+    });
+
+    testWidgets('a change made by hand in the preview is not made again',
+        (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'amp treble -4');
+      await tester.drag(find.byKey(const ValueKey('deck-knob-amp_treble_db')),
+          const Offset(0, -40));
+      await tester.pumpAndSettle();
+      expect(client.controls.single.$1, 'amp_treble_db');
+      final byHand = client.controls.length;
+      await enter(tester);
+      expect(client.controls.length, byHand,
+          reason: 'Enter just closes when the outlined control was set');
       await finish(tester);
     });
 
