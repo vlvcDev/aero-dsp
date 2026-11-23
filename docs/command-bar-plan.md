@@ -14,9 +14,9 @@ The bar also takes optional voice input. Blender's F3 menu search is the model: 
 - Every screen, dialog and action the UI offers can be found from the bar, by name or by a common synonym.
 - Every knob and switch on the current rig can be set from the bar, with values and units.
 - Typing is instant and fully local: no network and no model in the typing path.
-- Natural language, such as "make it darker and add a slapback", is an optional upper layer. It always shows what it will do before doing it.
-- Voice is optional, push-to-talk, local where possible, and never touches the audio engine or its interface.
-- Everything the bar changes can be undone.
+- Natural language, such as "make it darker and add a slapback", is an optional upper layer, run by a local model.
+- Voice is optional, push-to-talk and fully local. It uses the input mic chosen in settings, even when that's the recording mic.
+- Everything the bar changes can be undone. Commands run without confirmation, except the few that would really hurt to do by accident.
 
 ## Non-goals (for now)
 
@@ -33,7 +33,7 @@ Each layer runs only when the one below can't settle the input. Everything a lay
 | 0. Registry | – | Every destination and action, described once | – | no |
 | 1. Fuzzy search | "chords", "adv", "rvb", "tuner" | Ranked text match over names, aliases and context | < 16 ms per keystroke | no |
 | 2. Command grammar | "reverb off", "delay mix 30", "gain +3 dB", "bpm 120", "preset clean fender" | A small parser over the registry's parameters | < 16 ms | no |
-| 3. Intent model | "make it darker and add a slapback", "something like early Van Halen" | A model maps the text to a short list of registry commands, shown for confirmation | about 0.3–3 s | depends on the model (see below) |
+| 3. Intent model | "make it darker and add a slapback", "turn the echo thing down a bit" | A local decision model (Laya) picks registry commands and step sizes | about 0.3–1 s (to measure) | no |
 
 Voice feeds text into the same pipeline: transcript → layer 1/2 → layer 3.
 
@@ -87,7 +87,6 @@ A coverage test walks the registry and fails when a header menu item, practice s
 - **Results** are grouped by section, with icon, title, the path to it ("Practice › Chords"), the shortcut, and the current value for parameters ("Reverb mix · 25%").
 - **Keys:**
   - **/** opens (ignored while a text field has focus, like the existing single-key shortcuts);
-  - **Ctrl+K** opens as well;
   - Esc closes;
   - ↑/↓ move the selection;
   - Enter runs the selected command;
@@ -106,7 +105,7 @@ A deterministic parser for "<target> <verb or parameter> <value>". It covers mos
   - named steps: `max`, `min`, `half`, `default`.
 - **Units** are converted to each control's own units, and values are clamped to its range.
 - The bar shows the parsed result before Enter ("Reverb › Mix: 25% → 30%") and runs it on Enter. An unparseable value is shown as such, not guessed.
-- **Loudness guard:** level controls (gain, master, drive) move at most +6 dB per command. An absolute jump above that asks for confirmation.
+- **Loudness guard:** a rise of more than 6 dB in output, gain or drive in one command asks for confirmation (see "When to confirm").
 - **Undo:** each change goes through `RigHistory` with a label ("Bar: reverb mix 30%"), so Ctrl+Z and the snackbar UNDO work.
 
 ### Layer 3: the intent model
@@ -120,22 +119,35 @@ Used only when layers 1–2 have no confident match, or when the user picks "Ask
 - **Output:**
   - a short list of registry commands with arguments, or a navigation target;
   - a confidence score.
-- It is validated against the registry (unknown ids or out-of-range values are dropped) and shown as a checklist ("Treble −3 · Bass +2 · Delay on, 110 ms, mix 20%").
-- **Apply** runs the whole list as one undo step. Nothing runs without that confirmation, except single navigation commands at high confidence.
+- It is validated against the registry: unknown ids or out-of-range values are dropped.
+- It **runs straight away** (see "When to confirm"), as one undo step. A snackbar lists what changed ("Treble −3 · Bass +2 · Delay on, 110 ms, mix 20%") with UNDO.
 
-#### Model options
+#### Model: Laya (local), to be researched
 
-| Option | Fit | Offline | Cost and latency | Notes |
-|---|---|---|---|---|
-| **Jev (TypeSafe)**, already integrated for ranking | Picks among candidate commands from layers 1 and 2, with a calibrated confidence. Strong at "which of these did they mean". | no | One small request; fast (to measure) | Best as a **reranker and disambiguator**. It already returns per-option score and confidence, and falls back cleanly when uncertain. Less suited to composing multi-step plans from scratch. |
-| **The catalog service's planner** (OpenAI, already used by Tone Maker) | Free-form → JSON list of commands under a strict schema | no | ~1–3 s | Reuses the existing key handling in the catalog service. Flutter never holds a key. |
-| **A local model** (llama.cpp; a 1–4B instruct model, grammar-constrained to the registry's JSON schema) | Both, offline | yes | Desktop: likely well under 1 s. Pi 5: slower (to measure); a 1B q4 model may be borderline. | Fully private and offline. Needs a model download (~1–3 GB) and runs in a sidecar, never in the engine. |
+Layer 3 runs a **local** decision model, not a cloud service. The candidate is **Laya** (Convai Innovations), a local counterpart to Jev. What's reported so far is unverified, and checking it is milestone 4's first step:
+- It's an open-weight decision model under Apache 2.0, built on ModernBERT-large (about 421M parameters).
+- Like Jev, the app gives it a **state** and typed **questions** (score, choose, yes/no) and gets back answers with a confidence. It doesn't generate free text.
+- About 200–450 ms per question on CPU once loaded.
+- Official runtime is PyTorch/Transformers. Community MLX and GGUF ports exist; it isn't an Ollama model.
+- An unrelated "laya-1.7b" exists on Hugging Face, so check the publisher.
 
-**Recommendation:**
-- Layer 3 v1 asks Jev to choose among the top 10 candidates from layers 1 and 2. That covers fuzzy phrasings and voice mis-hearings cheaply.
-- It falls back to the planner for multi-step requests.
-- A local model comes in v2, behind the same sidecar interface (`interpret(text, registry, screen) -> plan`), so swapping models is a config change.
-- With no network and no local model, layer 3 is shown as unavailable; layers 1–2 still work.
+Because Laya answers questions, not prompts, layer 3 is built from questions over the registry:
+1. **Which commands?** Score each of the top ~20 candidates from layers 1–2 plus context-relevant controls ("darker" → treble, presence, cab high cut, amp EQ 3.5k/8k). Keep those above a confidence threshold.
+2. **Which way and how much?** For each kept control: a choice among discrete steps (−large, −small, +small, +large, or on/off). Layer 2's grammar turns the step into a value within the control's range.
+3. **Where to go?** For navigation: a choice among the matching destinations.
+
+**Research tasks (start of milestone 4):**
+- Confirm the license, the question types and how confidence is reported.
+- Measure load time, memory and per-question latency on the desktop and the Pi, in PyTorch and in an ONNX/int8 export.
+- Calibrate on the phrasings test set, since a decision model still needs calibrating on real use.
+- Check the batching cost when scoring about 20 candidates per request.
+
+**Fallbacks:**
+- If Laya isn't installed or isn't confident, layer 3 says "not sure" and shows the layer 1–2 results. It never guesses.
+- A small generative model (llama.cpp, schema-constrained) is a later option for requests Laya's question structure can't express.
+- Tone design ("something like early Van Halen") is handed to Tone Maker, not done by the bar.
+
+All of it runs in the sidecar behind one interface (`interpret(text, registry, screen) -> plan`), so swapping models is a config change. Nothing leaves the machine.
 
 ### Voice
 
@@ -148,35 +160,58 @@ Used only when layers 1–2 have no confident match, or when the user picks "Ask
   - the prompt is biased with the registry's vocabulary (pedal names, captures, presets, "TIGHT", "DE-MUD") so "dehiss" and "5153" come out right;
   - audio never leaves the machine.
 - **Mic device:**
-  - a separate input (laptop mic, USB or headset mic), chosen in settings;
-  - never the audio interface the engine has open, and never the audio thread;
-  - while recording, the bar shows a level meter and the live transcript.
+  - The bar always uses **the input mic chosen in settings**, even when that's the recording mic. It's the same setting that vocal recording will use (the studio already has a VOCAL lane type).
+  - Vocal takes and voice commands never happen at the same time, so sharing is fine.
+  - **When the mic is on the audio interface the engine has open,** the engine captures it:
+    - the audio thread copies the mic channel into a lock-free ring buffer, and does nothing else;
+    - a worker thread streams it to the sidecar while push-to-talk is held.
+    - This is the same path vocal recording will need, so it is built once.
+  - **When the mic is a separate device** (laptop or USB mic), the sidecar opens it directly.
+  - While listening, the bar shows a level meter and the live transcript.
 - **Safety:**
-  - a guitar through an amp is loud and the mic will hear it, so voice is push-to-talk only;
-  - voice commands follow the same confirm rules as typed ones, plus a confirmation for any change to a level control.
+  - push-to-talk only, so a loud amp can't trigger commands;
+  - voice follows the same confirm rules as typing.
 - The transcript lands in the bar's text field, so a wrong word can be fixed by typing.
+
+## When to confirm
+
+Commands run immediately, typed or spoken, from any layer. Navigation never asks. Everything goes through undo, and a snackbar says what happened.
+
+A confirmation appears only for actions that would really hurt to do by accident:
+- **Losing work:**
+  - deleting a preset, riff, take, track, capture or IR;
+  - overwriting a saved preset;
+  - discarding a custom patch or unsaved edits;
+  - clearing a recording.
+- **Loudness:** raising output, gain or drive by more than 6 dB in one command.
+- **Starting or stopping a recording** that would overwrite an existing take.
+- **Anything layer 3 marks as low confidence:** these show as suggestions to click, not as confirm dialogs.
+
+The registry's `destructive` flag marks these, and the coverage test checks that every delete, discard and overwrite has it.
 
 ## Architecture
 
 ```
 Flutter                                   catalog service (sidecar)
 ┌──────────────────────────────┐          ┌────────────────────────────┐
-│ CommandBar (overlay, "/")    │  text    │ interpret(): Jev / planner │
-│  ├ Layer 1 fuzzy  (local)    │ ───────▶ │ / local model              │
+│ CommandBar (overlay, "/")    │  text    │ interpret(): Laya (local)  │
+│  ├ Layer 1 fuzzy  (local)    │ ───────▶ │                            │
 │  ├ Layer 2 grammar (local)   │ ◀─────── │ returns plan (registry ids)│
 │  └ Layer 3 client            │  plan    │                            │
 │ CommandRegistry              │          │ transcribe(): whisper.cpp  │
 │  ├ static: nav, dialogs      │  audio   │                            │
 │  └ dynamic: BoardView, rig,  │ ───────▶ │                            │
-│    presets, studio           │ (mic)    └────────────────────────────┘
+│    presets, studio           │ (mic*)   └────────────────────────────┘
 │ RigHistory (undo)            │
 └──────────────────────────────┘
         │ existing client calls (setNodeControl, toggles…)
         ▼
-pedal-engine (unchanged; the bar uses the same requests as the UI)
+pedal-engine (same requests as the UI; plus a mic stream for voice and vocals)
 ```
 
-The bar adds no new engine requests. It calls the same methods the buttons call, so there's no second path to keep in sync.
+The bar adds no new engine requests for control. It calls the same methods the buttons call, so there's no second path to keep in sync.
+
+\* The mic comes from the engine when it's on the engine's audio interface (ring buffer off the audio thread), or straight from the device otherwise. The engine's mic stream is shared with future vocal recording.
 
 ## Milestones
 
@@ -189,14 +224,15 @@ The bar adds no new engine requests. It calls the same methods the buttons call,
    - **Done when** a test set of about 150 typed commands (a phrasings table checked into tests) gets ≥ 95 % top-1 for layers 1–2.
 3. **Voice**
    - The catalog service gains `transcribe` (whisper.cpp) and the bar gains push-to-talk.
-   - Vocabulary biasing; mic device selection.
+   - A mic input setting, shared with vocal recording; an engine mic stream for when the mic is on the interface.
+   - Vocabulary biasing.
    - **Measure:** word accuracy on a recorded set of 50 spoken commands (to record), and latency from release to text.
 4. **Intent model**
-   - `interpret` in the catalog service; Jev reranker; planner fallback; checklist confirmation.
+   - Laya research first: license, question types, latency on desktop and Pi, ONNX/int8.
+   - `interpret` in the catalog service, built from Laya questions; "not sure" fallback; the undo snackbar.
    - **Measure:** the phrasings test set's free-form half (top-1 command list, and how often it says "not sure").
-5. **Local model (optional)**
-   - llama.cpp sidecar option, schema-constrained.
-   - **Measure:** latency and accuracy on desktop and Pi.
+5. **Generative fallback (optional)**
+   - A small llama.cpp model, schema-constrained, for requests Laya's questions can't express. Only if milestone 4 shows a real gap.
 
 Milestones 1–2 need no network, models or new dependencies, and deliver most of the everyday value.
 
@@ -215,13 +251,14 @@ Milestones 1–2 need no network, models or new dependencies, and deliver most o
 ## Risks
 
 - **Registry drift:** new UI without commands. Mitigation: the coverage test, plus registering commands next to the widgets that own them.
-- **Wrong-but-confident actions** from voice or the model. Mitigations: everything goes through the registry; confirmation; the loudness guard; one undo step per command.
+- **Wrong-but-confident actions** from voice or the model. Mitigations: everything goes through the registry; confirmation for costly actions; the loudness guard; one undo step per command with a visible UNDO.
 - **Mic picks up the guitar:** push-to-talk only; voice is off by default.
-- **Pi performance:** layers 1–2 are cheap. Voice and the local model are measured before being enabled there.
+- **Shared mic:** voice and vocal recording use the same input. Push-to-talk is disabled while a track is recording.
+- **Pi performance:** layers 1–2 are cheap. Whisper and Laya are measured before being enabled there.
 
-## Open questions
+## Decisions
 
-1. Should Jev and the planner be allowed at all when offline mode is on, or should layer 3 be off unless a local model is installed?
-2. Which mic should voice use on the touchscreen unit: built-in, USB, or headset?
-3. Should single navigation commands from voice run without confirmation? Plan: yes, when the match is confident.
-4. Is Ctrl+K wanted as well as "/", for people used to other apps' palettes?
+1. **Local model, not Jev.** Layer 3 uses a local model; Laya is the candidate, pending research. It works offline, and nothing leaves the machine.
+2. **Mic:** always the input mic chosen in settings, even when it's the recording mic. Voice commands and vocal takes don't overlap.
+3. **Confirmation:** run immediately, including navigation. Confirm only actions that would really hurt by accident (see "When to confirm").
+4. **Keys:** "/" only, no Ctrl+K.
