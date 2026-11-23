@@ -1,0 +1,11 @@
+The command bar's sentence model
+
+  model.onnx, tokenizer.json: sentence-transformers/all-MiniLM-L6-v2
+  (int8 ONNX export, onnx/model_quint8_avx2.onnx), from
+  https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
+
+  Licensed under the Apache License, Version 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+
+  Used unmodified by AERO>>DSP to match command-bar requests by meaning
+  (crates/pedal-engine/src/sense.rs).

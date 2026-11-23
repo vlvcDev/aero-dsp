@@ -104,6 +104,10 @@ The header's ✨ control opens **Tone Maker**. It sends a natural-language reque
 
 For development, fill the ignored `deploy/pedal-secrets.env` file. `tools/dev.sh` passes it only to the catalog/Tone Maker subprocess, so Flutter does not inherit either provider credential. Add `PEDAL_TYPESAFE_API_KEY` to enable the optional Jev ranker; OpenAI remains required for the free-form planner. The TONE3000 account still needs to be connected through its normal OAuth flow before remote candidate search can run.
 
+### Command bar
+
+Press **/** anywhere for the command bar: every screen, tool, preset and pedal control, plus describing words ("darker", "the delay is too loud") as previewed changes. See `docs/command-bar-plan.md`. Wording the built-in vocabulary doesn't know is matched by meaning with a small local sentence model (all-MiniLM-L6-v2, Apache-2.0, 23 MB, run in the engine; nothing leaves the device). For development, `tools/fetch_sense_model.sh` puts it in `data/sense` (checksum-pinned). On a device, run `sudo tools/install_sense_model.sh` to install it in `/usr/share/pedal/sense`, where the engine service looks. Without it, the bar works from the vocabulary alone.
+
 ### Riff Vault Backing Lab
 
 Each saved Time Machine/Riff Vault capture has a clean DI WAV. Its ✨ **Make backing track** action opens **Backing Lab**. The player describes the accompaniment—instrumentation, feel, and energy—then explicitly taps **GENERATE**. The catalog service queues a Stable Audio audio-to-audio request using that clean DI as a musical reference; it never sends the request from Flutter and never touches the real-time audio thread.
