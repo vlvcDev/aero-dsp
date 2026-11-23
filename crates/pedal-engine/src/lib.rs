@@ -43,6 +43,7 @@ pub mod reverb;
 pub mod riff_vault;
 pub mod rig;
 pub mod rt_pool;
+pub mod sense;
 pub mod squelch;
 pub mod state;
 pub mod svf;

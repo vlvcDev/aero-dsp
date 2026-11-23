@@ -1932,6 +1932,7 @@ class _RigScreenState extends State<RigScreen> {
         commands: _barCommands,
         pedals: _barPedals,
         batch: _barBatch,
+        embed: _engine.connected ? _client.embedTexts : null,
         here: _tracksWorkspace
             ? const {'STUDIO'}
             : _chordsWorkspace
@@ -16173,6 +16174,19 @@ class ControlClient {
     return RiffCapture.fromJson(response['payload'] as Map<String, dynamic>);
   }
 
+  /// Sentence vectors for the command bar (the engine's sense module),
+  /// one per text, unit length.
+  Future<List<List<double>>> embedTexts(List<String> texts) async {
+    final response = await _requestRaw('embed_text', {'texts': texts},
+        timeout: const Duration(seconds: 3),
+        timeoutMessage: 'The sentence model timed out');
+    final payload = response['payload'] as Map<String, dynamic>;
+    return [
+      for (final v in payload['vectors'] as List? ?? const [])
+        [for (final x in v as List) (x as num).toDouble()]
+    ];
+  }
+
   Future<List<double>> riffWaveform(String path) async {
     final response = await _requestRaw(
       'riff_waveform',
@@ -16442,7 +16456,8 @@ class ControlClient {
         message['type'] == 'riffs' ||
         message['type'] == 'riff_buffer_status' ||
         message['type'] == 'tempo_estimate' ||
-        message['type'] == 'riff_waveform') {
+        message['type'] == 'riff_waveform' ||
+        message['type'] == 'embedding') {
       pending?.complete(message);
     } else if (message['type'] == 'meters') {
       // An identical reading would only cost a full-window frame.

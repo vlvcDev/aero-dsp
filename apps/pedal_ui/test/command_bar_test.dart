@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,6 +41,18 @@ class BarClient extends ControlClient {
   final controls = <(String, double)>[];
   final bypass = <(EffectKind, bool)>[];
   final loaded = <String>[];
+
+  /// A stand-in sentence model: every text means [meaning]'s vector.
+  List<double>? meaning;
+  final embedded = <String>[];
+
+  @override
+  Future<List<List<double>>> embedTexts(List<String> texts) async {
+    embedded.addAll(texts);
+    final v = meaning;
+    if (v == null) throw EngineException('no model');
+    return [for (final _ in texts) v];
+  }
 
   @override
   Future<List<PresetSummary>> listPresets() async => const [
@@ -406,6 +419,56 @@ void main() {
           containsAll(['amp_treble_db', 'reverb_mix']));
       expect(find.text('“darker and more space”'), findsOneWidget,
           reason: 'one undo step for the request');
+      await finish(tester);
+    });
+
+    /// Lets the phrase vectors load (real time) and the pause pass.
+    Future<void> settleSense(WidgetTester tester, BarClient client) async {
+      for (var i = 0; i < 40 && client.embedded.isEmpty; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pump();
+    }
+
+    testWidgets('wording the vocabulary lacks is placed by meaning',
+        (tester) async {
+      final client = await pumpApp(tester);
+      final examples = barDecodeVectors(jsonDecode(
+              File('assets/command_bar/examples.json').readAsStringSync())
+          as Map<String, dynamic>);
+      client.meaning = examples['too much treble'];
+      final load = barLoadExampleVectors;
+      barForgetExampleVectors();
+      barLoadExampleVectors = () async => examples;
+      addTearDown(() {
+        barLoadExampleVectors = load;
+        barForgetExampleVectors();
+      });
+      await openBar(tester);
+      await type(tester, 'zork the frobnicator');
+      expect(find.text('SUGGESTED CHANGES'), findsNothing);
+      // The model is asked once typing pauses.
+      await settleSense(tester, client);
+      expect(client.embedded, ['zork the frobnicator']);
+      expect(find.text('SUGGESTED CHANGES'), findsOneWidget);
+      expect(find.textContaining('≈ too much treble'), findsOneWidget);
+      await enter(tester);
+      expect(client.controls.single.$1, 'amp_treble_db');
+      expect(client.controls.single.$2, lessThan(-2));
+      await finish(tester);
+    });
+
+    testWidgets('without the model the bar just uses the vocabulary',
+        (tester) async {
+      final client = await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'zork the frobnicator');
+      await settleSense(tester, client);
+      expect(client.embedded, isNotEmpty);
+      expect(find.text('SUGGESTED CHANGES'), findsNothing);
+      expect(tester.takeException(), isNull);
       await finish(tester);
     });
 

@@ -833,6 +833,14 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
         } else if let Some(request) = serde_json::from_str::<Request>(&line)
             .ok()
             .filter(|request| request.api == API_VERSION)
+            && request.message_type == "embed_text"
+        {
+            // The command bar's sentence vectors (src/sense.rs). This
+            // client's thread, never the audio thread; a few ms each.
+            embed_text_response(request)
+        } else if let Some(request) = serde_json::from_str::<Request>(&line)
+            .ok()
+            .filter(|request| request.api == API_VERSION)
             && matches!(
                 request.message_type.as_str(),
                 "patch_status"
@@ -2874,6 +2882,41 @@ fn tempo_response(id: String, estimate: &TempoEstimate) -> Response {
         id,
         message_type: "tempo_estimate",
         payload: serde_json::to_value(estimate).expect("tempo estimate serializes"),
+    }
+}
+
+/// `embed_text`: `{"texts": [..]}` (at most 16, each cut to 200 chars) →
+/// `{"vectors": [[..]], "dims": n}`.
+fn embed_text_response(request: Request) -> Response {
+    let texts: Vec<String> = request.payload["texts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str())
+                .map(|t| t.chars().take(200).collect())
+                .collect()
+        })
+        .unwrap_or_default();
+    if texts.is_empty() || texts.len() > 16 {
+        return control_error(request.id, "invalid_payload", "texts: 1 to 16 strings");
+    }
+    let sense = match pedal_engine::sense::shared() {
+        Ok(sense) => sense,
+        Err(error) => return control_error(request.id, "sense_unavailable", &error),
+    };
+    let mut vectors = Vec::with_capacity(texts.len());
+    for text in &texts {
+        match sense.embed(text) {
+            Ok(v) => vectors.push(v),
+            Err(error) => return control_error(request.id, "embed_failed", &error),
+        }
+    }
+    let dims = vectors.first().map_or(0, Vec::len);
+    Response {
+        api: API_VERSION,
+        id: request.id,
+        message_type: "embedding",
+        payload: serde_json::json!({"vectors": vectors, "dims": dims}),
     }
 }
 

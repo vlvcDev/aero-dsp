@@ -543,7 +543,8 @@
   {
    "text": "it's too bassy",
    "adjust": {
-    "AMP/amp_bass_db": "lower"
+    "AMP/amp_bass_db": "lower",
+    "AMP/amp_tight_hz": "raise"
    }
   },
   {
@@ -660,6 +661,166 @@
    "adjust": {
     "AMP/amp_treble_db": "lower",
     "DRIVE/pedal_drive_db": "raise"
+   }
+  }
+ ],
+ "fresh2": [
+  {
+   "text": "tone down the treble a little",
+   "adjust": {
+    "AMP/amp_treble_db": "lower",
+    "CAB/cabinet_high_cut_hz": "lower"
+   }
+  },
+  {
+   "text": "it's piercing my ears",
+   "adjust": {
+    "AMP/amp_treble_db": "lower",
+    "CAB/cabinet_high_cut_hz": "lower"
+   }
+  },
+  {
+   "text": "could use a bit more shine",
+   "adjust": {
+    "AMP/amp_treble_db": "raise"
+   }
+  },
+  {
+   "text": "it sounds like a blanket is over the amp",
+   "adjust": {
+    "AMP/amp_treble_db": "raise"
+   }
+  },
+  {
+   "text": "fatten it up",
+   "adjust": {
+    "AMP/amp_bass_db": "raise"
+   }
+  },
+  {
+   "text": "the low end is overwhelming",
+   "adjust": {
+    "AMP/amp_bass_db": "lower"
+   }
+  },
+  {
+   "text": "make the chugs snappier",
+   "adjust": {
+    "AMP/amp_tight_hz": "raise",
+    "AMP/amp_bass_db": "lower"
+   }
+  },
+  {
+   "text": "bring out the midrange",
+   "adjust": {
+    "AMP/amp_mid_db": "raise"
+   }
+  },
+  {
+   "text": "too much honk in the mids",
+   "adjust": {
+    "AMP/amp_mid_db": "lower"
+   }
+  },
+  {
+   "text": "I want more grit",
+   "adjust": {
+    "DRIVE/pedal_drive_db": "raise"
+   }
+  },
+  {
+   "text": "tame the fuzz",
+   "adjust": {
+    "DRIVE/pedal_drive_db": "lower"
+   }
+  },
+  {
+   "text": "make it sparkly clean",
+   "adjust": {
+    "DRIVE/pedal_drive_db": "lower",
+    "AMP/amp_treble_db": "raise"
+   }
+  },
+  {
+   "text": "it's deafening",
+   "adjust": {
+    "AMP/amp_volume_db": "lower"
+   }
+  },
+  {
+   "text": "raise the overall level",
+   "adjust": {
+    "AMP/amp_volume_db": "raise"
+   }
+  },
+  {
+   "text": "put it in a cathedral",
+   "adjust": {
+    "REVERB/reverb_mix": "raise",
+    "REVERB/reverb_decay_seconds": "raise"
+   }
+  },
+  {
+   "text": "pull the reverb back",
+   "adjust": {
+    "REVERB/reverb_mix": "lower"
+   }
+  },
+  {
+   "text": "the reverb tail is too short",
+   "adjust": {
+    "REVERB/reverb_decay_seconds": "raise"
+   }
+  },
+  {
+   "text": "lots more echo",
+   "adjust": {
+    "DELAY/delay_mix": "raise"
+   }
+  },
+  {
+   "text": "the repeats go on too long",
+   "adjust": {
+    "DELAY/delay_feedback": "lower"
+   }
+  },
+  {
+   "text": "add a rockabilly slap",
+   "adjust": {
+    "DELAY/delay_time_ms": "lower",
+    "DELAY/delay_feedback": "lower",
+    "DELAY/delay_mix": "raise"
+   }
+  },
+  {
+   "text": "I hear hiss when I'm not playing",
+   "adjust": {
+    "GATE/gate_threshold_db": "raise"
+   }
+  },
+  {
+   "text": "my sustain is being choked",
+   "adjust": {
+    "GATE/gate_threshold_db": "lower"
+   }
+  },
+  {
+   "text": "compress it harder",
+   "adjust": {
+    "COMP/compressor_threshold_db": "lower"
+   }
+  },
+  {
+   "text": "let it breathe more, less squashed",
+   "adjust": {
+    "COMP/compressor_threshold_db": "raise"
+   }
+  },
+  {
+   "text": "brighter and less reverb",
+   "adjust": {
+    "AMP/amp_treble_db": "raise",
+    "REVERB/reverb_mix": "lower"
    }
   }
  ]

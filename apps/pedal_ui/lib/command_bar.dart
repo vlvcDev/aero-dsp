@@ -512,6 +512,26 @@ double? _barParseValue(_ControlDefinition c, String text, double now) {
   return next.clamp(c.minimum, c.maximum).toDouble();
 }
 
+/// Sentence vectors for [texts], one each.
+typedef BarEmbed = Future<List<List<double>>> Function(List<String> texts);
+
+/// The vocabulary phrases' vectors, from the app's asset (built by
+/// tools/command_bar_embeddings.py); empty if it can't be read.
+Future<Map<String, List<double>>> _barExampleVectors() =>
+    _barExamples ??= barLoadExampleVectors();
+
+/// Reads the phrase vectors; tests replace it.
+Future<Map<String, List<double>>> Function() barLoadExampleVectors = () =>
+    rootBundle
+        .loadString('assets/command_bar/examples.json')
+        .then((text) =>
+            barDecodeVectors(jsonDecode(text) as Map<String, dynamic>))
+        .catchError((Object _) => <String, List<double>>{});
+Future<Map<String, List<double>>>? _barExamples;
+
+/// Forgets loaded phrase vectors (tests).
+void barForgetExampleVectors() => _barExamples = null;
+
 /// Runs [changes] as one undo step named [label].
 typedef BarBatch = Future<void> Function(
     String label, List<Future<void> Function()> changes);
@@ -524,6 +544,7 @@ Future<void> showCommandBar(
   required List<BarPedal> Function() pedals,
   Set<String> here = const {},
   BarBatch? batch,
+  BarEmbed? embed,
 }) =>
     showGeneralDialog<void>(
       context: context,
@@ -532,7 +553,11 @@ Future<void> showCommandBar(
       barrierColor: const Color(0xb3020814),
       transitionDuration: const Duration(milliseconds: 90),
       pageBuilder: (context, _, __) => CommandBar(
-          commands: commands, pedals: pedals, here: here, batch: batch),
+          commands: commands,
+          pedals: pedals,
+          here: here,
+          batch: batch,
+          embed: embed),
     );
 
 class CommandBar extends StatefulWidget {
@@ -541,7 +566,12 @@ class CommandBar extends StatefulWidget {
       required this.pedals,
       this.here = const {},
       this.batch,
+      this.embed,
       super.key});
+
+  /// The sentence model (the engine's): clauses the tone vocabulary can't
+  /// place are matched by meaning once typing pauses.
+  final BarEmbed? embed;
 
   /// Runs several changes as one undo step (the tone vocabulary's "Apply
   /// all"); without it they run one by one.
@@ -579,11 +609,18 @@ class _CommandBarState extends State<CommandBar> {
   @override
   void initState() {
     super.initState();
+    // Ready by the time typing pauses.
+    if (widget.embed != null) {
+      unawaited(_barExampleVectors().then((v) {
+        if (mounted) _exampleVectors = v;
+      }));
+    }
     _refresh();
   }
 
   @override
   void dispose() {
+    _senseTimer?.cancel();
     _query.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -598,7 +635,9 @@ class _CommandBarState extends State<CommandBar> {
     // changes lead, unless a value was typed for a control.
     final tone = barNamesPedal(query, pedals)
         ? const <BarCommand>[]
-        : _toneCommands(query, barToneMoves(query, pedals));
+        : _toneCommands(
+            query, barToneMoves(query, pedals, sense: _sense(query)));
+    _senseLater(query, pedals);
     final List<BarCommand> results;
     if (tone.isNotEmpty) {
       final ids = {for (final c in tone) c.id};
@@ -633,6 +672,52 @@ class _CommandBarState extends State<CommandBar> {
     setState(() {
       _results = grouped.take(60).toList();
       _selected = 0;
+    });
+  }
+
+  /// Clause vectors from the sentence model, kept for the bar's life.
+  final _clauseVectors = <String, List<double>>{};
+  Map<String, List<double>> _exampleVectors = const {};
+  Timer? _senseTimer;
+
+  BarSense? _sense(String query) => _exampleVectors.isEmpty
+      ? null
+      : BarSense(_exampleVectors, _clauseVectors);
+
+  /// After a pause in typing, embeds the clauses not yet embedded and, if
+  /// the query is unchanged, reads it again with them.
+  void _senseLater(String query, List<BarPedal> pedals) {
+    final embed = widget.embed;
+    _senseTimer?.cancel();
+    if (embed == null || barNamesPedal(query, pedals)) return;
+    final missing = [
+      for (final c in barToneClauses(query))
+        if (!_clauseVectors.containsKey(c)) c
+    ];
+    if (missing.isEmpty && _exampleVectors.isNotEmpty) return;
+    _senseTimer = Timer(const Duration(milliseconds: 150), () async {
+      try {
+        // The request first; the phrases have been loading since the bar
+        // opened.
+        if (missing.isNotEmpty) {
+          final vectors = await embed(missing.take(16).toList());
+          for (var i = 0; i < vectors.length && i < missing.length; i++) {
+            _clauseVectors[missing[i]] = vectors[i];
+          }
+        }
+        if (_exampleVectors.isEmpty) {
+          _exampleVectors = await _barExampleVectors();
+        }
+      } catch (_) {
+        // No model, or the engine is busy: the vocabulary alone.
+        return;
+      }
+      if (mounted && _query.text == query && _exampleVectors.isNotEmpty) {
+        final selected = _results.isEmpty ? null : _results[_selected].id;
+        _refresh();
+        final again = _results.indexWhere((c) => c.id == selected);
+        if (again > 0) setState(() => _selected = again);
+      }
     });
   }
 

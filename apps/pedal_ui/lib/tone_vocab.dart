@@ -167,7 +167,6 @@ const _toneWords = [
     'thin',
     'weedy',
     'weak',
-    'small',
     'no bottom',
     'no low end'
   ], [
@@ -283,7 +282,6 @@ const _toneWords = [
   ]),
   _ToneWord([
     'overdriven',
-    'mushy',
     'compressed to death',
     'too much gain'
   ], [
@@ -311,6 +309,14 @@ const _toneWords = [
   ], [
     _ToneMove(_volume, -1)
   ]),
+  _ToneWord([
+    'barely hear',
+    'hardly hear',
+    'can barely hear',
+    'cant hear myself'
+  ], [
+    _ToneMove(_volume, 1)
+  ], complaint: true),
   // Space.
   _ToneWord([
     'space',
@@ -375,6 +381,8 @@ const _toneWords = [
     'shorter tail',
     'shorter decay',
     'smaller room',
+    'small room',
+    'tiny room',
     'shorter verb',
     'reverb shorter',
     'tail shorter',
@@ -519,6 +527,14 @@ const _unitAmount = {
   'amp': 'amp_volume_db',
   'cab': 'cabinet_gain_db',
 };
+
+/// How strongly a unit acts, and which way is stronger: a gate with a
+/// higher threshold, a compressor with a lower one.
+const _unitStrength = {
+  'gate': ('gate_threshold_db', 1),
+  'compressor': ('compressor_threshold_db', -1),
+  'dehiss': ('dehiss_threshold_db', 1),
+};
 const _unitLength = {
   'reverb': 'reverb_decay_seconds',
   'delay': 'delay_time_ms',
@@ -647,6 +663,12 @@ const _upWords = [
 ];
 const _downWords = [
   'less',
+  'roll off',
+  'roll back',
+  'mushy',
+  'muddy',
+  'drowning',
+  'overwhelming',
   'cut',
   'reduce',
   'back off',
@@ -740,10 +762,17 @@ class BarToneMove {
 
 /// What [text] asks of the rig's [pedals], in the vocabulary's terms; empty
 /// when it has no describing words the vocabulary knows.
-List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals) {
+///
+/// With [sense] (the sentence model's vectors), a clause the vocabulary
+/// can't place is matched to the nearest known phrase or thing, and the
+/// direction rules decide which way it goes.
+List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals,
+    {BarSense? sense}) {
   final wanted = <String, ({int sign, bool big, double? to, String phrase})>{};
   final conflicted = <String>{};
+  var placed = false;
   void want(String key, int sign, bool big, double? to, String phrase) {
+    placed = true;
     final had = wanted[key];
     if (had != null && had.sign != sign) {
       conflicted.add(key);
@@ -758,6 +787,7 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals) {
   }
 
   for (final clause in _clauses(text)) {
+    placed = false;
     // A unit named in the clause scopes its volume, length and rate words.
     final unit = _namedUnit(clause, pedals);
     var rest = ' $clause ';
@@ -773,18 +803,37 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals) {
       final after = rest.substring(at + phrase.length + 1).trim();
       rest = '${rest.substring(0, at)} ${'_' * phrase.length} '
           '${rest.substring(at + phrase.length + 2)}';
-      final flip = !word.complaint && _flips(before, after);
+      // "it sounds dark" states a problem: less of a wished-for quality
+      // unless it's asked for ("darker", "more space").
+      final stated = !word.complaint &&
+          !phrase.endsWith('er') &&
+          _cue(phrase, statements: false) == 0 &&
+          _cue(before, statements: true) < 0 &&
+          _cue(before, statements: false) == 0;
+      final flip = !word.complaint && (_flips(before, after) || stated);
       final big = _big(before) || _big(after);
       for (final move in word.moves) {
         var keys = move.keys;
-        // "the delay is too loud": the delay's amount, not the amp's.
-        if (unit != null && identical(keys, _volume)) {
+        var sign = move.sign;
+        // "the delay is too loud", "the delay is drowning everything": the
+        // delay's amount, not the amp's or the reverb's.
+        if (unit != null &&
+            (identical(keys, _volume) ||
+                (identical(keys, _space) && unit != 'reverb'))) {
           final amount = _unitAmount[unit];
           if (amount != null) keys = [amount];
         }
+        // "the gate is too aggressive": the unit's strength, not gain.
+        if (unit != null && identical(keys, _gain)) {
+          final strength = _unitStrength[unit];
+          if (strength != null) {
+            keys = [strength.$1];
+            sign *= strength.$2;
+          }
+        }
         for (final key in keys) {
           if (_rigHas(pedals, key) == null) continue;
-          want(key, flip ? -move.sign : move.sign, big, move.to, phrase);
+          want(key, flip ? -sign : sign, big, move.to, phrase);
           break;
         }
       }
@@ -852,9 +901,36 @@ List<BarToneMove> barToneMoves(String text, List<BarPedal> pedals) {
         }
       }
     }
+    // Nothing the vocabulary knows: the nearest example by meaning.
+    if (!placed && sense != null) {
+      final hit = sense.nearest(clause);
+      if (hit != null) {
+        final e = hit.example;
+        final cue = _cue(clause);
+        for (final move in e._moves) {
+          var keys = move.keys;
+          if (unit != null && identical(keys, _volume)) {
+            final amount = _unitAmount[unit];
+            if (amount != null) keys = [amount];
+          }
+          // The phrase's own direction, unless the clause says which way:
+          // then that way, applied to the thing the phrase is about.
+          final sign = cue == 0 || move.to != null
+              ? move.sign
+              : move.sign * e.direction * cue;
+          if (move.to != null && cue < 0) continue;
+          for (final key in keys) {
+            if (_rigHas(pedals, key) == null) continue;
+            want(key, sign, _big(clause), move.to, '≈ ${e.phrase}');
+            break;
+          }
+        }
+        if (placed) continue;
+      }
+    }
     // The unit's own words only when nothing in the vocabulary matched
     // ("more distortion" is gain, not the drive's level).
-    if (unit == null || rest.contains('_')) continue;
+    if (unit == null || rest.contains('_') || placed) continue;
     // The unit's own words: louder/quieter, longer/shorter, faster/slower.
     for (final (table, up, down) in [
       (_unitAmount, _louder, _quieter),
@@ -1001,21 +1077,116 @@ double? _barStepValue(_ControlDefinition c, double now, String step) {
   return c.logarithmic ? value : double.parse(value.toStringAsFixed(6));
 }
 
-/// The vocabulary as examples: each phrase with the controls it moves and
-/// which way (for building sentence-model examples; see
-/// docs/command-bar-plan.md).
-List<Map<String, Object>> barToneExamples() => [
-      for (final word in _toneWords)
-        for (final phrase in word.phrases)
-          {
-            'phrase': phrase,
-            'moves': [
-              for (final m in word.moves)
-                {
-                  'keys': m.keys,
-                  'sign': m.sign,
-                  if (m.to != null) 'to': m.to!,
-                }
-            ],
-          },
-    ];
+/// A phrase the sentence model can match a request to, with the moves it
+/// means and its own direction on the thing it's about (+1: more of it,
+/// as "more highs" or "crisp"; -1: less, as "too much bass" or a
+/// complaint like "fizzy").
+class BarToneExample {
+  const BarToneExample(this.phrase, this._moves, this.direction);
+  final String phrase;
+  final List<_ToneMove> _moves;
+  final int direction;
+}
+
+/// Every example: the vocabulary's phrases, and the things on their own.
+final List<BarToneExample> barToneExamples = [
+  for (final word in _toneWords)
+    for (final phrase in word.phrases)
+      BarToneExample(
+          phrase,
+          word.moves,
+          switch (_cue(phrase, statements: false)) {
+            0 => word.complaint ? -1 : 1,
+            final c => c,
+          }),
+  for (final MapEntry(key: thing, value: (keys, polarity)) in _things.entries)
+    BarToneExample(thing, [_ToneMove(keys, polarity)], 1),
+];
+
+/// The clauses of a request, as the vocabulary splits them (the bar embeds
+/// these for [BarSense]).
+List<String> barToneClauses(String text) => _clauses(text);
+
+/// The sentence model's view: example vectors (from the app's asset) and
+/// the request's clause vectors, all unit length.
+class BarSense {
+  BarSense(this.examples, this.clauses, {this.floor = .5});
+
+  /// Vectors of [barToneExamples], by phrase.
+  final Map<String, List<double>> examples;
+
+  /// Vectors of the request's clauses, by clause text.
+  final Map<String, List<double>> clauses;
+
+  /// Below this similarity a clause is not placed at all.
+  final double floor;
+
+  ({BarToneExample example, double similarity})? nearest(String clause) {
+    final v = clauses[clause];
+    if (v == null) return null;
+    BarToneExample? best;
+    var bestSim = floor;
+    for (final e in barToneExamples) {
+      final u = examples[e.phrase];
+      if (u == null) continue;
+      var dot = 0.0;
+      for (var i = 0; i < v.length && i < u.length; i++) {
+        dot += v[i] * u[i];
+      }
+      if (dot > bestSim) {
+        bestSim = dot;
+        best = e;
+      }
+    }
+    return best == null ? null : (example: best, similarity: bestSim);
+  }
+}
+
+/// Which way a clause leans: +1 (more, add, push…), -1 (less, too, kill,
+/// or a statement of a problem: "it sounds…", "I hear…"), 0 unclear.
+int _cue(String text, {bool statements = true}) {
+  final padded = ' ${_barNormal(text)} ';
+  final up = _upWords.any((w) => padded.contains(' $w '));
+  final down = _downWords.any((w) => padded.contains(' $w '));
+  if (up != down) return up ? 1 : -1;
+  if (up && down) return 0;
+  if (statements && _statementWords.any((w) => padded.contains(' $w '))) {
+    return -1;
+  }
+  return 0;
+}
+
+/// A request that describes the sound as it is states a problem.
+const _statementWords = [
+  'sounds',
+  'it is',
+  'its',
+  'is',
+  'feels',
+  'seems',
+  'kind of',
+  'kinda',
+  'i hear',
+  'im hearing',
+  'there is',
+  'theres',
+  'being',
+  'getting',
+  'are',
+];
+
+/// Unpacks vectors stored by tools/command_bar_embeddings.py (int8 in
+/// base64), at unit length.
+Map<String, List<double>> barDecodeVectors(Map<String, dynamic> packed) {
+  final scale = (packed['scale'] as num?)?.toDouble() ?? 127;
+  return {
+    for (final MapEntry(:key, :value)
+        in (packed['vectors'] as Map<String, dynamic>).entries)
+      key: () {
+        final bytes = base64Decode(value as String);
+        final v = [for (final b in bytes) (b > 127 ? b - 256 : b) / scale];
+        final n = math.sqrt(v.fold<double>(0, (s, x) => s + x * x));
+        return [for (final x in v) n == 0 ? 0.0 : x / n];
+      }(),
+  };
+}
