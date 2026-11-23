@@ -17,7 +17,6 @@ from .tone3000 import NotConnectedError, Tone3000Error
 from .tone3000_service import Tone3000Service
 from .tone_maker import ToneMakerError, ToneMakerService
 from .tone_memory import ToneMemoryError, ToneMemoryService
-from .intent import IntentError, IntentService
 from .transcription import TranscriptionError, TranscriptionService
 
 
@@ -33,7 +32,6 @@ def handle_request(
     backing_tracks: BackingTrackService | None = None,
     tone_memory: ToneMemoryService | None = None,
     transcription: TranscriptionService | None = None,
-    intent: IntentService | None = None,
 ) -> dict:
     request_id = str(message.get("id", "unknown"))
     if message.get("api") != API_VERSION:
@@ -88,27 +86,6 @@ def handle_request(
             "backing_track_status",
             backing_tracks.status() if backing_tracks else {"available": False},
         )
-    if message_type == "intent_status":
-        status = intent.status() if intent else {"available": False, "reason": "not configured"}
-        return _response(request_id, "intent_status", status)
-    if message_type == "intent_interpret":
-        if intent is None:
-            return _error(request_id, "intent_unavailable", "The intent model is not configured")
-        text, screen = payload.get("text"), payload.get("screen", "")
-        commands, controls = payload.get("commands", []), payload.get("controls", [])
-        if (
-            not isinstance(text, str)
-            or not isinstance(screen, str)
-            or not isinstance(commands, list)
-            or not isinstance(controls, list)
-            or not all(isinstance(c, dict) for c in [*commands, *controls])
-        ):
-            return _error(request_id, "invalid_payload", "text, commands and controls are required")
-        try:
-            result = intent.interpret(text, screen=screen, commands=commands, controls=controls)
-        except IntentError as error:
-            return _error(request_id, "intent_error", str(error))
-        return _response(request_id, "intent", result)
     if message_type == "tone_memory_list":
         if tone_memory is None:
             return _response(request_id, "tone_memory", {"records": []})
@@ -372,9 +349,7 @@ class _CatalogServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer)
         tone_memory: ToneMemoryService | None,
         tone3000_lock: threading.Lock,
         transcription: TranscriptionService | None = None,
-        intent: IntentService | None = None,
     ) -> None:
-        self.intent = intent
         self.models_dir = models_dir
         self.database = database
         self.tone3000 = tone3000
@@ -404,7 +379,6 @@ class _CatalogHandler(socketserver.StreamRequestHandler):
                         server.backing_tracks,
                         server.tone_memory,
                         server.transcription,
-                        server.intent,
                     )
             except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
                 response = _error("unknown", "invalid_json", str(error))
@@ -421,7 +395,6 @@ def serve(
     backing_tracks: BackingTrackService | None = None,
     tone_memory: ToneMemoryService | None = None,
     transcription: TranscriptionService | None = None,
-    intent: IntentService | None = None,
 ) -> None:
     models_dir.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -451,7 +424,6 @@ def serve(
             tone_memory,
             tone3000_lock,
             transcription,
-            intent,
         ) as server:
             os.chmod(socket_path, 0o660)
             print(f"pedal-catalog listening on {socket_path}", flush=True)

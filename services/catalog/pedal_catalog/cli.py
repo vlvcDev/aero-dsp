@@ -7,7 +7,6 @@ from pathlib import Path
 from .index import scan_models
 from .server import serve
 from .backing_tracks import BackingTrackService
-from .intent import DEFAULT_URL as DEFAULT_INTENT_URL, IntentService
 from .jev_ranker import JevRigRanker
 from .tone3000 import DEFAULT_BASE_URL
 from .tone3000_service import Tone3000Service
@@ -57,15 +56,6 @@ def parser() -> argparse.ArgumentParser:
     )
     server.add_argument(
         "--stability-api-key", default=os.environ.get("PEDAL_STABILITY_API_KEY")
-    )
-    # The command bar's intent model: a local laya-serve (or any SystemOne
-    # endpoint). Empty turns it off.
-    server.add_argument(
-        "--intent-url",
-        default=os.environ.get("PEDAL_INTENT_URL", DEFAULT_INTENT_URL),
-    )
-    server.add_argument(
-        "--intent-api-key", default=os.environ.get("PEDAL_INTENT_API_KEY")
     )
     server.add_argument(
         "--riff-directory",
@@ -138,7 +128,6 @@ def main() -> None:
             backing_tracks,
             tone_memory,
             TranscriptionService(arguments.riff_directory),
-            IntentService(arguments.intent_url or None, api_key=arguments.intent_api_key),
         )
 
 

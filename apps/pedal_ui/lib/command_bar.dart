@@ -23,6 +23,42 @@ class BarPedal {
         _aliases = _effectAliases(effect);
 
   /// The drive, amp or cab, with its rack controls.
+  BarPedal.rack(
+    RackKind kind, {
+    required bool on,
+    required Map<String, double> values,
+    required Future<void> Function(String control, double value) setValue,
+    required Future<void> Function(bool on) setOn,
+    required VoidCallback open,
+  }) : this._unit(
+          title: switch (kind) {
+            RackKind.drive => 'DRIVE',
+            RackKind.amp => 'AMP',
+            RackKind.cab => 'CAB',
+          },
+          icon: switch (kind) {
+            RackKind.drive => Mdi.lightningBolt,
+            RackKind.amp => Mdi.amplifier,
+            RackKind.cab => Mdi.speaker,
+          },
+          color: switch (kind) {
+            RackKind.drive => NodeColors.drive,
+            RackKind.amp => NodeColors.capture,
+            RackKind.cab => NodeColors.cabinet,
+          },
+          controls: _rackControls(kind),
+          aliases: switch (kind) {
+            RackKind.drive => ['boost', 'overdrive', 'od', 'pedal capture'],
+            RackKind.amp => ['amplifier', 'head', 'tone stack'],
+            RackKind.cab => ['cabinet', 'ir', 'speaker'],
+          },
+          on: on,
+          values: values,
+          setValue: setValue,
+          setOn: setOn,
+          open: open,
+        );
+
   BarPedal._unit({
     required this.title,
     required this.icon,
@@ -73,6 +109,16 @@ List<String> _effectAliases(EffectKind effect) => [
         EffectKind.chorus => ['shimmer'],
       },
     ];
+
+List<_ControlDefinition> _rackControls(RackKind kind) => switch (kind) {
+      RackKind.drive => _slotControlDefinitions(ModelSlot.pre),
+      RackKind.amp => _slotControlDefinitions(ModelSlot.amp),
+      RackKind.cab => _CabinetControlsSheetState._controls,
+    };
+
+/// The keys of a rack unit's controls.
+List<String> barRackKeys(RackKind kind) =>
+    [for (final c in _rackControls(kind)) c.keyName];
 
 /// Controls where 0 means off (TIGHT and the cab's cuts): "off" sets 0.
 const _barOffable = {
@@ -466,29 +512,18 @@ double? _barParseValue(_ControlDefinition c, String text, double now) {
   return next.clamp(c.minimum, c.maximum).toDouble();
 }
 
+/// Runs [changes] as one undo step named [label].
+typedef BarBatch = Future<void> Function(
+    String label, List<Future<void> Function()> changes);
+
 /// Opens the bar over the current screen. [commands] and [pedals] are read
 /// once per keystroke, so the list follows the rig.
-/// What the intent model made of a request: something to run now (it was
-/// sure), or suggestions to pick from.
-class BarAnswer {
-  const BarAnswer({this.run, this.suggestions = const [], this.message});
-  final BarCommand? run;
-  final List<BarCommand> suggestions;
-
-  /// Shown when there's nothing to run or pick ("Not sure what you mean").
-  final String? message;
-}
-
-/// Asks the intent model about [text], given the bar's best matches.
-typedef BarAsk = Future<BarAnswer> Function(String text, List<BarCommand> top);
-
 Future<void> showCommandBar(
   BuildContext context, {
   required List<BarCommand> Function() commands,
   required List<BarPedal> Function() pedals,
   Set<String> here = const {},
-  BarAsk? ask,
-  String? askUnavailable,
+  BarBatch? batch,
 }) =>
     showGeneralDialog<void>(
       context: context,
@@ -497,11 +532,7 @@ Future<void> showCommandBar(
       barrierColor: const Color(0xb3020814),
       transitionDuration: const Duration(milliseconds: 90),
       pageBuilder: (context, _, __) => CommandBar(
-          commands: commands,
-          pedals: pedals,
-          here: here,
-          ask: ask,
-          askUnavailable: askUnavailable),
+          commands: commands, pedals: pedals, here: here, batch: batch),
     );
 
 class CommandBar extends StatefulWidget {
@@ -509,18 +540,15 @@ class CommandBar extends StatefulWidget {
       {required this.commands,
       required this.pedals,
       this.here = const {},
-      this.ask,
-      this.askUnavailable,
+      this.batch,
       super.key});
+
+  /// Runs several changes as one undo step (the tone vocabulary's "Apply
+  /// all"); without it they run one by one.
+  final BarBatch? batch;
 
   final List<BarCommand> Function() commands;
   final List<BarPedal> Function() pedals;
-
-  /// The intent model (layer 3), when there is one.
-  final BarAsk? ask;
-
-  /// Why it can't be asked now ("not running"); the row shows, greyed.
-  final String? askUnavailable;
 
   /// Sections that belong to the screen the bar opened over.
   final Set<String> here;
@@ -536,10 +564,6 @@ class _CommandBarState extends State<CommandBar> {
   final _selectedRow = GlobalKey();
   List<BarCommand> _results = const [];
   int _selected = 0;
-
-  /// Asking the intent model; its suggestions, and what it said.
-  bool _asking = false;
-  String? _askMessage;
 
   /// Controls set from the preview, by pedal: shown over the pedal's own
   /// values (the engine's state catches up a moment later).
@@ -570,8 +594,21 @@ class _CommandBarState extends State<CommandBar> {
     final query = _query.text;
     final pedals = widget.pedals();
     final pedalHits = barPedalCommands(query, pedals);
+    // Describing words ("darker", "the delay is too loud"): suggested
+    // changes lead, unless a value was typed for a control.
+    final tone = barNamesPedal(query, pedals)
+        ? const <BarCommand>[]
+        : _toneCommands(query, barToneMoves(query, pedals));
     final List<BarCommand> results;
-    if (barNamesPedal(query, pedals)) {
+    if (tone.isNotEmpty) {
+      final ids = {for (final c in tone) c.id};
+      results = [
+        ...tone,
+        ...barSearch(query, [...pedalHits, ...widget.commands()], _recent,
+                here: widget.here)
+            .where((c) => !ids.contains(c.id)),
+      ];
+    } else if (barNamesPedal(query, pedals)) {
       // "reverb mix 40": the pedal's commands, then the rest.
       final ids = {for (final c in pedalHits) c.id};
       results = [
@@ -593,62 +630,57 @@ class _CommandBarState extends State<CommandBar> {
       for (final section in order)
         ...results.where((c) => c.section == section),
     ];
-    // Words the search can't settle can be asked of the intent model.
-    final words = _barNormal(query).split(' ').where((w) => w.isNotEmpty);
-    final ask = (widget.ask != null || widget.askUnavailable != null) &&
-        !barNamesPedal(query, pedals) &&
-        (words.length >= 2 || (grouped.isEmpty && words.isNotEmpty));
-    // Only loose letter matches: the question leads, ahead of them.
-    final weak = grouped.isEmpty || barScore(query, grouped.first) < 600;
-    final askRow = BarCommand(
-      id: 'ask',
-      title: 'Ask AERO: “${query.trim()}”',
-      section: 'ASK AERO',
-      icon: Icons.auto_awesome,
-      color: LostChrome.electric,
-      path: 'The local model picks the commands and changes it means',
-      disabledReason: widget.ask == null ? widget.askUnavailable : null,
-      run: () {},
-    );
     setState(() {
-      _askMessage = null;
-      _results = [
-        if (ask && weak) askRow,
-        ...grouped.take(60),
-        if (ask && !weak) askRow,
-      ];
+      _results = grouped.take(60).toList();
       _selected = 0;
     });
   }
 
-  Future<void> _ask() async {
-    final ask = widget.ask;
-    if (ask == null || _asking) return;
-    final text = _query.text.trim();
-    final top = [
-      for (final c in _results)
-        if (c.id != 'ask' && c.run != null && c.enabled) c
-    ].take(8).toList();
-    setState(() => _asking = true);
-    BarAnswer answer;
-    try {
-      answer = await ask(text, top);
-    } catch (error) {
-      answer = BarAnswer(message: '$error');
+  List<BarCommand> _toneCommands(String query, List<BarToneMove> moves) {
+    if (moves.isEmpty) return const [];
+    Future<void> apply(BarToneMove m) async {
+      if (m.turnOn) await m.pedal.setOn(true);
+      await m.pedal.setValue(m.key, m.value);
     }
-    if (!mounted || _query.text.trim() != text) return;
-    setState(() => _asking = false);
-    final run = answer.run;
-    if (run != null) {
-      await _run(run);
-      return;
-    }
-    setState(() {
-      _askMessage = answer.message ??
-          (answer.suggestions.isEmpty ? 'Not sure what you mean.' : null);
-      _results = answer.suggestions;
-      _selected = 0;
-    });
+
+    final each = [
+      for (final m in moves)
+        () {
+          final c = m.pedal._controls.firstWhere((c) => c.keyName == m.key);
+          return BarCommand(
+            id: 'tone.${m.pedal.title}.${m.key}',
+            title: '${m.pedal.title} › ${_titleCase(c.label)}',
+            section: 'SUGGESTED CHANGES',
+            icon: Icons.tune,
+            color: m.pedal.color,
+            path: 'for “${m.phrase}”${m.turnOn ? ' · switches it on' : ''}',
+            value: _barFormat(c, m.pedal.values[m.key] ?? c.minimum),
+            change: _barFormat(c, m.value),
+            pedal: m.pedal,
+            preview: {...m.pedal.values, m.key: m.value},
+            highlight: {m.key},
+            run: () => apply(m),
+          );
+        }(),
+    ];
+    if (each.length == 1) return each;
+    final label = '“${query.trim()}”';
+    final batch = widget.batch;
+    return [
+      BarCommand(
+        id: 'tone.all',
+        title: 'Apply all: ${each.map((c) => '${c.title.split(' › ').last} '
+            '${c.change}').join(', ')}',
+        section: 'SUGGESTED CHANGES',
+        icon: Icons.auto_awesome,
+        color: LostChrome.electric,
+        path: 'for $label · one undo step',
+        run: () => batch != null
+            ? batch(label, [for (final m in moves) () => apply(m)])
+            : Future.forEach(moves, apply),
+      ),
+      ...each,
+    ];
   }
 
   void _move(int by) {
@@ -677,10 +709,6 @@ class _CommandBarState extends State<CommandBar> {
     if (_results.isEmpty) return;
     final c = command ?? _results[_selected];
     if (!c.enabled) return;
-    if (c.id == 'ask') {
-      await _ask();
-      return;
-    }
     final run = c.run;
     if (run == null) {
       _fill(c);
@@ -863,25 +891,12 @@ class _CommandBarState extends State<CommandBar> {
       );
 
   Widget _list() {
-    if (_asking) {
-      return const Padding(
-        key: ValueKey('command-bar-asking'),
-        padding: EdgeInsets.all(24),
-        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          SizedBox.square(
-              dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-          SizedBox(width: 12),
-          Text('Asking…', style: TextStyle(color: Color(0xff8fa6c4))),
-        ]),
-      );
-    }
     if (_results.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.all(24),
-        child: Text(
-            _askMessage ?? 'Nothing matches. Try a screen, a pedal or a tool.',
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('Nothing matches. Try a screen, a pedal or a tool.',
             textAlign: TextAlign.center,
-            style: const TextStyle(color: Color(0xff8fa6c4))),
+            style: TextStyle(color: Color(0xff8fa6c4))),
       );
     }
     final rows = <Widget>[];

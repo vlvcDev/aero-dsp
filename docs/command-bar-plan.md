@@ -1,6 +1,6 @@
 # Command bar: plan
 
-Status: milestones 1–2 mostly done (`apps/pedal_ui/lib/command_bar.dart`). The bar covers navigation, the header menus (built from the menus themselves), loading presets by name, and pedal, drive, amp and cab controls with a preview on their own deck controls. Changes are undoable with a labelled snackbar, and there is a loudness confirmation. Studio actions (transport, record, loop, metronome, clips) are in too, and the current screen's commands rank a little higher. Still to come: advanced-graph node commands. Milestone 4 is built and tested against a fake model; it needs Laya installed (and bound to localhost) to be measured.
+Status: milestones 1–2 done (`apps/pedal_ui/lib/command_bar.dart`). Layer 3 has the tone vocabulary built in (`tone_vocab.dart`); a small embedded model has been tried and a hybrid is next. Laya was dropped. Voice (milestone 3) is postponed.
 
 Press **/** anywhere in AERO>>DSP to open a search bar that reaches everything:
 - **screens**, e.g. "chords", "advanced", "studio";
@@ -122,65 +122,46 @@ Used only when layers 1–2 have no confident match, or when the user picks "Ask
 - It is validated against the registry: unknown ids or out-of-range values are dropped.
 - It **runs straight away** (see "When to confirm"), as one undo step. A snackbar lists what changed ("Treble −3 · Bass +2 · Delay on, 110 ms, mix 20%") with UNDO.
 
-#### Model: Laya (local)
+#### Tone vocabulary, then a small embedded model (Laya dropped)
 
-Checked on 2026-11-23 against the model card (huggingface.co/convaiinnovations/laya) and the repo (github.com/NandhaKishorM/laya):
-- **Licence and size:** Apache-2.0. The English checkpoint has 421M parameters (ModernBERT-large plus a decision head), about 808 MB as safetensors. Version 0.5's default engine adds a 0.8B reader; the plain checkpoint is what's used here.
-- **Questions:** the app sends a `state` and typed `questions`:
-  - `choice` with `criteria`;
-  - `score`, which is ordinal and the weakest type;
-  - `noul`, a yes/no probability.
+Laya was checked and dropped (2026-11-23): a 2 GB Python/PyTorch install running as a separate server is no way to ship a product. Layer 3 is now built into the app.
 
-  Answers come back as `choice`, `probabilities`, `route` ("auto" or "review"), `prediction_set` and `abstain`.
-- **Server:** `laya-serve` provides `POST /v1/systemone`, the same protocol as TypeSafe Jev. It binds 0.0.0.0:8000 with no authentication unless `LAYA_API_KEY` is set, so it **must be run bound to 127.0.0.1**.
-- **Limits that shape the design:**
-  - About 512 tokens of context, roughly 320 of them for the state.
-  - Weak with many options (77 labels: 0.43).
-  - Over-confident as shipped. The authors say to gate on `route`, not on the probability, and to refit temperatures on your own data.
-  - Zero-shot is weak on typed decisions; fine-tuning helps a lot.
-- **Speed (stated):** 0.2–0.45 s per request on CPU; about 40 ms on a T4 GPU.
+**1. The tone vocabulary** (`apps/pedal_ui/lib/tone_vocab.dart`), with no model:
+- **Phrase lists** map describing words and complaints to control moves: "darker", "too fizzy", "more space", "boomy", "slapback".
+- **Modifiers** set the direction and size:
+  - "too", "less", "not so" flip a desire word; a complaint is fixed either way;
+  - "not … enough" keeps the direction;
+  - "a bit" means a small step; "way" or "a lot" a big one.
+- **Thing-and-direction pass:** a thing anywhere in the clause plus the nearest direction word: "push the mids", "back off the distortion", "the top end hurts".
+- **Naming a unit scopes the words:** "the delay is too loud" means the delay's mix.
+- **Steps:** a tenth or a quarter of a knob's travel, on its own steps; levels move 2 or 5 dB.
+- **In the bar:** suggestions appear live as you type under SUGGESTED CHANGES, each previewed on its unit's controls, with an "Apply all" row that is one undo step. A pedal that is off is switched on when a request brings it in.
 
-**How the bar uses it** (`services/catalog/pedal_catalog/intent.py`, `apps/pedal_ui/lib/command_bar.dart`):
-- **Command:** one `choice` among at most 8 of the bar's best matches, plus "none".
-- **Controls:** one `choice` per candidate control, at most 10, among five steps: down a lot, down a little, keep, up a little, up a lot.
-  - The candidates come from the rig's controls that the request's tone words point to ("darker" → treble, cab high cut, EQ high), plus every control of any unit it names. With no match, the amp's tone stack is used.
-  - The app turns a step into a value: a tenth or a quarter of the knob's travel, snapped to its steps. Levels move 2 or 5 dB. A cut that is off comes on at its usual frequency.
-- **When it runs:**
-  - If every answer comes back sure (route "auto" and above the confidence floor), it runs at once as one undo step.
-  - Otherwise the answers come back as suggestions, each previewed on the unit's own controls, plus "Apply all". Nothing runs that wasn't asked for.
-- **When it's not running:** the Ask row is shown greyed out with the reason.
-- **Measuring it:** `services/catalog/tests/intent_phrasings.json` has 40 everyday requests, and `tests/intent_eval.py` scores a running model on them: command accuracy, move direction, and how often "sure" answers were right.
+**Measured** (`test/tone_vocab_test.dart` on `test/command_phrasings.json`):
 
-**Fallbacks:**
-- If Laya isn't installed or isn't confident, layer 3 says "not sure" and shows the layer 1–2 results. It never guesses.
-- A small generative model (llama.cpp, schema-constrained) is a later option for requests Laya's question structure can't express.
-- Tone design ("something like early Van Halen") is handed to Tone Maker, not done by the bar.
+| Set | Right | Wrong move | Nothing |
+|---|---:|---:|---:|
+| `cases` (built against) | 25/25 | 0 | 0 |
+| `held_out` (written next, then fixed against) | 25/25 | 0 | 0 |
+| `fresh` (written after, never tuned against) | **11/25** | 5 | 9 |
 
-All of it runs in the sidecar behind one interface (`interpret(text, registry, screen) -> plan`), so swapping models is a config change. Nothing leaves the machine.
+The fresh number is the honest one: word lists don't generalize far. Its wrong moves:
+- "sounds really dark, open it up" → darker;
+- "the gate is too aggressive" → less gain;
+- "small room" → more bass;
+- "the delay is drowning everything" → less reverb;
+- "mushy when I chug" → less gain.
 
-### Voice
+**2. A small embedded sentence model, tried** (scratch experiment):
+- **Model:** all-MiniLM-L6-v2, int8 ONNX, 23 MB, 6 ms per request on the laptop CPU.
+- **Method:** each clause is matched to the nearest vocabulary phrase.
+- **What it gets right:** it finds what the request is about very well ("roll off some highs" → highs, "the delay is drowning everything" → delay, "just one or two repeats" → one repeat).
+- **What it gets wrong:** the direction, as sentence models do with negation ("roll off", "kill", "too" land next to their opposites).
+- **On its own:** fresh 14 right and 11 wrong.
+- **Navigation by command title alone:** 10/15.
 
-- **Input:**
-  - a mic button in the bar;
-  - holding **/** for push-to-talk (release to send);
-  - tapping the mic on the touchscreen.
-- **Speech to text:**
-  - whisper.cpp (tiny.en or base.en) in the catalog service, which already runs as a separate process;
-  - the prompt is biased with the registry's vocabulary (pedal names, captures, presets, "TIGHT", "DE-MUD") so "dehiss" and "5153" come out right;
-  - audio never leaves the machine.
-- **Mic device:**
-  - The bar always uses **the input mic chosen in settings**, even when that's the recording mic. It's the same setting that vocal recording will use (the studio already has a VOCAL lane type).
-  - Vocal takes and voice commands never happen at the same time, so sharing is fine.
-  - **When the mic is on the audio interface the engine has open,** the engine captures it:
-    - the audio thread copies the mic channel into a lock-free ring buffer, and does nothing else;
-    - a worker thread streams it to the sidecar while push-to-talk is held.
-    - This is the same path vocal recording will need, so it is built once.
-  - **When the mic is a separate device** (laptop or USB mic), the sidecar opens it directly.
-  - While listening, the bar shows a level meter and the live transcript.
-- **Safety:**
-  - push-to-talk only, so a loud amp can't trigger commands;
-  - voice follows the same confirm rules as typing.
-- The transcript lands in the bar's text field, so a wrong word can be fixed by typing.
+**Next design:** a hybrid. The model picks the thing (which control) for clauses the vocabulary doesn't know, and the vocabulary's direction rules decide which way. It is to be measured on a new fresh set before it ships. Shipping it means ONNX Runtime and the 23 MB model in the app, with no Python and no server.
+
 
 ## When to confirm
 

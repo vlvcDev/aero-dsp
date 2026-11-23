@@ -106,27 +106,6 @@ class BarClient extends ControlClient {
   }
 }
 
-/// A catalog whose intent model answers from a script.
-class AskCatalog extends CatalogClient {
-  AskCatalog({this.ready = true, this.answer = const {}})
-      : super(socketPath: '/nonexistent/catalog-test.sock');
-  final bool ready;
-  Map<String, dynamic> answer;
-  final asked = <Map<String, Object?>>[];
-
-  @override
-  Future<bool> intentAvailable() async => ready;
-
-  @override
-  Future<Map<String, dynamic>> interpret(String text,
-      {String screen = '',
-      List<Map<String, Object?>> commands = const [],
-      List<Map<String, Object?>> controls = const []}) async {
-    asked.add({'text': text, 'commands': commands, 'controls': controls});
-    return answer;
-  }
-}
-
 void main() {
   group('search', () {
     final commands = [
@@ -270,14 +249,12 @@ void main() {
   });
 
   group('in the app', () {
-    Future<BarClient> pumpApp(WidgetTester tester,
-        {CatalogClient? catalog}) async {
+    Future<BarClient> pumpApp(WidgetTester tester) async {
       tester.view.physicalSize = const Size(1400, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final client = BarClient();
-      await tester.pumpWidget(PedalApp(
-          client: client, catalog: catalog ?? AskCatalog(ready: false)));
+      await tester.pumpWidget(PedalApp(client: client));
       client.ingestState({
         'preset': 'Test',
         'reverb_enabled': true,
@@ -417,66 +394,18 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('free words can be asked of the local model', (tester) async {
-      await pumpApp(tester);
-      await openBar(tester);
-      await type(tester, 'make it darker');
-      expect(find.text('Ask AERO: “make it darker”'), findsOneWidget);
-      expect(find.text('The local model (laya-serve) is not running'),
-          findsOneWidget,
-          reason: 'shown, greyed, when the model is not running');
-      await finish(tester);
-    });
-
-    testWidgets('a sure answer runs at once, as one undo step', (tester) async {
-      final catalog = AskCatalog(answer: {
-        'command': null,
-        'adjust': [
-          {'id': 'AMP/amp_treble_db', 'step': 'lower', 'sure': true},
-          {'id': 'AMP/amp_bass_db', 'step': 'raise', 'sure': true},
-        ],
-      });
-      final client = await pumpApp(tester, catalog: catalog);
-      await openBar(tester);
-      await type(tester, 'darker and warmer');
-      await enter(tester);
-      final asked = catalog.asked.single;
-      expect([for (final c in asked['controls'] as List) (c as Map)['id']],
-          containsAll(['AMP/amp_treble_db', 'AMP/amp_bass_db']),
-          reason: 'tone words pick the controls the model is asked about');
-      expect(client.controls, [
-        ('amp_treble_db', -4.5),
-        ('amp_bass_db', 2.5),
-      ]);
-      expect(find.byKey(const ValueKey('command-bar')), findsNothing);
-      expect(find.text('“darker and warmer”'), findsOneWidget,
-          reason: 'one undo snackbar for the whole request');
-      await finish(tester);
-    });
-
-    testWidgets('an unsure answer comes back as suggestions to pick',
+    testWidgets('describing words suggest changes; Enter applies them all',
         (tester) async {
-      final catalog = AskCatalog(answer: {
-        'command': null,
-        'adjust': [
-          {'id': 'AMP/amp_treble_db', 'step': 'lower_lot', 'sure': false},
-          {'id': 'AMP/amp_mid_db', 'step': 'raise', 'sure': true},
-        ],
-      });
-      final client = await pumpApp(tester, catalog: catalog);
+      final client = await pumpApp(tester);
       await openBar(tester);
-      await type(tester, 'more honk less fizz');
-      await enter(tester);
-      expect(find.byKey(const ValueKey('command-bar')), findsOneWidget);
-      expect(client.controls, isEmpty, reason: 'nothing runs unasked');
+      await type(tester, 'darker and more space');
       expect(find.textContaining('Apply all'), findsOneWidget);
-      expect(find.byKey(const ValueKey('command-bar-preview')), findsNothing,
-          reason: 'the first row is Apply all, which has no single pedal');
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump();
-      expect(find.byKey(const ValueKey('command-bar-preview')), findsOneWidget);
-      expect(find.text('→ -8 dB'), findsOneWidget,
-          reason: '-2 dB down a quarter of the 24 dB travel');
+      expect(find.text('SUGGESTED CHANGES'), findsOneWidget);
+      await enter(tester);
+      expect(client.controls.map((c) => c.$1),
+          containsAll(['amp_treble_db', 'reverb_mix']));
+      expect(find.text('“darker and more space”'), findsOneWidget,
+          reason: 'one undo step for the request');
       await finish(tester);
     });
 
