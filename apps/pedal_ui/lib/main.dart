@@ -1927,7 +1927,14 @@ class _RigScreenState extends State<RigScreen> {
       }
     }
     if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
-    await showCommandBar(context, commands: _barCommands, pedals: _barPedals);
+    await showCommandBar(context,
+        commands: _barCommands,
+        pedals: _barPedals,
+        here: _tracksWorkspace
+            ? const {'STUDIO'}
+            : _chordsWorkspace
+                ? const {'GO TO'}
+                : const {'PEDALS', 'TONE'});
   }
 
   /// Runs a change from the command bar as an undoable step, and says so.
@@ -2184,6 +2191,7 @@ class _RigScreenState extends State<RigScreen> {
           shortcut: 'Ctrl+Z', aliases: ['go back', 'revert']),
       act('EDIT', 'save', 'Save preset', Icons.save_outlined, _quickSave,
           shortcut: 'Ctrl+S'),
+      ...?_studio.currentState?.barCommands(() => _showWorkspace(studio: true)),
     ];
   }
 
@@ -8295,6 +8303,74 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
           _cutSelectedClip,
       const SingleActivator(LogicalKeyboardKey.keyV, control: true): _pasteClip,
     };
+  }
+
+  /// The studio's actions for the command bar; [show] brings the studio up
+  /// first.
+  List<BarCommand> barCommands(VoidCallback show) {
+    final project = _project;
+    final playing = _transportPlaying || _recordingTrackId != null;
+    final clip = _selectedTimelineClip();
+    final noProject = project == null ? 'No project open' : null;
+    final noClip = clip == null ? 'Select a clip first' : null;
+    BarCommand studio(String id, String title, IconData icon,
+            FutureOr<void> Function() run,
+            {String? shortcut,
+            List<String> aliases = const [],
+            String? disabled,
+            String? confirm}) =>
+        BarCommand(
+          id: 'studio.$id',
+          title: title,
+          section: 'STUDIO',
+          icon: icon,
+          color: const Color(0xff3aa0e0),
+          path: 'Studio',
+          shortcut: shortcut,
+          aliases: aliases,
+          disabledReason: disabled,
+          confirm: confirm,
+          run: () {
+            show();
+            return run();
+          },
+        );
+    return [
+      studio(playing ? 'stop' : 'play', playing ? 'Stop' : 'Play',
+          playing ? Icons.stop : Icons.play_arrow, () {
+        if (playing) return _stopTransport();
+        return _playTracks(project?.tracks ?? const []);
+      },
+          shortcut: 'Space',
+          aliases: ['transport', 'playback'],
+          disabled: noProject),
+      studio('record', _recordingTrackId != null ? 'Stop recording' : 'Record',
+          Icons.fiber_manual_record, _recordTimeline,
+          shortcut: 'R', aliases: ['rec', 'take'], disabled: noProject),
+      studio('loop', 'Loop on/off', Icons.repeat, _toggleLoop,
+          shortcut: 'L', aliases: ['cycle', 'repeat']),
+      studio('metronome', _metronomeEnabled ? 'Metronome off' : 'Metronome on',
+          Icons.av_timer, _toggleMetronome,
+          aliases: ['click', 'tempo click']),
+      studio('tempo', 'Check the tempo', Icons.speed, _showTempoVerify,
+          aliases: ['bpm', 'tempo verify'], disabled: noProject),
+      studio('backing', 'Make a backing track', Icons.auto_awesome,
+          _openBackingFromProject,
+          aliases: ['backing', 'accompaniment'], disabled: noProject),
+      studio('split', 'Split clip at playhead', Icons.content_cut,
+          _splitSelectedClip,
+          shortcut: 'S', disabled: noClip),
+      studio('copy', 'Copy clip', Icons.copy, _copySelectedClip,
+          shortcut: 'Ctrl+C', disabled: noClip),
+      studio('cut', 'Cut clip', Icons.content_cut, _cutSelectedClip,
+          shortcut: 'Ctrl+X', disabled: noClip),
+      studio('paste', 'Paste clip', Icons.content_paste, _pasteClip,
+          shortcut: 'Ctrl+V', disabled: noProject),
+      studio('delete', 'Delete clip', Icons.delete_outline, _deleteSelectedClip,
+          shortcut: 'Del',
+          disabled: noClip,
+          confirm: 'Delete the selected clip from the timeline?'),
+    ];
   }
 
   Future<void> _recordTimeline() async {

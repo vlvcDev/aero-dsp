@@ -147,6 +147,17 @@ void main() {
       expect(barNamesPedal('chorus mix', [p]), isTrue);
     });
 
+    test('the current screen\'s commands rank a little higher', () {
+      final mixed = [
+        command('Riff Vault'),
+        const BarCommand(
+            id: 'rec', title: 'Record a take', section: 'STUDIO', icon: Icons.circle),
+      ];
+      expect(barSearch('r', mixed, const [])[0].title, 'Riff Vault');
+      expect(
+          barSearch('r', mixed, const [], here: {'STUDIO'})[0].title, 'Record a take');
+    });
+
     test('recent commands come first, and lift a match', () {
       expect(titles('', ['Riff Vault']).first, 'Riff Vault');
       expect(titles('r', ['Reverb presets']).first, 'Reverb presets');
@@ -401,6 +412,19 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
       }
+      await finish(tester);
+    });
+
+    testWidgets('studio actions are in the bar, and open the studio',
+        (tester) async {
+      await pumpApp(tester);
+      await openBar(tester);
+      await type(tester, 'metronome');
+      expect(find.byKey(const ValueKey('command-bar-row-studio.metronome')),
+          findsOneWidget);
+      await type(tester, 'delete clip');
+      expect(find.text('Select a clip first'), findsOneWidget,
+          reason: 'shown, greyed, with the reason');
       await finish(tester);
     });
 

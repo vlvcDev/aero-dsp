@@ -223,10 +223,13 @@ double barScore(String query, BarCommand command) {
 /// The commands matching [query], best first. Recently used ones get a
 /// small lift; with no query, the recent ones come first.
 List<BarCommand> barSearch(
-    String query, List<BarCommand> commands, List<String> recent) {
+    String query, List<BarCommand> commands, List<String> recent,
+    {Set<String> here = const {}}) {
+  // Recent use, and the current screen's own commands, rank a little
+  // higher; never above a clearly better match.
   double lift(BarCommand c) {
     final i = recent.indexOf(c.id);
-    return i < 0 ? 0 : 40 - i * 2.0;
+    return (i < 0 ? 0 : 40 - i * 2.0) + (here.contains(c.section) ? 30 : 0);
   }
 
   if (_barNormal(query).isEmpty) {
@@ -462,6 +465,7 @@ Future<void> showCommandBar(
   BuildContext context, {
   required List<BarCommand> Function() commands,
   required List<BarPedal> Function() pedals,
+  Set<String> here = const {},
 }) =>
     showGeneralDialog<void>(
       context: context,
@@ -470,14 +474,21 @@ Future<void> showCommandBar(
       barrierColor: const Color(0xb3020814),
       transitionDuration: const Duration(milliseconds: 90),
       pageBuilder: (context, _, __) =>
-          CommandBar(commands: commands, pedals: pedals),
+          CommandBar(commands: commands, pedals: pedals, here: here),
     );
 
 class CommandBar extends StatefulWidget {
-  const CommandBar({required this.commands, required this.pedals, super.key});
+  const CommandBar(
+      {required this.commands,
+      required this.pedals,
+      this.here = const {},
+      super.key});
 
   final List<BarCommand> Function() commands;
   final List<BarPedal> Function() pedals;
+
+  /// Sections that belong to the screen the bar opened over.
+  final Set<String> here;
 
   @override
   State<CommandBar> createState() => _CommandBarState();
@@ -521,12 +532,13 @@ class _CommandBarState extends State<CommandBar> {
       final ids = {for (final c in pedalHits) c.id};
       results = [
         ...pedalHits,
-        ...barSearch(query, widget.commands(), _recent)
+        ...barSearch(query, widget.commands(), _recent, here: widget.here)
             .where((c) => !ids.contains(c.id)),
       ];
     } else {
       // "ch": CHORUS ranks with Chords by how well each name matches.
-      results = barSearch(query, [...pedalHits, ...widget.commands()], _recent);
+      results = barSearch(query, [...pedalHits, ...widget.commands()], _recent,
+          here: widget.here);
     }
     // One header per group: groups in the order of their best match.
     final order = <String>[];

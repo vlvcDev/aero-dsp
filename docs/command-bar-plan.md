@@ -1,6 +1,6 @@
 # Command bar: plan
 
-Status: milestones 1–2 mostly done (`apps/pedal_ui/lib/command_bar.dart`). The bar covers navigation, the header menus (built from the menus themselves), loading presets by name, and pedal, drive, amp and cab controls with a preview on their own deck controls. Changes are undoable with a labelled snackbar, and there is a loudness confirmation. Still to come: studio actions, advanced-graph node commands, and a coverage check for future dialogs.
+Status: milestones 1–2 mostly done (`apps/pedal_ui/lib/command_bar.dart`). The bar covers navigation, the header menus (built from the menus themselves), loading presets by name, and pedal, drive, amp and cab controls with a preview on their own deck controls. Changes are undoable with a labelled snackbar, and there is a loudness confirmation. Studio actions (transport, record, loop, metronome, clips) are in too, and the current screen's commands rank a little higher. Still to come: advanced-graph node commands.
 
 Press **/** anywhere in AERO>>DSP to open a search bar that reaches everything:
 - **screens**, e.g. "chords", "advanced", "studio";
