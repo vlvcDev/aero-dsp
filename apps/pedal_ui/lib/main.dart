@@ -285,6 +285,10 @@ String shortDuration(double seconds) => seconds < 60
     ? '${seconds.round()} s'
     : '${seconds ~/ 60}:${(seconds % 60).round().toString().padLeft(2, '0')}';
 
+/// How long a notice with a button (UNDO, OPEN, SHOW) stays up. Flutter
+/// otherwise keeps such notices until they're dismissed.
+const _actionNoticeDuration = Duration(seconds: 3);
+
 /// A snackbar for a big tone change, with UNDO.
 ///
 /// From inside a bay that is about to close, pass [root] so the snackbar
@@ -294,6 +298,8 @@ void showUndoSnackBar(BuildContext context, String message,
   final messenger = ScaffoldMessenger.of(
       root ? Navigator.of(context, rootNavigator: true).context : context);
   messenger.showSnackBar(SnackBar(
+    persist: false,
+    duration: _actionNoticeDuration,
     content: Text(message),
     action: RigHistory.instance.canUndo
         ? SnackBarAction(
@@ -534,6 +540,8 @@ class PedalApp extends StatelessWidget {
               displayColor: LostChrome.pearl,
               fontFamily: 'Arial',
             ),
+        // Every notice can be closed with an X.
+        snackBarTheme: const SnackBarThemeData(showCloseIcon: true),
         bottomSheetTheme: const BottomSheetThemeData(
           backgroundColor: Color(0xff081938),
           modalBackgroundColor: Color(0xff081938),
@@ -1334,6 +1342,8 @@ class _RigScreenState extends State<RigScreen> {
       final riff = await _client
           .saveRiff('Riff ${timestampName(DateTime.now())}', autoTrim: true);
       messenger.showSnackBar(SnackBar(
+        persist: false,
+        duration: _actionNoticeDuration,
         content: Text(
             'Saved “${riff.name}” (${shortDuration(riff.durationSeconds)}) to the Riff Vault'),
         action: SnackBarAction(label: 'OPEN', onPressed: _showRiffVault),
@@ -11833,6 +11843,8 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
     try {
       final folder = await exportRiff(riff);
       messenger.showSnackBar(SnackBar(
+        persist: false,
+        duration: _actionNoticeDuration,
         content: Text('Exported “${riff.name}” to $folder'),
         action: SnackBarAction(
           label: 'SHOW',
@@ -11855,6 +11867,8 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
         _riffs = Future.value(riffs);
       });
       messenger.showSnackBar(SnackBar(
+        persist: false,
+        duration: _actionNoticeDuration,
         content: Text('Removed “${riff.name}”'),
         action: SnackBarAction(
           label: 'UNDO',
@@ -11907,6 +11921,8 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
           _riffs = widget.client.listRiffs();
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            persist: false,
+            duration: _actionNoticeDuration,
             content: Text(
                 'Saved “${riff.name}” (${shortDuration(riff.durationSeconds)})')));
       }
