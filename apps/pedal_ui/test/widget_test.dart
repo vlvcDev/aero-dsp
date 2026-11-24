@@ -328,7 +328,7 @@ void main() {
     expect(find.byTooltip('Riff Vault'), findsWidgets);
     expect(find.byTooltip('Engine offline: reconnecting'), findsOneWidget);
     expect(find.byKey(const ValueKey('offline-banner')), findsOneWidget);
-    // The deck (input scope or a pedal's controls, beside the fish tank)
+    // The deck (input scope or a pedal's controls)
     // fits below the board at this size.
     expect(find.text('INPUT SCOPE'), findsOneWidget);
     expect(find.byTooltip('Output'), findsOneWidget);
@@ -411,15 +411,21 @@ void main() {
     });
   }
 
-  testWidgets('the fish tank starts square', (tester) async {
+  testWidgets('the deck spans the width below the board', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const PedalApp());
     await tester.pump();
-    final tank = tester.getSize(find.byKey(const ValueKey('deck-tank')));
-    expect((tank.width - tank.height).abs(), lessThan(2), reason: '$tank');
+    expect(find.byKey(const ValueKey('deck-tank')), findsNothing);
+    final scope = tester.getRect(find.text('INPUT SCOPE'));
+    final deck = tester.getRect(find
+        .ancestor(
+            of: find.text('INPUT SCOPE'),
+            matching: find.byType(DecoratedBox))
+        .first);
+    expect(deck.width, greaterThan(1100), reason: '$deck $scope');
   });
 
   test('catalog model formats offline metadata for the touch UI', () {

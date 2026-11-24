@@ -1162,8 +1162,7 @@ class _CaptureLcdState extends State<_CaptureLcd> {
       );
 }
 
-/// A bar to drag: between the board and the deck (horizontal) or between
-/// the controls and the fish tank (vertical). Snaps to ¼, ½ and ¾ on the
+/// A bar to drag, such as the one between the board and the deck. Snaps to ¼, ½ and ¾ on the
 /// way past; double-click resets.
 class GrabBar extends StatefulWidget {
   const GrabBar({
