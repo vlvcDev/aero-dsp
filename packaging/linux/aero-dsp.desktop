@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AERO>>DSP
+GenericName=Guitar amp and effects
+Comment=Play guitar through amp captures, pedals and cabs
+Exec=aero-dsp
+Icon=aero-dsp
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=guitar;amp;NAM;pedal;effects;
+StartupWMClass=dev.pedal.pedal_ui

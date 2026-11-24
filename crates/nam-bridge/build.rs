@@ -39,7 +39,8 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", output.display());
     println!("cargo:rustc-link-lib=static:+whole-archive=pedal_nam");
     println!("cargo:rustc-link-lib=dylib=stdc++");
-    println!("cargo:rustc-link-lib=stdc++fs");
+    // std::filesystem is part of libstdc++ since GCC 9 (no stdc++fs), and
+    // zig's libc++ has no stdc++fs at all (the packaged Linux build).
     println!("cargo:rerun-if-changed=native/pedal_nam.cpp");
     println!("cargo:rerun-if-changed=native/pedal_nam.h");
     println!("cargo:rerun-if-changed={}", nam_sources.display());

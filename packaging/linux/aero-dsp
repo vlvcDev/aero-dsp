@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# AERO>>DSP launcher for the packaged Linux app (AppImage or tarball).
+#
+# Starts the engine and the tone catalog, opens the window, and stops both
+# when the window closes. Everything the player makes lives in their own
+# folders (XDG), never inside the app:
+#   ~/.local/share/aero-dsp   captures, IRs, presets, riffs, the catalog
+#   ~/.local/state/aero-dsp   logs
+#   ~/.config/aero-dsp        optional secrets.env (AI features)
+set -Eeuo pipefail
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+# The app's own files: usr/ inside an AppImage, or the unpacked tarball.
+if [[ -d "$HERE/../lib/aero-dsp" ]]; then
+  ROOT=$(cd -- "$HERE/.." && pwd)
+else
+  ROOT="$HERE/usr"
+fi
+LIB="$ROOT/lib/aero-dsp"
+SHARE="$ROOT/share/aero-dsp"
+
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/aero-dsp"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/aero-dsp"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/aero-dsp"
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]]; then
+  RUN="$XDG_RUNTIME_DIR/aero-dsp"
+else
+  RUN="/tmp/aero-dsp-$(id -u)"
+fi
+# Socket paths must fit in 108 bytes.
+if ((${#RUN} > 80)); then
+  RUN="/tmp/aero-dsp-$(id -u)"
+fi
+mkdir -p "$DATA/models" "$DATA/irs" "$DATA/riffs" "$STATE"
+mkdir -p -m 700 "$RUN"
+
+ENGINE_LOG="$STATE/engine.log"
+CATALOG_LOG="$STATE/catalog.log"
+CONTROL_SOCKET="$RUN/control.sock"
+CATALOG_SOCKET="$RUN/catalog.sock"
+
+# A message the player can see even without a terminal.
+tell() {
+  printf 'AERO>>DSP: %s\n' "$*" >&2
+  if command -v notify-send >/dev/null; then
+    notify-send --app-name='AERO>>DSP' 'AERO>>DSP' "$*" 2>/dev/null || true
+  fi
+}
+
+# One copy at a time: a second launch would fight the first over the audio
+# interface.
+exec 9>"$RUN/lock"
+if ! flock -n 9; then
+  tell "AERO>>DSP is already open."
+  exit 0
+fi
+
+engine_pid=""
+catalog_pid=""
+stop_all() {
+  local pid
+  for pid in "$catalog_pid" "$engine_pid"; do
+    [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+  done
+  for pid in "$catalog_pid" "$engine_pid"; do
+    [[ -n "$pid" ]] && wait "$pid" 2>/dev/null || true
+  done
+  rm -f "$CONTROL_SOCKET" "$CATALOG_SOCKET"
+}
+trap stop_all EXIT
+trap 'exit 130' INT TERM
+
+wait_for() {
+  local socket=$1 pid=$2 attempt
+  for attempt in {1..200}; do
+    [[ -S "$socket" ]] && return 0
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.05
+  done
+  return 1
+}
+
+# Audio: share the interface with the desktop through PipeWire when it is
+# running (most current desktops), otherwise ALSA's default device. Set
+# AERO_AUDIO_DEVICE=hw:CARD=USB for the lowest latency (takes the interface
+# over), or AERO_AUDIO=0 to start without audio.
+if [[ -z "${AERO_AUDIO_DEVICE:-}" ]]; then
+  if [[ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pipewire-0" ]]; then
+    AERO_AUDIO_DEVICE=pipewire
+  else
+    AERO_AUDIO_DEVICE=default
+  fi
+fi
+
+rm -f "$CONTROL_SOCKET" "$CATALOG_SOCKET"
+PEDAL_AUDIO_ENABLED="${AERO_AUDIO:-1}" \
+  PEDAL_AUDIO_CAPTURE_DEVICE="$AERO_AUDIO_DEVICE" \
+  PEDAL_AUDIO_PLAYBACK_DEVICE="$AERO_AUDIO_DEVICE" \
+  PEDAL_CONTROL_SOCKET="$CONTROL_SOCKET" \
+  PEDAL_STATE_FILE="$DATA/engine-state.json" \
+  PEDAL_PRESET_FILE="$DATA/presets.json" \
+  PEDAL_PREVIEW_FILE="$RUN/preview.wav" \
+  PEDAL_RIFF_DIRECTORY="$DATA/riffs" \
+  PEDAL_TEST_AUDIO_FILE="$SHARE/test-audio/guitarjam-184.wav" \
+  PEDAL_SENSE_DIR="$SHARE/sense" \
+  "$LIB/pedal-engine" >"$ENGINE_LOG" 2>&1 &
+engine_pid=$!
+if ! wait_for "$CONTROL_SOCKET" "$engine_pid"; then
+  tell "The audio engine didn't start. Details: $ENGINE_LOG"
+  exit 1
+fi
+
+# The tone catalog (your capture library) runs on the app's own Python
+# (lib/aero-dsp/python); a system Python 3.10+ is only the fallback for a
+# build without it. Without either the app still plays; the library just
+# can't list or download captures.
+python=""
+for candidate in "$LIB/python/bin/python3" python3 python3.13 python3.12 python3.11 python3.10; do
+  if command -v "$candidate" >/dev/null &&
+    "$candidate" -c 'import sys, sqlite3; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    python=$candidate
+    break
+  fi
+done
+if [[ -n "$python" ]]; then
+  (
+    # Optional keys for the AI features stay in this process only; the
+    # window never receives them.
+    if [[ -f "$CONFIG/secrets.env" ]]; then
+      set -a
+      # shellcheck disable=SC1091
+      source "$CONFIG/secrets.env"
+      set +a
+    fi
+    export PYTHONPATH="$LIB/catalog" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+    export PEDAL_TONE3000_TOKEN_FILE="$DATA/tone3000-tokens.json"
+    export PEDAL_RIFF_DIRECTORY="$DATA/riffs"
+    export PEDAL_BACKING_TRACK_DIRECTORY="$DATA/riffs/backing-tracks"
+    export PEDAL_TONE_MEMORY_FILE="$DATA/tone-memory.json"
+    export PEDAL_CAPTURE_INFO_BIN="$LIB/pedal-capture-info"
+    exec "$python" -m pedal_catalog.cli serve \
+      --models "$DATA/models" \
+      --database "$DATA/catalog.db" \
+      --socket "$CATALOG_SOCKET"
+  ) >"$CATALOG_LOG" 2>&1 &
+  catalog_pid=$!
+  if ! wait_for "$CATALOG_SOCKET" "$catalog_pid"; then
+    tell "The capture library didn't start (details: $CATALOG_LOG). Playing still works."
+    catalog_pid=""
+  fi
+else
+  tell "Python 3.10 or newer wasn't found, so the capture library is off. Playing still works."
+fi
+
+PEDAL_CONTROL_SOCKET="$CONTROL_SOCKET" \
+  PEDAL_CATALOG_SOCKET="$CATALOG_SOCKET" \
+  "$LIB/ui/pedal_ui" "$@"

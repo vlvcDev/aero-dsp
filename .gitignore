@@ -18,3 +18,4 @@ data/irs/*.wav
 !.gitkeep
 data/sense/*.onnx
 data/sense/tokenizer.json
+/dist/

@@ -32,6 +32,29 @@ Pedal V0 is a Raspberry Pi 5 guitar processor focused on two jobs: running Neura
 | `docs` | Architecture, protocol, and Pi bring-up notes |
 | `deploy/systemd` | Boot-time service definitions |
 
+## Linux app (for players)
+
+`tools/package_linux.sh` builds the downloadable app into `dist/`: one
+`.AppImage` (make it executable and double-click) and a `.tar.gz` (unpack,
+run `./install.sh` to add a menu entry; no admin password). It runs on
+Ubuntu 22.04, Debian 12, Fedora 36 and newer: the engine is linked against
+glibc 2.34 with zig, whatever distribution builds it. The build tools
+(zig, cargo-zigbuild, appimagetool) are downloaded once into
+`target/packaging-tools`, each checked against a pinned SHA-256.
+
+The app's launcher (`packaging/linux/aero-dsp`) starts the engine and the
+capture library, opens the window, and stops both when it closes. Audio
+goes through PipeWire when it is running, else ALSA's default device;
+`AERO_AUDIO_DEVICE=hw:CARD=USB` takes the interface over for the lowest
+latency, `AERO_AUDIO=0` starts without audio. Player files live in
+`~/.local/share/aero-dsp` (captures, IRs, presets, riffs), logs in
+`~/.local/state/aero-dsp`, and optional AI keys in
+`~/.config/aero-dsp/secrets.env`. The capture library runs on a Python
+bundled with the app (python-build-standalone 3.12, trimmed to about
+42 MB), so players never install one.
+
+
+
 ## Desktop control-plane demo
 
 Run `tools/dev.sh` with no arguments for a launch menu: **1** play with audio through PipeWire, **2** play direct to the USB interface (lowest latency), or **3** no audio. `tools/dev.sh demo` still starts everything without opening an audio device. Every mode uses the same optimized engine build, so switching modes never rebuilds. Press Ctrl+C to close the UI and its background services. Use `tools/dev.sh help` for backend-only startup, status, logs, shutdown, and test commands.
