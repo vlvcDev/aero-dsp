@@ -17,7 +17,6 @@ from .tone3000 import NotConnectedError, Tone3000Error
 from .tone3000_service import Tone3000Service
 from .tone_maker import ToneMakerError, ToneMakerService
 from .tone_memory import ToneMemoryError, ToneMemoryService
-from .transcription import TranscriptionError, TranscriptionService
 
 
 API_VERSION = 1
@@ -31,7 +30,6 @@ def handle_request(
     tone_maker: ToneMakerService | None = None,
     backing_tracks: BackingTrackService | None = None,
     tone_memory: ToneMemoryService | None = None,
-    transcription: TranscriptionService | None = None,
 ) -> dict:
     request_id = str(message.get("id", "unknown"))
     if message.get("api") != API_VERSION:
@@ -129,18 +127,6 @@ def handle_request(
                 return _response(request_id, 'chords', result)
             except (ChordError, OSError) as error:
                 return _error(request_id, 'chords_error', str(error))
-        if message_type in ("transcription_status", "transcription_create", "transcription_job", "transcription_save"):
-            if transcription is None:
-                return _error(request_id, "transcription_unavailable", "Restart the catalog to enable transcription")
-            if message_type == "transcription_status":
-                result = transcription.status()
-            elif message_type == "transcription_create":
-                result = transcription.queue(payload)
-            elif message_type == "transcription_save":
-                result = transcription.save(payload)
-            else:
-                result = transcription.job(payload.get("id"))
-            return _response(request_id, "transcription", result)
         if message_type == "backing_track_create":
             riff_id = payload.get("riff_id")
             style = payload.get("style")
@@ -321,8 +307,6 @@ def handle_request(
         return _error(request_id, "backing_track_error", str(error))
     except ToneMemoryError as error:
         return _error(request_id, "tone_memory_error", str(error))
-    except TranscriptionError as error:
-        return _error(request_id, "transcription_error", str(error))
     return _error(request_id, "unknown_message", "Unknown catalog message type")
 
 
@@ -348,7 +332,6 @@ class _CatalogServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer)
         backing_tracks: BackingTrackService | None,
         tone_memory: ToneMemoryService | None,
         tone3000_lock: threading.Lock,
-        transcription: TranscriptionService | None = None,
     ) -> None:
         self.models_dir = models_dir
         self.database = database
@@ -356,7 +339,6 @@ class _CatalogServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer)
         self.tone_maker = tone_maker
         self.backing_tracks = backing_tracks
         self.tone_memory = tone_memory
-        self.transcription = transcription
         self.tone3000_lock = tone3000_lock
         super().__init__(str(socket_path), _CatalogHandler)
 
@@ -378,7 +360,6 @@ class _CatalogHandler(socketserver.StreamRequestHandler):
                         server.tone_maker,
                         server.backing_tracks,
                         server.tone_memory,
-                        server.transcription,
                     )
             except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
                 response = _error("unknown", "invalid_json", str(error))
@@ -394,7 +375,6 @@ def serve(
     tone_maker: ToneMakerService | None = None,
     backing_tracks: BackingTrackService | None = None,
     tone_memory: ToneMemoryService | None = None,
-    transcription: TranscriptionService | None = None,
 ) -> None:
     models_dir.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -423,7 +403,6 @@ def serve(
             backing_tracks,
             tone_memory,
             tone3000_lock,
-            transcription,
         ) as server:
             os.chmod(socket_path, 0o660)
             print(f"pedal-catalog listening on {socket_path}", flush=True)

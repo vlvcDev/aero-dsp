@@ -4,13 +4,12 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-part 'transcription.dart';
-part 'tab_editor.dart';
 part 'capture_carousel.dart';
 part 'practice_tabs.dart';
 part 'chords.dart';
@@ -226,22 +225,35 @@ Future<String> exportRiff(RiffCapture riff, {String? folder}) async {
   return target;
 }
 
-/// The system file chooser (zenity); null if cancelled or unavailable.
+/// The system file chooser (GTK's, inside the app: no helper program
+/// needed); null if cancelled or unavailable. [filter] reads
+/// "Label | *.wav *.WAV".
 Future<String?> pickSystemFile(
     {required String title, String? filter, bool directory = false}) async {
   try {
-    final result = await Process.run('zenity', [
-      '--file-selection',
-      '--title=$title',
-      if (directory) '--directory',
-      if (filter != null) '--file-filter=$filter',
+    if (directory) {
+      return await getDirectoryPath(confirmButtonText: 'Choose');
+    }
+    final file = await openFile(acceptedTypeGroups: [
+      if (filter != null) fileFilterGroup(filter),
     ]);
-    if (result.exitCode != 0) return null;
-    final path = (result.stdout as String).trim();
-    return path.isEmpty ? null : path;
-  } on ProcessException {
+    return file?.path;
+  } catch (_) {
     return null;
   }
+}
+
+/// "Wave audio | *.wav *.WAV" as a file-chooser group (extensions in
+/// lower case; GTK matches them either way).
+@visibleForTesting
+XTypeGroup fileFilterGroup(String filter) {
+  final parts = filter.split('|');
+  final label = parts.length > 1 ? parts.first.trim() : null;
+  final extensions = <String>{
+    for (final pattern in parts.last.trim().split(RegExp(r'\s+')))
+      if (pattern.startsWith('*.')) pattern.substring(2).toLowerCase(),
+  }.toList();
+  return XTypeGroup(label: label, extensions: extensions);
 }
 
 /// "Today 14:02", "Yesterday 09:15", "Mon 18:40" or "Nov 3".
@@ -2527,24 +2539,8 @@ class _RigScreenState extends State<RigScreen> {
   Future<void> _replayPreview() => _playPreview(
       _lastPreview ?? const PreviewChoice(PreviewSource.builtIn, true));
 
-  Future<String?> _pickWavFile() async {
-    try {
-      final result = await Process.run('zenity', [
-        '--file-selection',
-        '--title=Choose a clean guitar WAV',
-        '--file-filter=Wave audio | *.wav *.WAV',
-      ]);
-      if (result.exitCode != 0) return null;
-      final path = (result.stdout as String).trim();
-      return path.isEmpty ? null : path;
-    } on ProcessException {
-      if (!mounted) return null;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('The system file picker is unavailable')),
-      );
-      return null;
-    }
-  }
+  Future<String?> _pickWavFile() => pickSystemFile(
+      title: 'Choose a clean guitar WAV', filter: 'Wave audio | *.wav *.WAV');
 
   Future<void> _playPreview(PreviewChoice choice) async {
     setState(() => _previewBusy = true);
@@ -2961,20 +2957,11 @@ class _RigScreenState extends State<RigScreen> {
 
   Future<void> _chooseCabinetIr() async {
     try {
-      final result = await Process.run('zenity', [
-        '--file-selection',
-        '--title=Choose a cabinet impulse response',
-        '--file-filter=Wave impulse response | *.wav *.WAV',
-      ]);
-      if (result.exitCode != 0) return;
-      final path = (result.stdout as String).trim();
-      if (path.isEmpty) return;
+      final path = await pickSystemFile(
+          title: 'Choose a cabinet impulse response',
+          filter: 'Wave impulse response | *.wav *.WAV');
+      if (path == null) return;
       await _client.selectCabinet(path);
-    } on ProcessException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('The system file picker is unavailable')));
-      }
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -2987,14 +2974,10 @@ class _RigScreenState extends State<RigScreen> {
   /// Returns whether a cab was loaded.
   Future<bool> _chooseCabinetFolder() async {
     try {
-      final result = await Process.run('zenity', [
-        '--file-selection',
-        '--directory',
-        '--title=Choose a cab folder (each WAV inside is a preset)',
-      ]);
-      if (result.exitCode != 0) return false;
-      final folder = (result.stdout as String).trim();
-      if (folder.isEmpty) return false;
+      final folder = await pickSystemFile(
+          title: 'Choose a cab folder (each WAV inside is a preset)',
+          directory: true);
+      if (folder == null) return false;
       final irs = cabinetFolderIrs(folder);
       if (irs.isEmpty) {
         if (mounted) {
@@ -3005,11 +2988,6 @@ class _RigScreenState extends State<RigScreen> {
       }
       await _client.selectCabinet(irs.first, folder: folder);
       return true;
-    } on ProcessException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('The system file picker is unavailable')));
-      }
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -9915,26 +9893,6 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                       onStop: () => unawaited(_stopTransport()),
                       onSettings: () => _openTrackControls(track),
                       onReamp: () => _reampTrack(track),
-                      onTabs: () async {
-                        if (_recordingTrackId != null) {
-                          setState(() => _error =
-                              'Stop and save the recording before opening tabs.');
-                          return;
-                        }
-                        await _stopTransport();
-                        if (!mounted || !context.mounted) return;
-                        await showAeroControlBay<void>(
-                          context,
-                          title: 'Guitar Tabs',
-                          icon: Icons.queue_music_rounded,
-                          child: GuitarTranscriptionSheet(
-                            catalog: widget.catalog,
-                            clips: track.timelineClips,
-                            bpm: project.bpm,
-                            client: widget.client,
-                          ),
-                        );
-                      },
                       onTrim: () => _trimExistingTrack(track),
                       onBacking: () => _attachBackingTrack(track),
                       onDuplicate: () => _duplicateTrack(track),
@@ -11228,7 +11186,6 @@ class _TrackHeader extends StatelessWidget {
     this.onStop,
     required this.onSettings,
     required this.onReamp,
-    required this.onTabs,
     required this.onTrim,
     required this.onBacking,
     required this.onDuplicate,
@@ -11250,7 +11207,6 @@ class _TrackHeader extends StatelessWidget {
   final VoidCallback? onStop;
   final VoidCallback onSettings;
   final VoidCallback onReamp;
-  final VoidCallback onTabs;
   final VoidCallback onTrim;
   final VoidCallback onBacking;
   final VoidCallback onDuplicate;
@@ -11268,14 +11224,6 @@ class _TrackHeader extends StatelessWidget {
             'Reamp clean DI with current rig',
             Icons.bolt_rounded,
             busy ? null : onReamp
-          ),
-        if (_guitar &&
-            track.timelineClips.any(
-                (clip) => clip.cleanTakePath != null && clip.riffId != null))
-          (
-            'Generate guitar tabs',
-            Icons.queue_music_rounded,
-            busy ? null : onTabs
           ),
         if (track.hasTake)
           (
@@ -16120,10 +16068,6 @@ class CatalogClient {
       _payload('chords_$command', payload,
           timeout: const Duration(seconds: 90));
   int _requestId = 0;
-
-  Future<Map<String, dynamic>> transcriptionCommand(
-          String command, Map<String, dynamic> payload) =>
-      _payload('transcription_$command', payload);
 
   Future<List<CatalogModel>> listModels() async {
     final response = await _request('list_models', const {});

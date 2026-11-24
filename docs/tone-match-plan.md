@@ -72,8 +72,9 @@ Two lessons from the research shape the design:
 
 ### 1. Find the moments (catalog service, Python)
 
-- **Notes:** run Basic Pitch (already installed for tabs,
-  `services/catalog/pedal_catalog/transcription_worker.py`) on the *recording*.
+- **Notes:** run Basic Pitch on the *recording*. (Guitar transcription,
+  which installed it, was removed in November 2026; this step would need its
+  own note detector.)
   It returns notes with start, end, pitch, amplitude and bends.
 - **Chords:** group notes that start together (within 40 ms) and name the chord
   with the existing chord tools (`chords.py`). Distortion adds harmonics that
