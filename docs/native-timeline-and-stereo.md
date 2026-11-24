@@ -23,6 +23,17 @@
   loaded on the next playback start; timeline ruler seeking starts native playback
   at the requested position. Seeking while recording is rejected.
 
+### Looping backing rows
+
+The loop button on a track (or **Loop as backing** in its menu) makes the row
+repeat for as long as the transport runs, so you can practise or record over
+it; Play and Record then run until Stop. One pass runs from the first clip's
+start to the last clip's end, rounded to the timeline's snap (bars or beats;
+exact with snapping off), so a loosely played backing still loops in time.
+Each pass fades over its first and last 96 samples (2 ms) so the seam doesn't
+click. The timeline shows faded repeats and pages along with the playhead.
+Recording over a loop is still limited to three minutes per take.
+
 ## Stereo path
 
 The guitar input, gate envelope, compressor, octaver and NAM drive/head stay mono.

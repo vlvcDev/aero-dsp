@@ -341,7 +341,7 @@ pub fn waveform_peaks(path: &Path, point_count: usize) -> Result<Vec<f32>, Strin
     if samples.is_empty() {
         return Err("the take contains no audio samples".to_owned());
     }
-    let point_count = point_count.clamp(32, 512);
+    let point_count = point_count.clamp(32, 4096);
     let frames_per_point = samples.len().div_ceil(point_count).max(1);
     Ok(samples
         .chunks(frames_per_point)

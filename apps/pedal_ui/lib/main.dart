@@ -7662,6 +7662,7 @@ class TrackLane {
     this.toneSnapshot,
     this.riffId,
     this.clips = const [],
+    this.looping = false,
   });
 
   factory TrackLane.fromJson(Map<String, dynamic> json) => TrackLane(
@@ -7686,6 +7687,7 @@ class TrackLane {
             .whereType<Map<String, dynamic>>()
             .map(TimelineClip.fromJson)
             .toList(growable: false),
+        looping: json['looping'] as bool? ?? false,
       );
 
   final String id;
@@ -7704,6 +7706,27 @@ class TrackLane {
   final String? toneSnapshot;
   final String? riffId;
   final List<TimelineClip> clips;
+
+  /// A backing row: its clips repeat for as long as the transport runs, so
+  /// you can play and record over it without it running out.
+  final bool looping;
+
+  /// Where the loop starts and how long one pass is, in milliseconds: from
+  /// the first clip's start to the last clip's end, rounded to the nearest
+  /// [gridMilliseconds] (a bar or a beat; 0 keeps it exact) so a loosely
+  /// played backing still loops in time. Null without clips.
+  (int, int)? loopSpan({double gridMilliseconds = 0}) {
+    final clips = timelineClips;
+    if (clips.isEmpty) return null;
+    final start = clips.map((c) => c.timelineStartMilliseconds).reduce(math.min);
+    final end = clips.map((c) => c.timelineEndMilliseconds).reduce(math.max);
+    var length = end - start;
+    if (gridMilliseconds > 0) {
+      final cells = math.max(1, (length / gridMilliseconds).round());
+      length = (cells * gridMilliseconds).round();
+    }
+    return (start, math.max(100, length));
+  }
 
   List<TimelineClip> get timelineClips {
     if (clips.isNotEmpty) return clips;
@@ -7744,6 +7767,7 @@ class TrackLane {
     String? toneSnapshot,
     String? riffId,
     List<TimelineClip>? clips,
+    bool? looping,
   }) =>
       TrackLane(
         id: id,
@@ -7767,6 +7791,7 @@ class TrackLane {
         toneSnapshot: toneSnapshot ?? this.toneSnapshot,
         riffId: riffId ?? this.riffId,
         clips: clips ?? this.clips,
+        looping: looping ?? this.looping,
       );
 
   Map<String, dynamic> toJson() => {
@@ -7787,6 +7812,7 @@ class TrackLane {
         if (riffId != null) 'riff_id': riffId,
         if (timelineClips.isNotEmpty)
           'clips': timelineClips.map((clip) => clip.toJson()).toList(),
+        if (looping) 'looping': true,
       };
 }
 
@@ -8145,6 +8171,11 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   'pan': track.pan,
                   'muted': track.muted,
                   'solo': track.solo,
+                  if (track.looping && _project != null)
+                    if (track.loopSpan(
+                            gridMilliseconds: _loopGridMilliseconds(_project!))
+                        case (final start, final length))
+                      'loop': {'start_ms': start, 'length_ms': length},
                   'clips': track.timelineClips.isEmpty &&
                           track.playbackPath != null
                       ? [
@@ -8198,6 +8229,11 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
 
           if (widget.active && _visualActive) {
             setState(updateStatus);
+            final project = _project;
+            if (playing && project != null) {
+              WidgetsBinding.instance
+                  .addPostFrameCallback((_) => _followPlayhead(project));
+            }
           } else {
             updateStatus();
           }
@@ -8544,6 +8580,42 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
 
   int _beatsPerBar(TrackProject project) =>
       int.tryParse(project.timeSignature.split('/').first) ?? 4;
+
+  /// A looping row's pass is rounded to the timeline's snap: whole bars,
+  /// beats, or exact when snapping is off.
+  double _loopGridMilliseconds(TrackProject project) =>
+      loopGridMilliseconds(_timelineSnap, project.bpm, _beatsPerBar(project));
+
+  /// Peaks per audio file, fetched once: looping rows draw the same clips
+  /// many times over.
+  final _waveformCache = <String, Future<List<double>>>{};
+  Future<List<double>> _cachedWaveform(String path) {
+    final cached = _waveformCache[path];
+    if (cached != null) return cached;
+    final future = widget.client.riffWaveform(path);
+    _waveformCache[path] = future;
+    future.then<void>((_) {}, onError: (Object _) {
+      _waveformCache.remove(path);
+    });
+    return future;
+  }
+
+  /// Keeps the playhead in view while playing: when it reaches the right
+  /// edge, the timeline pages forward.
+  void _followPlayhead(TrackProject project) {
+    if (!_timelineScroll.hasClients) return;
+    final position = _timelineScroll.position;
+    final x = _transportPositionSeconds *
+        _ArrangementTimeline._pixelsPerBeat *
+        project.bpm /
+        60;
+    final visible = position.viewportDimension - _ArrangementTimeline._labelWidth;
+    if (visible <= 80) return;
+    if (x > position.pixels + visible - 24 || x < position.pixels) {
+      _timelineScroll.jumpTo(
+          (x - 48).clamp(0.0, position.maxScrollExtent).toDouble());
+    }
+  }
 
   void _replaceTimelineClip(TrackLane track, TimelineClip replacement) {
     final project = _project;
@@ -9150,6 +9222,23 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         tracks: project.tracks
             .where((item) => item.id != track.id)
             .toList(growable: false)));
+  }
+
+  /// Makes a row a looping backing (or a normal row again). Playing
+  /// restarts in place so the change is heard at once; a recording in
+  /// progress keeps its current backing.
+  Future<void> _toggleTrackLoop(TrackLane track) async {
+    final project = _project;
+    if (project == null) return;
+    final updated = project.copyWith(
+        tracks: project.tracks
+            .map((t) => t.id == track.id ? t.copyWith(looping: !t.looping) : t)
+            .toList(growable: false));
+    await _replaceProject(updated);
+    if (_transportPlaying && _recordingTrackId == null && mounted) {
+      await _playTracks(updated.tracks,
+          startAtMilliseconds: (_transportPositionSeconds * 1000).round());
+    }
   }
 
   Future<void> _duplicateTrack(TrackLane track) async {
@@ -9866,7 +9955,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
               selectedTrackId: _selectedTimelineTrackId,
               selectedClipId: _selectedTimelineClipId,
               snap: _timelineSnap,
-              loadWaveform: widget.client.riffWaveform,
+              loadWaveform: _cachedWaveform,
               onPlayheadChanged: (milliseconds) {
                 if (_transportPlaying) {
                   unawaited(_playTracks(project.tracks,
@@ -9896,6 +9985,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                       onTrim: () => _trimExistingTrack(track),
                       onBacking: () => _attachBackingTrack(track),
                       onDuplicate: () => _duplicateTrack(track),
+                      onLoop: () => _toggleTrackLoop(track),
                       onMute: () => _updateTrack(
                           track, track.copyWith(muted: !track.muted)),
                       onSolo: () => _updateTrack(
@@ -10372,19 +10462,8 @@ class _TrimTimelinePainter extends CustomPainter {
         Paint()..color = accent.withValues(alpha: .72));
     final peaks = waveform;
     if (peaks != null && peaks.isNotEmpty) {
-      final peakPaint = Paint()
-        ..color = LostChrome.pearl.withValues(alpha: .72)
-        ..strokeWidth = math.max(1, size.width / peaks.length * .72)
-        ..strokeCap = StrokeCap.round;
-      for (var index = 0; index < peaks.length; index++) {
-        final x = (index + .5) * size.width / peaks.length;
-        final amplitude = peaks[index].clamp(0.0, 1.0).toDouble();
-        final height = (amplitude * (size.height - 22))
-            .clamp(1.5, size.height - 18)
-            .toDouble();
-        canvas.drawLine(Offset(x, size.height / 2 - height / 2),
-            Offset(x, size.height / 2 + height / 2), peakPaint);
-      }
+      paintPeakWaveform(canvas, Rect.fromLTWH(0, 11, size.width, size.height - 22),
+          peaks, LostChrome.pearl.withValues(alpha: .72));
     } else {
       canvas.drawLine(
           Offset(10, size.height / 2),
@@ -10632,8 +10711,16 @@ class _ArrangementTimeline extends StatelessWidget {
         .fold<int>(0,
             (latest, clip) => math.max(latest, clip.timelineEndMilliseconds));
     final minimumDuration = (beatMilliseconds * beatsPerBar * 8).round();
-    final durationMilliseconds = math.max(minimumDuration,
+    var durationMilliseconds = math.max(minimumDuration,
         latestClipEnd + (beatMilliseconds * beatsPerBar * 2).round());
+    // A looping row never ends: keep room ahead of the playhead.
+    if (project.tracks.any((t) => t.looping && t.hasTake)) {
+      final bar = beatMilliseconds * beatsPerBar;
+      durationMilliseconds = math.max(
+          durationMilliseconds,
+          math.max(latestClipEnd + (bar * 16).round(),
+              playheadMilliseconds + (bar * 8).round()));
+    }
     final timelineWidth =
         math.max(680.0, durationMilliseconds / 1000 * pixelsPerSecond);
     final rowHeight = 66.0;
@@ -10810,10 +10897,67 @@ class _TimelineTrackRow extends StatelessWidget {
                   ),
                 );
               }),
+              ..._loopRepeats(),
             ]),
           ),
         ]),
       );
+
+  /// Faded copies of a looping row's pass, repeated to the timeline's end
+  /// (not editable: edit the first pass).
+  Iterable<Widget> _loopRepeats() sync* {
+    if (!track.looping) return;
+    final span = track.loopSpan(
+        gridMilliseconds: loopGridMilliseconds(
+            snap, (60000 / beatMilliseconds).round(), beatsPerBar));
+    if (span == null) return;
+    final (start, length) = span;
+    final visibleMilliseconds = width / pixelsPerSecond * 1000;
+    for (var pass = 1; start + pass * length < visibleMilliseconds; pass++) {
+      final offset = pass * length;
+      final passLeft = (start + offset) / 1000 * pixelsPerSecond;
+      yield Positioned(
+        key: ValueKey('loop-seam-${track.id}-$pass'),
+        left: passLeft - 1,
+        top: 2,
+        bottom: 2,
+        width: 2,
+        child: IgnorePointer(
+            child: ColoredBox(color: LostChrome.lime.withValues(alpha: .55))),
+      );
+      for (final clip in track.timelineClips) {
+        final clipEnd = math.min(clip.timelineEndMilliseconds, start + length);
+        if (clipEnd <= clip.timelineStartMilliseconds) continue;
+        final shown = clip.copyWith(
+            sourceEndMilliseconds: clip.sourceStartMilliseconds +
+                clipEnd -
+                clip.timelineStartMilliseconds);
+        yield Positioned(
+          key: ValueKey('loop-${clip.id}-$pass'),
+          left: (clip.timelineStartMilliseconds + offset) / 1000 * pixelsPerSecond,
+          top: 5,
+          width: math.max(
+              8.0, shown.durationMilliseconds / 1000 * pixelsPerSecond),
+          height: height - 10,
+          child: IgnorePointer(
+            child: Opacity(
+              opacity: .4,
+              child: _TimelineClipWidget(
+                track: track,
+                clip: shown,
+                selected: false,
+                pixelsPerSecond: pixelsPerSecond,
+                loadWaveform: loadWaveform,
+                snap: _snap,
+                onSelected: () {},
+                onChanged: (_) {},
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
 }
 
 class _TimelineClipWidget extends StatefulWidget {
@@ -11023,6 +11167,79 @@ class _ClipDragHandle extends StatelessWidget {
       );
 }
 
+/// The length a looping row's pass is rounded to: a bar or a beat at the
+/// project tempo, or 0 (exact) when the timeline doesn't snap.
+double loopGridMilliseconds(TimelineSnap snap, int bpm, int beatsPerBar) =>
+    switch (snap) {
+      TimelineSnap.off => 0,
+      TimelineSnap.beat => 60000 / bpm,
+      TimelineSnap.bar => 60000 / bpm * beatsPerBar,
+    };
+
+/// A peak level (linear, 0–1) as a share of half the lane height, on a
+/// decibel scale: −48 dB and below is silence, 0 dB fills the lane. Guitar
+/// takes peak around −20…−6 dB, which a linear scale squashes to a few
+/// pixels; quieter takes still look quieter than louder ones.
+double waveformHeight(double peak) {
+  if (!(peak > 0)) return 0;
+  final db = 20 * math.log(peak) / math.ln10;
+  return ((db + 48) / 48).clamp(0.0, 1.0).toDouble();
+}
+
+/// The peaks between [from] and [to] (shares of the take, 0–1) resampled to
+/// [columns] values: the loudest peak under each column, or a blend of the
+/// two nearest when there are fewer peaks than columns.
+@visibleForTesting
+List<double> waveformColumns(List<double> peaks, int columns,
+    {double from = 0, double to = 1}) {
+  if (peaks.isEmpty || columns <= 0 || !(to > from)) return const [];
+  final n = peaks.length;
+  final start = from.clamp(0.0, 1.0) * n;
+  final span = (to.clamp(0.0, 1.0) * n - start).clamp(0.0, n.toDouble());
+  final per = span / columns;
+  return List<double>.generate(columns, (c) {
+    final a = start + per * c;
+    if (per < 1) {
+      final middle = (a + per / 2 - .5).clamp(0.0, n - 1.0);
+      final i = middle.floor();
+      final j = math.min(i + 1, n - 1);
+      final t = middle - i;
+      return peaks[i] * (1 - t) + peaks[j] * t;
+    }
+    final i0 = a.floor().clamp(0, n - 1);
+    final i1 = (a + per).ceil().clamp(i0 + 1, n);
+    var peak = 0.0;
+    for (var i = i0; i < i1; i++) {
+      if (peaks[i] > peak) peak = peaks[i];
+    }
+    return peak;
+  });
+}
+
+/// Draws [peaks] (from [from] to [to] of the take) across [rect] as a filled
+/// envelope mirrored about its middle, one column per pixel.
+void paintPeakWaveform(Canvas canvas, Rect rect, List<double> peaks, Color color,
+    {double from = 0, double to = 1}) {
+  final columns = rect.width.floor();
+  final values = waveformColumns(peaks, columns, from: from, to: to);
+  if (values.isEmpty) return;
+  final mid = rect.center.dy;
+  final half = rect.height / 2;
+  final step = rect.width / values.length;
+  final path = Path()..moveTo(rect.left, mid);
+  for (var c = 0; c < values.length; c++) {
+    final h = math.max(.5, waveformHeight(values[c]) * half);
+    path.lineTo(rect.left + (c + .5) * step, mid - h);
+  }
+  path.lineTo(rect.right, mid);
+  for (var c = values.length - 1; c >= 0; c--) {
+    final h = math.max(.5, waveformHeight(values[c]) * half);
+    path.lineTo(rect.left + (c + .5) * step, mid + h);
+  }
+  path.close();
+  canvas.drawPath(path, Paint()..color = color);
+}
+
 class _ClipWaveformPainter extends CustomPainter {
   const _ClipWaveformPainter(
       {required this.peaks, required this.clip, required this.color});
@@ -11038,31 +11255,10 @@ class _ClipWaveformPainter extends CustomPainter {
         clip.sourceDurationMilliseconds <= 0) {
       return;
     }
-    final start = (clip.sourceStartMilliseconds /
-            clip.sourceDurationMilliseconds *
-            waveform.length)
-        .floor()
-        .clamp(0, waveform.length - 1)
-        .toInt();
-    final end = (clip.sourceEndMilliseconds /
-            clip.sourceDurationMilliseconds *
-            waveform.length)
-        .ceil()
-        .clamp(start + 1, waveform.length)
-        .toInt();
-    final visible = waveform.sublist(start, end);
-    final paint = Paint()
-      ..color = color.withValues(alpha: .75)
-      ..strokeWidth = math.max(1, size.width / visible.length * .78)
-      ..strokeCap = StrokeCap.round;
-    for (var index = 0; index < visible.length; index++) {
-      final x = (index + .5) * size.width / visible.length;
-      final height = (visible[index].clamp(0.0, 1.0) * (size.height - 10))
-          .clamp(1.5, size.height - 4)
-          .toDouble();
-      canvas.drawLine(Offset(x, size.height / 2 - height / 2),
-          Offset(x, size.height / 2 + height / 2), paint);
-    }
+    paintPeakWaveform(canvas, Rect.fromLTWH(0, 5, size.width, size.height - 10),
+        waveform, color.withValues(alpha: .75),
+        from: clip.sourceStartMilliseconds / clip.sourceDurationMilliseconds,
+        to: clip.sourceEndMilliseconds / clip.sourceDurationMilliseconds);
   }
 
   @override
@@ -11189,6 +11385,7 @@ class _TrackHeader extends StatelessWidget {
     required this.onTrim,
     required this.onBacking,
     required this.onDuplicate,
+    this.onLoop,
     required this.onMute,
     required this.onSolo,
     required this.onRemove,
@@ -11210,6 +11407,9 @@ class _TrackHeader extends StatelessWidget {
   final VoidCallback onTrim;
   final VoidCallback onBacking;
   final VoidCallback onDuplicate;
+
+  /// Turns looping on or off for this row.
+  final VoidCallback? onLoop;
   final VoidCallback onMute;
   final VoidCallback onSolo;
   final VoidCallback onRemove;
@@ -11237,6 +11437,10 @@ class _TrackHeader extends StatelessWidget {
             Icons.auto_awesome_rounded,
             busy ? null : onBacking
           ),
+        if (track.hasTake && onLoop != null)
+          track.looping
+              ? ('Stop looping', Icons.repeat_on_rounded, onLoop)
+              : ('Loop as backing', Icons.repeat_rounded, onLoop),
         ('Duplicate this track', Icons.copy_rounded, onDuplicate),
         ('Remove track', Icons.close_rounded, onRemove),
       ];
@@ -11317,12 +11521,21 @@ class _TrackHeader extends StatelessWidget {
                           fontSize: 10,
                           fontWeight: FontWeight.w900)),
                 ),
+                if (track.looping) ...[
+                  const Icon(Icons.repeat_rounded,
+                      size: 11, color: LostChrome.lime),
+                  const SizedBox(width: 2),
+                ],
                 Text(
-                    track.hasTake
-                        ? '${track.timelineClips.length} CLIP${track.timelineClips.length == 1 ? '' : 'S'}'
-                        : 'EMPTY',
+                    track.looping
+                        ? 'LOOP'
+                        : track.hasTake
+                            ? '${track.timelineClips.length} CLIP${track.timelineClips.length == 1 ? '' : 'S'}'
+                            : 'EMPTY',
                     style: TextStyle(
-                        color: LostChrome.ice.withValues(alpha: .7),
+                        color: track.looping
+                            ? LostChrome.lime
+                            : LostChrome.ice.withValues(alpha: .7),
                         fontSize: 8,
                         fontWeight: FontWeight.w900)),
                 const SizedBox(width: 4),
@@ -11334,6 +11547,19 @@ class _TrackHeader extends StatelessWidget {
                   const SizedBox(width: 3),
                   _TrackToggle(label: 'S', active: track.solo, onTap: onSolo),
                   const SizedBox(width: 2),
+                  if (track.hasTake && onLoop != null)
+                    IconButton(
+                      key: ValueKey('loop-${track.id}'),
+                      tooltip: track.looping
+                          ? 'Looping as backing: tap to stop'
+                          : 'Loop as backing (repeats until you stop)',
+                      onPressed: onLoop,
+                      icon: Icon(Icons.repeat_rounded,
+                          size: 16,
+                          color: track.looping
+                              ? LostChrome.lime
+                              : LostChrome.ice.withValues(alpha: .55)),
+                    ),
                   IconButton(
                     tooltip: _guitar
                         ? armed
@@ -11535,19 +11761,8 @@ class _TrackWaveformPainter extends CustomPainter {
     final visibleWidth = math.max(20.0, size.width - startX);
     final waveform = peaks;
     if (waveform != null && waveform.isNotEmpty) {
-      final paint = Paint()
-        ..color = track.input.color.withValues(alpha: .84)
-        ..strokeWidth = math.max(1, visibleWidth / waveform.length * .72)
-        ..strokeCap = StrokeCap.round;
-      for (var index = 0; index < waveform.length; index++) {
-        final x = startX + (index + .5) * visibleWidth / waveform.length;
-        final amplitude = waveform[index].clamp(0.0, 1.0).toDouble();
-        final height = (amplitude * (size.height - 12))
-            .clamp(1.5, size.height - 4)
-            .toDouble();
-        canvas.drawLine(
-            Offset(x, mid - height / 2), Offset(x, mid + height / 2), paint);
-      }
+      paintPeakWaveform(canvas, Rect.fromLTWH(startX, 4, visibleWidth, size.height - 8),
+          waveform, track.input.color.withValues(alpha: .84));
     }
     if (track.hasTake) {
       final cursorX = (playheadSeconds.clamp(0, 30) / 30) * size.width;
@@ -15245,7 +15460,8 @@ class ControlClient {
   Future<List<double>> riffWaveform(String path) async {
     final response = await _requestRaw(
       'riff_waveform',
-      {'path': path, 'points': 192},
+      // Enough for one peak per pixel of a long take; the painters resample.
+      {'path': path, 'points': 2048},
       timeoutMessage: 'Guitar waveform analysis timed out',
     );
     final payload = response['payload'] as Map<String, dynamic>;

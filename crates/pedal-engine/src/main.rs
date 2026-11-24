@@ -810,7 +810,7 @@ fn serve_client(stream: UnixStream, context: ControlContext) -> std::io::Result<
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| usize::try_from(value).ok())
                 .unwrap_or(192)
-                .clamp(32, 512);
+                .clamp(32, 4096);
             let riff_root = context.riff_directory.canonicalize().ok();
             match (
                 requested_path

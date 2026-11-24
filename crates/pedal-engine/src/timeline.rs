@@ -96,7 +96,15 @@ pub struct Track {
     pan: f32,
     pub muted: bool,
     pub solo: bool,
+    /// (start, length) in frames: from `start` on, the track's clips repeat
+    /// every `length` frames for as long as the transport runs (a looping
+    /// backing row). Before `start` the track is silent.
+    pub loop_span: Option<(u64, u64)>,
 }
+
+/// Frames faded at each loop seam so a cut mid-note doesn't click.
+const LOOP_SEAM_FADE: u64 = 96;
+
 impl Track {
     pub fn new(clips: Vec<Clip>, gain: f32, pan: f32) -> Result<Self, String> {
         if !gain.is_finite()
@@ -112,6 +120,7 @@ impl Track {
             pan,
             muted: false,
             solo: false,
+            loop_span: None,
             control: None,
             current: [0.0; 4],
             target: [0.0; 4],
@@ -140,7 +149,12 @@ pub struct Mixer {
     smoothing: f32,
     tracks: Vec<Track>,
     position: u64,
+    /// Where playback stops: the end of the last clip, or never (u64::MAX)
+    /// while a track loops or a take is recording.
     end: u64,
+    /// The end of the last clip on the tracks that don't loop: what the
+    /// transport's loop button repeats.
+    content_end: u64,
     playing: bool,
     loop_range: Option<(u64, u64)>,
 }
@@ -153,17 +167,22 @@ impl Mixer {
                 track.target = [0.0; 4];
             }
         }
-        let end = tracks
+        let content_end = tracks
             .iter()
+            .filter(|t| t.loop_span.is_none())
             .flat_map(|t| &t.clips)
             .map(|c| c.start + c.length)
             .max()
             .unwrap_or(0);
+        let looping = tracks
+            .iter()
+            .any(|t| t.loop_span.is_some() && !t.clips.is_empty());
         Self {
             tracks,
             smoothing: 1.0 - (-1.0_f32 / 480.0).exp(),
             position: 0,
-            end,
+            end: if looping { u64::MAX } else { content_end },
+            content_end,
             playing: false,
             loop_range: None,
         }
@@ -243,15 +262,28 @@ impl Mixer {
                     }
                     *frame_gain = track.current;
                 }
-                for clip in &track.clips {
-                    let first = clip.start.max(self.position);
-                    let last = (clip.start + clip.length).min(self.position + count as u64);
-                    for position in first..last {
-                        let i = (position - self.position) as usize;
-                        let s = clip.sample(position).expect("validated overlap");
-                        let at = if clip.asset.mono { 0 } else { 2 };
-                        output[offset + i][0] += s[0] * gains[i][at];
-                        output[offset + i][1] += s[1] * gains[i][at + 1];
+                let out = &mut output[offset..offset + count];
+                match track.loop_span {
+                    None => mix_clips(&track.clips, self.position, out, &gains[..count], None),
+                    Some((start, length)) => {
+                        let mut i = 0;
+                        while i < count {
+                            let at = self.position + i as u64;
+                            if at < start {
+                                i += ((start - at) as usize).min(count - i);
+                                continue;
+                            }
+                            let phase = (at - start) % length;
+                            let n = ((length - phase) as usize).min(count - i);
+                            mix_clips(
+                                &track.clips,
+                                start + phase,
+                                &mut out[i..i + n],
+                                &gains[i..i + n],
+                                Some((start, length)),
+                            );
+                            i += n;
+                        }
                     }
                 }
             }
@@ -260,6 +292,37 @@ impl Mixer {
         }
         if self.loop_range.is_none() && self.position >= self.end {
             self.playing = false;
+        }
+    }
+}
+
+/// Adds the clips' audio for timeline frames `from..from + out.len()`. With
+/// a loop span, fades the first and last few frames of each repeat.
+fn mix_clips(
+    clips: &[Clip],
+    from: u64,
+    out: &mut [[f32; 2]],
+    gains: &[[f32; 4]],
+    seam: Option<(u64, u64)>,
+) {
+    let to = from + out.len() as u64;
+    for clip in clips {
+        let first = clip.start.max(from);
+        let last = (clip.start + clip.length).min(to);
+        let at = if clip.asset.mono { 0 } else { 2 };
+        for position in first..last {
+            let i = (position - from) as usize;
+            let s = clip.sample(position).expect("validated overlap");
+            let fade = seam.map_or(1.0, |(start, length)| {
+                let edge = (position - start).min(start + length - 1 - position);
+                if edge < LOOP_SEAM_FADE {
+                    (edge + 1) as f32 / LOOP_SEAM_FADE as f32
+                } else {
+                    1.0
+                }
+            });
+            out[i][0] += s[0] * gains[i][at] * fade;
+            out[i][1] += s[1] * gains[i][at + 1] * fade;
         }
     }
 }
@@ -538,6 +601,18 @@ impl Transport {
             )?;
             prepared.muted = track["muted"].as_bool().unwrap_or(false);
             prepared.solo = track["solo"].as_bool().unwrap_or(false);
+            if let Some(span) = track["loop"].as_object() {
+                let start = frames(span.get("start_ms").and_then(Value::as_u64).unwrap_or(0))?;
+                let length = frames(
+                    span.get("length_ms")
+                        .and_then(Value::as_u64)
+                        .ok_or("loop length_ms is required")?,
+                )?;
+                if length < rate as u64 / 10 {
+                    return Err("a looping track must be at least 100 ms long".into());
+                }
+                prepared.loop_span = Some((start, length));
+            }
             if let Some(id) = track["id"].as_str() {
                 let control = Arc::new(TrackControl::default());
                 control.update(track)?;
@@ -562,8 +637,8 @@ impl Transport {
             payload["loop"].as_bool().unwrap_or(false),
             Ordering::Relaxed,
         );
-        if !record && payload["loop"].as_bool().unwrap_or(false) && mixer.end > 0 {
-            mixer.set_loop(Some((0, mixer.end)))?;
+        if !record && payload["loop"].as_bool().unwrap_or(false) && mixer.content_end > 0 {
+            mixer.set_loop(Some((0, mixer.content_end)))?;
         }
         mixer.play();
         let delay_ms = payload["recording_delay_ms"].as_u64().unwrap_or(0);
@@ -734,9 +809,9 @@ impl<P: MonoProcessor> MonoProcessor for TimelineProcessor<P> {
         if self.transport.mailbox.swap_pending(&mut self.session) && self.session.mixer.playing() {
             self.transport.interrupted.store(false, Ordering::Release);
         }
-        if self.session.recording.is_empty() && self.session.mixer.end > 0 {
+        if self.session.recording.is_empty() && self.session.mixer.content_end > 0 {
             self.session.mixer.loop_range = if self.transport.looping.load(Ordering::Relaxed) {
-                Some((0, self.session.mixer.end))
+                Some((0, self.session.mixer.content_end))
             } else {
                 None
             };
@@ -1030,6 +1105,55 @@ mod tests {
         let mut out = [[0.0; 2]; 1];
         m.render(&mut out);
         assert_eq!(out[0], [0.5, 0.0]);
+    }
+    fn long_clip(start: u64, frames: usize) -> Clip {
+        Clip::new(
+            Arc::new(Asset {
+                samples: vec![[1.0, 1.0]; frames],
+                mono: false,
+            }),
+            start,
+            0,
+            frames as u64,
+            0,
+            0,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn a_looping_track_repeats_until_stopped_with_soft_seams() {
+        let mut backing = Track::new(vec![long_clip(100, 400)], 1.0, 0.0).unwrap();
+        backing.loop_span = Some((100, 400));
+        let take = Track::new(vec![long_clip(0, 300)], 0.0, 0.0).unwrap();
+        let mut m = Mixer::new(vec![backing, take]);
+        assert_eq!(m.content_end, 300);
+        m.play();
+        let mut out = vec![[0.0; 2]; 1500];
+        for chunk in out.chunks_mut(256) {
+            m.render(chunk);
+        }
+        // Silent before the loop starts; faded in at each seam.
+        assert_eq!(out[99], [0.0; 2]);
+        assert!((out[100][0] - 1.0 / LOOP_SEAM_FADE as f32).abs() < 1e-6);
+        assert_eq!(out[100 + LOOP_SEAM_FADE as usize][0], 1.0);
+        assert!((out[499][0] - 1.0 / LOOP_SEAM_FADE as f32).abs() < 1e-6);
+        assert!((out[500][0] - 1.0 / LOOP_SEAM_FADE as f32).abs() < 1e-6);
+        // Repeats exactly: the third pass equals the first.
+        assert_eq!(out[900..1300], out[100..500]);
+        // Past the other track's end, still playing.
+        assert!(m.playing());
+        assert_eq!(m.position(), 1500);
+    }
+    #[test]
+    fn a_loop_longer_than_its_clips_leaves_a_gap() {
+        let mut backing = Track::new(vec![long_clip(0, 300)], 1.0, 0.0).unwrap();
+        backing.loop_span = Some((0, 400));
+        let mut m = Mixer::new(vec![backing]);
+        m.play();
+        let mut out = vec![[0.0; 2]; 800];
+        m.render(&mut out);
+        assert_eq!(out[350], [0.0; 2]);
+        assert_eq!(out[400 + 200][0], 1.0);
     }
     #[test]
     fn invalid_ranges_and_controls_are_rejected() {
