@@ -161,9 +161,9 @@ class SplitPedalboard extends StatelessWidget {
                 ),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-                color: Aero.c.isLight ? Aero.c.lineStrong : Aero.c.inkSoft,
+                color: Aero.c.chrome ? Aero.c.lineStrong : Aero.c.inkSoft,
                 width: 1.4),
-            boxShadow: Aero.c.isLight
+            boxShadow: Aero.c.chrome
                 ? Aero.c.metalShadow
                 : [
                     BoxShadow(

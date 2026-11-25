@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -29,6 +30,20 @@ void main() {
       // Light palettes never use a near-black pill.
       if (p.isLight) expect(fill, greaterThan(.1), reason: p.name);
     }
+  });
+
+  test('no colour is read from the palette once and kept', () {
+    // A top-level or static `final x = Aero.c.y` freezes whichever palette
+    // was active first, and stays wrong after switching (pale graphs on
+    // Deep Blue). Use a getter instead.
+    final frozen = RegExp(r'^(final|\s+static final|late final)\b.*Aero\.c\b',
+        multiLine: true);
+    final offenders = [
+      for (final file in Directory('lib').listSync().whereType<File>())
+        for (final m in frozen.allMatches(file.readAsStringSync()))
+          '${file.path}: ${m.group(0)}',
+    ];
+    expect(offenders, isEmpty);
   });
 
   testWidgets('switching the palette repaints the app in the new colours',

@@ -36,6 +36,7 @@ class AeroPalette {
     required this.knob,
     required this.knobRim,
     this.logo = const [],
+    this.polished = false,
   });
 
   final String id;
@@ -120,26 +121,40 @@ class AeroPalette {
   LinearGradient get popSheen => LinearGradient(
       begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: pop);
 
+  /// A dark palette whose panels are polished metal (like a light one)
+  /// rather than glowing glass.
+  final bool polished;
+
   bool get isLight => brightness == Brightness.light;
 
-  /// Brushed metal for a raised panel in a light palette; null in a dark
-  /// one, where panels keep their own glow gradients.
-  LinearGradient? get metalSheen => isLight
+  /// Raised panels are metal: every light palette, and polished dark ones.
+  bool get chrome => isLight || polished;
+
+  /// Metal for a raised panel; null in a glowing dark palette, where panels
+  /// keep their own glow gradients.
+  LinearGradient? get metalSheen => chrome
       ? LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: metal)
       : null;
 
-  /// The shadow under a raised metal panel in a light palette.
-  List<BoxShadow> get metalShadow => [
-        BoxShadow(
-            color: inkSoft.withValues(alpha: .16),
-            blurRadius: 14,
-            offset: const Offset(0, 4)),
-        const BoxShadow(
-            color: Color(0xccffffff), blurRadius: 0, offset: Offset(0, -1)),
-      ];
+  /// The shadow under a raised metal panel, with a lit top edge.
+  List<BoxShadow> get metalShadow => isLight
+      ? [
+          BoxShadow(
+              color: inkSoft.withValues(alpha: .16),
+              blurRadius: 14,
+              offset: const Offset(0, 4)),
+          const BoxShadow(
+              color: Color(0xccffffff), blurRadius: 0, offset: Offset(0, -1)),
+        ]
+      : const [
+          BoxShadow(
+              color: Color(0xcc000000), blurRadius: 18, offset: Offset(0, 6)),
+          BoxShadow(
+              color: Color(0x30ffffff), blurRadius: 0, offset: Offset(0, -1)),
+        ];
 
   /// The current look: the dark blue the app shipped with.
   static const deepBlue = AeroPalette(
@@ -234,7 +249,72 @@ class AeroPalette {
     logo: [Color(0xff006a92), Color(0xff0091c2), Color(0xff9feaff), Color(0xff0091c2), Color(0xff006a92)],
   );
 
-  static const all = [deepBlue, liquidChrome, aquaFrost];
+  /// Liquid chains on black: near-black, polished silver, white-hot
+  /// highlights and an icy blue for "on".
+  static const blackChrome = AeroPalette(
+    id: 'black-chrome',
+    name: 'Black Chrome',
+    brightness: Brightness.dark,
+    polished: true,
+    canvas: Color(0xff050506),
+    well: Color(0xff000000),
+    surface: Color(0xff0d0e11),
+    surfaceAlt: Color(0xff16181c),
+    surfaceHigh: Color(0xff23262c),
+    line: Color(0xff2e3239),
+    lineStrong: Color(0xff5c626c),
+    inkFaint: Color(0xff4e545e),
+    inkMuted: Color(0xff8b919b),
+    inkSoft: Color(0xffc5cad2),
+    ink: Color(0xfff3f5f8),
+    accent: Color(0xffd3dbe6),
+    accentDeep: Color(0xff4a515c),
+    highlight: Color(0xff8fd0ff),
+    danger: Color(0xffff4d6a),
+    warning: Color(0xffffb547),
+    metal: [Color(0xff2f333a), Color(0xff16181c), Color(0xff0a0b0d)],
+    screen: Color(0xff000000),
+    onScreen: Color(0xffdbe8ff),
+    pop: [Color(0xffffffff), Color(0xffa3abb7)],
+    onPop: Color(0xff050506),
+    knob: [Color(0xffffffff), Color(0xff9aa2ae), Color(0xff272a30)],
+    knobRim: Color(0xff6d737d),
+    logo: [Color(0xff7d8590), Color(0xffffffff), Color(0xff5d646e), Color(0xffeef1f5), Color(0xff8c949f)],
+  );
+
+  /// Chrome on black with a holographic sheen: lavender, and cyan for "on".
+  static const holoNoir = AeroPalette(
+    id: 'holo-noir',
+    name: 'Holo Noir',
+    brightness: Brightness.dark,
+    polished: true,
+    canvas: Color(0xff07060b),
+    well: Color(0xff020104),
+    surface: Color(0xff100e17),
+    surfaceAlt: Color(0xff191622),
+    surfaceHigh: Color(0xff262134),
+    line: Color(0xff312b44),
+    lineStrong: Color(0xff625a82),
+    inkFaint: Color(0xff514b68),
+    inkMuted: Color(0xff8f89a8),
+    inkSoft: Color(0xffcdc8e2),
+    ink: Color(0xfff5f3ff),
+    accent: Color(0xffb895ff),
+    accentDeep: Color(0xff5b33c9),
+    highlight: Color(0xff6ff0ff),
+    danger: Color(0xffff5c8a),
+    warning: Color(0xffffc061),
+    metal: [Color(0xff332d45), Color(0xff17141f), Color(0xff0a090f)],
+    screen: Color(0xff000000),
+    onScreen: Color(0xffd2c2ff),
+    pop: [Color(0xffffffff), Color(0xffc6b4ff)],
+    onPop: Color(0xff07060b),
+    knob: [Color(0xffffffff), Color(0xffa69ec6), Color(0xff2a2540)],
+    knobRim: Color(0xff7a72a0),
+    logo: [Color(0xff8f7cff), Color(0xffffffff), Color(0xff6ff0ff), Color(0xfff5f3ff), Color(0xffb895ff)],
+  );
+
+  static const all = [deepBlue, liquidChrome, aquaFrost, blackChrome, holoNoir];
 
   static AeroPalette byId(String? id) =>
       all.firstWhere((p) => p.id == id, orElse: () => deepBlue);

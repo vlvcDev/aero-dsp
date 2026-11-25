@@ -65,7 +65,7 @@ class NodeColors {
   static const capture = Color(0xffd9822b);
   static const drive = Color(0xffd9603a);
   static const cabinet = Color(0xffb7792f);
-  static final routing = Aero.c.inkFaint;
+  static Color get routing => Aero.c.inkFaint;
   static const creative = Color(0xffc0479a);
   static const custom = Color(0xff5f8f3a);
 }

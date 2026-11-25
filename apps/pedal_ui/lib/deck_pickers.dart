@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-final _pickerCell = Aero.c.surfaceAlt;
-final _pickerPad = Aero.c.surface;
+Color get _pickerCell => Aero.c.surfaceAlt;
+Color get _pickerPad => Aero.c.surface;
 
 double _snapDefinition(_ControlDefinition d, double actual) {
   if (d.divisions <= 0) return actual.clamp(d.minimum, d.maximum).toDouble();

@@ -431,7 +431,7 @@ class _AeroControlBay extends StatelessWidget {
                       top: Radius.circular(cartridge ? 27 : 23)),
                   gradient: LinearGradient(
                     colors: [
-                      Aero.c.isLight ? Aero.c.pop.first : Aero.c.inkSoft,
+                      Aero.c.chrome ? Aero.c.pop.first : Aero.c.inkSoft,
                       Aero.c.accent,
                       Aero.c.accentDeep
                     ],
@@ -905,8 +905,8 @@ class _PresetHeaderButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chrome = Aero.c.isLight
-        // A pearly glass bar with a cool sheen.
+    final chrome = Aero.c.chrome
+        // A pearly (or gunmetal) glass bar with a cool sheen.
         ? BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
@@ -3288,8 +3288,8 @@ extension PedalCategoryDetails on PedalCategory {
 
   Color get color => switch (this) {
         PedalCategory.utility => const Color(0xff18bfc7),
-        PedalCategory.nam => Aero.c.accentDeep,
-        PedalCategory.effect => Aero.c.accentDeep,
+        PedalCategory.nam => const Color(0xff2679ec),
+        PedalCategory.effect => const Color(0xff506bd6),
         PedalCategory.looper => const Color(0xff68bb76),
       };
 
@@ -3337,17 +3337,17 @@ extension EffectKindDetails on EffectKind {
       };
 
   Color get color => switch (this) {
-        EffectKind.gate => Aero.c.accentDeep,
-        EffectKind.dehiss => Aero.c.accentDeep,
-        EffectKind.demud => Aero.c.accentDeep,
-        EffectKind.compressor => Aero.c.lineStrong,
+        EffectKind.gate => const Color(0xff1c5cc4),
+        EffectKind.dehiss => const Color(0xff2a74d6),
+        EffectKind.demud => const Color(0xff3c8ee0),
+        EffectKind.compressor => const Color(0xff1d8ccf),
         EffectKind.eq => const Color(0xff18b1be),
-        EffectKind.chorus => Aero.c.accentDeep,
-        EffectKind.flanger => Aero.c.accentDeep,
+        EffectKind.chorus => const Color(0xff315ccf),
+        EffectKind.flanger => const Color(0xff7156d7),
         EffectKind.tremolo => const Color(0xff00a99a),
-        EffectKind.octaver => Aero.c.accentDeep,
-        EffectKind.delay => Aero.c.accentDeep,
-        EffectKind.reverb => Aero.c.accentDeep,
+        EffectKind.octaver => const Color(0xff7a65dd),
+        EffectKind.delay => const Color(0xff147cd1),
+        EffectKind.reverb => const Color(0xff5466cf),
         EffectKind.harmonizer => const Color(0xff9a5bd6),
       };
 }
@@ -14051,10 +14051,10 @@ class _ChromeUtilityPanel extends StatelessWidget {
             ),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-            color: Aero.c.isLight
+            color: Aero.c.chrome
                 ? Aero.c.lineStrong
                 : Aero.c.inkSoft.withValues(alpha: .8)),
-        boxShadow: Aero.c.isLight
+        boxShadow: Aero.c.chrome
             ? Aero.c.metalShadow
             : [BoxShadow(color: accent.withValues(alpha: .3), blurRadius: 13)],
       ),

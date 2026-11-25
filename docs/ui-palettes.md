@@ -6,8 +6,10 @@ whole look swaps by choosing another palette.
 
 ## Trying them
 
-- In the app: press `/` and type "colors" (Colors: Deep Blue, Liquid Chrome,
-  Aqua Frost). The choice is remembered.
+- In the app: press `/` and type "colors". The choice is remembered.
+  - Dark: Deep Blue (the original), Black Chrome (liquid chrome on black),
+    Holo Noir (chrome on black-violet, lavender and cyan).
+  - Light: Liquid Chrome, Aqua Frost.
 - At launch: `AERO_PALETTE=liquid-chrome tools/dev.sh`.
 
 ## The roles
@@ -36,11 +38,16 @@ shadows are not roles: they stay the same in every palette.
 Add an `AeroPalette` constant next to the others in `palette.dart` and list it
 in `AeroPalette.all`; it appears in the command bar automatically. A light
 palette (`brightness: Brightness.light`) gets the `metal` sheen and soft
-shadows on its main panels; a dark one keeps the glow gradients.
+shadows on its main panels. A dark one keeps the glow gradients unless it sets
+`polished: true`, which gives it dark metal panels with a lit top edge.
 
 Never fill a control with `ink` and put `canvas` text on it to make it stand
 out: that reads as a light pill on a dark palette but a black one on a light
 palette. Use `pop`/`onPop` (or `popSheen`) instead.
+
+Read the palette while building or painting, never into a top-level or
+`static final` (`final _cell = Aero.c.surface;` keeps the first palette
+forever); use a getter (`Color get _cell => Aero.c.surface;`). A test checks.
 
 When writing UI, use `Aero.c.<role>` (with `.withAlpha(...)` or
 `.withValues(alpha: ...)` for transparency) rather than a `Color(0x...)`

@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-final Color _graphBackground = Aero.c.surface;
-final Color _graphCell = Aero.c.surfaceAlt;
+Color get _graphBackground => Aero.c.surface;
+Color get _graphCell => Aero.c.surfaceAlt;
 
 void _paintGraphText(Canvas canvas, String text, Offset at,
     {double size = 9, Color? color, bool rightAlign = false}) {

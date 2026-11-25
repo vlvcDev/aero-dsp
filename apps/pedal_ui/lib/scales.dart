@@ -34,7 +34,7 @@ const harmonizerIntervalNames = [
 ];
 const scaleMaxFret = 24;
 const _scaleStringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
-final _groupColors = [
+List<Color> get _groupColors => [
   Aero.c.highlight,
   Aero.c.accent,
   Aero.c.warning,
