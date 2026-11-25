@@ -149,16 +149,26 @@ class SplitPedalboard extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xee0d3265), Color(0xee08204b), Color(0xee12508d)],
-            ),
+            gradient: Aero.c.metalSheen ??
+                LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Aero.c.surfaceAlt.withAlpha(0xee),
+                    Aero.c.surface.withAlpha(0xee),
+                    Aero.c.line.withAlpha(0xee)
+                  ],
+                ),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xff9deaff), width: 1.4),
-            boxShadow: const [
-              BoxShadow(color: Color(0x6628baff), blurRadius: 18)
-            ],
+            border: Border.all(
+                color: Aero.c.isLight ? Aero.c.lineStrong : Aero.c.inkSoft,
+                width: 1.4),
+            boxShadow: Aero.c.isLight
+                ? Aero.c.metalShadow
+                : [
+                    BoxShadow(
+                        color: Aero.c.accent.withAlpha(0x66), blurRadius: 18)
+                  ],
           ),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 7, 12, 10),
@@ -166,11 +176,11 @@ class SplitPedalboard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(children: [
-                  const Icon(Icons.cable, size: 14, color: LostChrome.lime),
+                  Icon(Icons.cable, size: 14, color: Aero.c.highlight),
                   const SizedBox(width: 5),
-                  const Text('SIGNAL PATH',
+                  Text('SIGNAL PATH',
                       style: TextStyle(
-                          color: LostChrome.ice,
+                          color: Aero.c.inkSoft,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 1.4,
                           fontSize: 11)),
@@ -207,7 +217,7 @@ class SplitPedalboard extends StatelessWidget {
                                 width: 1,
                                 margin:
                                     const EdgeInsets.symmetric(horizontal: 12),
-                                color: const Color(0xff3f7fb8),
+                                color: Aero.c.lineStrong,
                               ),
                               SizedBox(
                                   width: namWidth, child: _namRig(disabled)),
@@ -227,8 +237,8 @@ class SplitPedalboard extends StatelessWidget {
       Row(mainAxisSize: MainAxisSize.min, children: [
         // On a small screen the S/M/L buttons speak for themselves.
         if (!narrow)
-          const Text('PEDAL SIZE ',
-              style: TextStyle(color: Color(0xff9ed9ff), fontSize: 10)),
+          Text('PEDAL SIZE ',
+              style: TextStyle(color: Aero.c.inkSoft, fontSize: 10)),
         for (final (label, size) in [
           ('S', pedalSizes[0]),
           ('M', pedalSizes[1]),
@@ -245,18 +255,18 @@ class SplitPedalboard extends StatelessWidget {
                 height: 20,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: pedalSize == size ? LostChrome.lime : null,
+                  color: pedalSize == size ? Aero.c.highlight : null,
                   borderRadius: BorderRadius.circular(6),
                   border:
-                      Border.all(color: LostChrome.ice.withValues(alpha: .6)),
+                      Border.all(color: Aero.c.inkSoft.withValues(alpha: .6)),
                 ),
                 child: Text(label,
                     style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                         color: pedalSize == size
-                            ? LostChrome.navy
-                            : LostChrome.ice)),
+                            ? Aero.c.surface
+                            : Aero.c.inkSoft)),
               ),
             ),
           ),
@@ -340,9 +350,9 @@ class SplitPedalboard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('NAM RIG',
+        Text('NAM RIG',
             style: TextStyle(
-                color: Color(0xff9ed9ff),
+                color: Aero.c.inkSoft,
                 fontSize: 10,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.2)),
@@ -411,9 +421,9 @@ class SplitPedalboard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('NAM RIG',
+        Text('NAM RIG',
             style: TextStyle(
-                color: Color(0xff9ed9ff),
+                color: Aero.c.inkSoft,
                 fontSize: 10,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.2)),
@@ -505,14 +515,14 @@ class _EmptyBoard extends StatelessWidget {
           child: Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xff3f7fb8)),
+              border: Border.all(color: Aero.c.lineStrong),
             ),
             alignment: Alignment.center,
             padding: const EdgeInsets.all(8),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text(title,
-                  style: const TextStyle(
-                      color: Color(0xff6f9fcc),
+                  style: TextStyle(
+                      color: Aero.c.inkMuted,
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2)),
@@ -520,7 +530,7 @@ class _EmptyBoard extends StatelessWidget {
               Text(hint,
                   textAlign: TextAlign.center,
                   style:
-                      const TextStyle(color: Color(0xff6f9fcc), fontSize: 12)),
+                      TextStyle(color: Aero.c.inkMuted, fontSize: 12)),
             ]),
           ),
         );
@@ -530,10 +540,10 @@ class _EmptyBoard extends StatelessWidget {
       SizedBox(
         width: 220,
         child: Material(
-          color: const Color(0x14c9ff68),
+          color: Aero.c.highlight.withAlpha(0x14),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(22),
-              side: const BorderSide(color: LostChrome.lime, width: 2)),
+              side: BorderSide(color: Aero.c.highlight, width: 2)),
           child: InkWell(
             key: const ValueKey('board-add-first'),
             borderRadius: BorderRadius.circular(22),
@@ -546,10 +556,10 @@ class _EmptyBoard extends StatelessWidget {
                   Container(
                     width: compact ? 36 : 64,
                     height: compact ? 36 : 64,
-                    decoration: const BoxDecoration(
-                        color: LostChrome.lime, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                        color: Aero.c.highlight, shape: BoxShape.circle),
                     child: Icon(Icons.add,
-                        size: compact ? 26 : 44, color: LostChrome.navy),
+                        size: compact ? 26 : 44, color: Aero.c.surface),
                   ),
                   SizedBox(height: compact ? 6 : 12),
                   const Text('Add a NAM or effect',
@@ -604,7 +614,7 @@ class _SquarePedal extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final small = size < 110;
-    final face = active ? color : const Color(0xff123968);
+    final face = active ? color : Aero.c.surfaceHigh;
     final face0 = Opacity(
       opacity: disabled ? .5 : 1,
       child: Material(
@@ -619,13 +629,13 @@ class _SquarePedal extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [face, Color.lerp(face, const Color(0xff071735), .55)!],
+                colors: [face, Color.lerp(face, Aero.c.surface, .55)!],
               ),
               border: Border.all(
-                  color: selected ? LostChrome.lime : const Color(0xffbff3ff),
+                  color: selected ? Aero.c.highlight : Aero.c.inkSoft,
                   width: selected ? 3 : 1.4),
               boxShadow: selected
-                  ? const [BoxShadow(color: Color(0x88c9ff68), blurRadius: 16)]
+                  ? [BoxShadow(color: Aero.c.highlight.withAlpha(0x88), blurRadius: 16)]
                   : null,
             ),
             child: Column(
@@ -647,7 +657,7 @@ class _SquarePedal extends StatelessWidget {
                     decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color:
-                            active ? LostChrome.lime : const Color(0xff31507a)),
+                            active ? Aero.c.highlight : Aero.c.line),
                   ),
                 ]),
                 Expanded(
@@ -672,23 +682,23 @@ class _SquarePedal extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.clip,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
-                            color: LostChrome.lime,
+                        style: TextStyle(
+                            color: Aero.c.highlight,
                             fontSize: 9,
                             fontWeight: FontWeight.w900)),
                   ),
                 SizedBox(
                   height: small ? 22 : 28,
                   child: Material(
-                    color: const Color(0xffe7fbff),
+                    color: Aero.c.ink,
                     borderRadius: BorderRadius.circular(8),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(8),
                       onTap: disabled ? null : onFootswitch,
                       child: Center(
                         child: Text(active ? 'ON' : 'OFF',
-                            style: const TextStyle(
-                                color: Color(0xff16447f),
+                            style: TextStyle(
+                                color: Aero.c.surfaceHigh,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w900)),
                       ),
@@ -715,11 +725,11 @@ class _SquarePedal extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                      color: LostChrome.lime,
+                      color: Aero.c.highlight,
                       borderRadius: BorderRadius.circular(9)),
                   child: Text(badge!,
-                      style: const TextStyle(
-                          color: LostChrome.navy,
+                      style: TextStyle(
+                          color: Aero.c.surface,
                           fontSize: 10,
                           fontWeight: FontWeight.w900)),
                 ),
@@ -753,9 +763,9 @@ class _PatchLabTile extends StatelessWidget {
     return SizedBox.square(
       dimension: size,
       child: CustomPaint(
-        foregroundPainter: const _DashedBorder(LostChrome.lime),
+        foregroundPainter: _DashedBorder(Aero.c.highlight),
         child: Material(
-          color: const Color(0x14c9ff68),
+          color: Aero.c.highlight.withAlpha(0x14),
           borderRadius: BorderRadius.circular(16),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -766,23 +776,23 @@ class _PatchLabTile extends StatelessWidget {
                 fit: BoxFit.scaleDown,
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.hub_outlined,
-                      size: small ? 20 : 30, color: LostChrome.lime),
+                      size: small ? 20 : 30, color: Aero.c.highlight),
                   const SizedBox(height: 4),
-                  const Text('ADVANCED',
+                  Text('ADVANCED',
                       style: TextStyle(
-                          color: LostChrome.lime,
+                          color: Aero.c.highlight,
                           fontSize: 14,
                           fontWeight: FontWeight.w900)),
                   if (extras > 0)
                     Text('+$extras NODES',
-                        style: const TextStyle(
-                            color: LostChrome.ice,
+                        style: TextStyle(
+                            color: Aero.c.inkSoft,
                             fontSize: 10,
                             fontWeight: FontWeight.w800)),
                   if (splits)
-                    const Text('SPLIT',
+                    Text('SPLIT',
                         style: TextStyle(
-                            color: LostChrome.ice,
+                            color: Aero.c.inkSoft,
                             fontSize: 10,
                             fontWeight: FontWeight.w800)),
                 ]),
@@ -860,7 +870,7 @@ class _DashedButton extends StatelessWidget {
           color: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: LostChrome.ice.withValues(alpha: .7)),
+            side: BorderSide(color: Aero.c.inkSoft.withValues(alpha: .7)),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -871,11 +881,11 @@ class _DashedButton extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.all(6),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.add, color: LostChrome.ice),
+                    Icon(Icons.add, color: Aero.c.inkSoft),
                     const SizedBox(width: 4),
                     Text(label,
-                        style: const TextStyle(
-                            color: LostChrome.ice,
+                        style: TextStyle(
+                            color: Aero.c.inkSoft,
                             fontSize: 11,
                             fontWeight: FontWeight.w900)),
                   ]),
@@ -931,7 +941,7 @@ class _NamSlab extends StatelessWidget {
 
   Widget _ear() => Container(
         width: 14,
-        color: const Color(0x33a9eaff),
+        color: Aero.c.inkSoft.withAlpha(0x33),
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -940,8 +950,8 @@ class _NamSlab extends StatelessWidget {
               Container(
                 width: 6,
                 height: 6,
-                decoration: const BoxDecoration(
-                    color: LostChrome.ice, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                    color: Aero.c.inkSoft, shape: BoxShape.circle),
               ),
           ],
         ),
@@ -961,10 +971,10 @@ class _NamSlab extends StatelessWidget {
                 height: 12,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: active ? LostChrome.lime : const Color(0xff31507a),
-                  border: Border.all(color: const Color(0x66effbff)),
+                  color: active ? Aero.c.highlight : Aero.c.line,
+                  border: Border.all(color: Aero.c.ink.withAlpha(0x66)),
                   boxShadow: active
-                      ? const [BoxShadow(color: LostChrome.lime, blurRadius: 8)]
+                      ? [BoxShadow(color: Aero.c.highlight, blurRadius: 8)]
                       : null,
                 ),
               ),
@@ -1014,14 +1024,14 @@ class _NamSlab extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: active
-                    ? const [Color(0xff1c3f73), Color(0xff0d2450)]
-                    : const [Color(0xff142c52), Color(0xff0a1a3a)],
+                    ? [Aero.c.surfaceHigh, Aero.c.surfaceAlt]
+                    : [Aero.c.surfaceAlt, Aero.c.surface],
               ),
               border: Border.all(
-                  color: selected ? LostChrome.lime : const Color(0xffbff3ff),
+                  color: selected ? Aero.c.highlight : Aero.c.inkSoft,
                   width: selected ? 3 : 1.4),
               boxShadow: selected
-                  ? const [BoxShadow(color: Color(0x88c9ff68), blurRadius: 14)]
+                  ? [BoxShadow(color: Aero.c.highlight.withAlpha(0x88), blurRadius: 14)]
                   : null,
             ),
             child: Row(
@@ -1138,9 +1148,9 @@ class _CaptureLcdState extends State<_CaptureLcd> {
             height: 22,
             padding: const EdgeInsets.symmetric(horizontal: 6),
             decoration: BoxDecoration(
-              color: const Color(0xff021022),
+              color: Aero.c.screen,
               borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: const Color(0xff0a3a6a)),
+              border: Border.all(color: Aero.c.lineStrong),
             ),
             alignment: Alignment.centerLeft,
             child: SingleChildScrollView(
@@ -1149,13 +1159,13 @@ class _CaptureLcdState extends State<_CaptureLcd> {
               child: Text(lcdName(widget.name),
                   maxLines: 1,
                   softWrap: false,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontFamily: 'monospace',
-                      fontFamilyFallback: ['Courier New', 'Courier'],
+                      fontFamilyFallback: const ['Courier New', 'Courier'],
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: .4,
-                      color: Color(0xff8dfcff))),
+                      color: Aero.c.onScreen)),
             ),
           ),
         ),
@@ -1231,8 +1241,8 @@ class _GrabBarState extends State<GrabBar> {
   @override
   Widget build(BuildContext context) {
     final color = _hover || _dragging
-        ? LostChrome.lime
-        : LostChrome.ice.withValues(alpha: .55);
+        ? Aero.c.highlight
+        : Aero.c.inkSoft.withValues(alpha: .55);
     final vertical = widget.vertical;
     return MouseRegion(
       cursor: vertical

@@ -34,10 +34,10 @@ const harmonizerIntervalNames = [
 ];
 const scaleMaxFret = 24;
 const _scaleStringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
-const _groupColors = [
-  Color(0xffc9ff68),
-  Color(0xff29b9ff),
-  Color(0xffffb347),
+final _groupColors = [
+  Aero.c.highlight,
+  Aero.c.accent,
+  Aero.c.warning,
   Color(0xffff6fae),
   Color(0xffb38cff),
 ];
@@ -582,12 +582,12 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
         }
       case ScaleView.navigate:
         if (_neck.pairAt(_position, _pair) case final notes?) {
-          mark(notes, LostChrome.lime);
+          mark(notes, Aero.c.highlight);
         }
       case ScaleView.shred:
         final notes = buildShredPattern(_neck, _pattern, _shape) ?? const [];
         for (final n in notes) {
-          marks[(n.string, n.fret)] = LostChrome.electric;
+          marks[(n.string, n.fret)] = Aero.c.accent;
         }
     }
     return marks;
@@ -659,7 +659,7 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
   Widget _caption(String text) => Padding(
         padding: const EdgeInsets.only(top: 6),
         child: Text(text,
-            style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+            style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
       );
 
   List<Widget> _viewControls() {
@@ -792,7 +792,7 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
               DropdownButton<int>(
                 value: _neck.root,
                 isDense: true,
-                dropdownColor: const Color(0xff0b2a5a),
+                dropdownColor: Aero.c.surfaceAlt,
                 items: [
                   for (var i = 0; i < 12; i++)
                     DropdownMenuItem(
@@ -861,11 +861,11 @@ class _ScaleWorkspaceState extends State<ScaleWorkspace> {
           }),
           const SizedBox(height: 4),
           ..._viewControls(),
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 10),
             child: Text(
                 'After Lukas Kocka: "Music Theory for METAL" (groups) and "2x the SPEED of your Pentatonic" (shred patterns).',
-                style: TextStyle(color: Color(0xff7fa9c9), fontSize: 10)),
+                style: TextStyle(color: Aero.c.inkMuted, fontSize: 10)),
           ),
         ],
       );
@@ -890,7 +890,7 @@ class PentatonicFretboardPainter extends CustomPainter {
         fret == 0 ? left + openWidth / 2 : nut + (fret - .5) * fretWidth;
     double y(int string) => top + (5 - string) * gap;
 
-    final inlay = Paint()..color = LostChrome.ice.withValues(alpha: .14);
+    final inlay = Paint()..color = Aero.c.inkSoft.withValues(alpha: .14);
     for (final f in [3, 5, 7, 9, 15, 17, 19, 21]) {
       canvas.drawCircle(Offset(x(f), top + 2.5 * gap), 4, inlay);
     }
@@ -899,7 +899,7 @@ class PentatonicFretboardPainter extends CustomPainter {
       canvas.drawCircle(Offset(x(f), top + 3.5 * gap), 4, inlay);
     }
     final fretPaint = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .35)
+      ..color = Aero.c.inkSoft.withValues(alpha: .35)
       ..strokeWidth = 1;
     for (var f = 1; f <= scaleMaxFret; f++) {
       final fx = nut + f * fretWidth;
@@ -909,14 +909,14 @@ class PentatonicFretboardPainter extends CustomPainter {
         Offset(nut, top),
         Offset(nut, top + 5 * gap),
         Paint()
-          ..color = LostChrome.pearl
+          ..color = Aero.c.ink
           ..strokeWidth = 3);
     for (var s = 0; s < 6; s++) {
       canvas.drawLine(
           Offset(left, y(s)),
           Offset(size.width - right, y(s)),
           Paint()
-            ..color = LostChrome.ice.withValues(alpha: .6)
+            ..color = Aero.c.inkSoft.withValues(alpha: .6)
             ..strokeWidth = 1 + (5 - s) * .25);
     }
     void text(String value, Offset centre, Color color, double fontSize) {
@@ -935,7 +935,7 @@ class PentatonicFretboardPainter extends CustomPainter {
 
     for (final f in [3, 5, 7, 9, 12, 15, 17, 19, 21, 24]) {
       text('$f', Offset(x(f), size.height - 7),
-          LostChrome.ice.withValues(alpha: .6), 9);
+          Aero.c.inkSoft.withValues(alpha: .6), 9);
     }
     final radius = math.min(fretWidth, gap) * .42;
     for (final note in neck.allNotes) {
@@ -944,8 +944,8 @@ class PentatonicFretboardPainter extends CustomPainter {
       final label = neck.label(note, noteNames: noteNames);
       if (color == null) {
         canvas.drawCircle(centre, radius * .7,
-            Paint()..color = LostChrome.ice.withValues(alpha: .12));
-        text(label, centre, LostChrome.ice.withValues(alpha: .4), radius * .7);
+            Paint()..color = Aero.c.inkSoft.withValues(alpha: .12));
+        text(label, centre, Aero.c.inkSoft.withValues(alpha: .4), radius * .7);
         continue;
       }
       canvas.drawCircle(centre, radius, Paint()..color = color);
@@ -956,9 +956,9 @@ class PentatonicFretboardPainter extends CustomPainter {
             Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = 2
-              ..color = LostChrome.pearl);
+              ..color = Aero.c.ink);
       }
-      text(label, centre, LostChrome.midnight, radius * .85);
+      text(label, centre, Aero.c.canvas, radius * .85);
     }
   }
 
@@ -984,7 +984,7 @@ class ShredTabPainter extends CustomPainter {
     final gap = (size.height - lineTop - 10) / 5;
     double y(int string) => lineTop + (5 - string) * gap;
     final line = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .45)
+      ..color = Aero.c.inkSoft.withValues(alpha: .45)
       ..strokeWidth = 1;
     for (var s = 0; s < 6; s++) {
       canvas.drawLine(
@@ -1005,7 +1005,7 @@ class ShredTabPainter extends CustomPainter {
     }
 
     final stroke = Paint()
-      ..color = LostChrome.lime
+      ..color = Aero.c.highlight
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6;
     for (var i = 0; i < notes.length; i++) {
@@ -1016,7 +1016,7 @@ class ShredTabPainter extends CustomPainter {
             Offset(cx - step / 2, lineTop - 4),
             Offset(cx - step / 2, y(0) + 4),
             Paint()
-              ..color = LostChrome.electric.withValues(alpha: .35)
+              ..color = Aero.c.accent.withValues(alpha: .35)
               ..strokeWidth = 1);
       }
       if (note.stroke == 'D') {
@@ -1036,13 +1036,13 @@ class ShredTabPainter extends CustomPainter {
             stroke);
       }
       if (note.technique != null) {
-        text(note.technique!, Offset(cx, 28), LostChrome.electric, 10);
+        text(note.technique!, Offset(cx, 28), Aero.c.accent, 10);
       }
       final centre = Offset(cx, y(note.string));
       canvas.drawRect(Rect.fromCenter(center: centre, width: 20, height: 12),
-          Paint()..color = LostChrome.midnight);
+          Paint()..color = Aero.c.canvas);
       text('${note.fret}', centre,
-          note.degree == 0 ? LostChrome.lime : LostChrome.pearl, 11);
+          note.degree == 0 ? Aero.c.highlight : Aero.c.ink, 11);
     }
   }
 

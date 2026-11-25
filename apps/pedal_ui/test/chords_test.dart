@@ -243,11 +243,11 @@ void main() {
                 data: ThemeData.dark().copyWith(
                     textTheme:
                         ThemeData.dark().textTheme.apply(fontFamily: 'Arial'),
-                    colorScheme: const ColorScheme.dark(
-                        primary: LostChrome.ice, secondary: LostChrome.lime)),
+                    colorScheme: ColorScheme.dark(
+                        primary: Aero.c.inkSoft, secondary: Aero.c.highlight)),
                 child: DefaultTextStyle(
-                    style: const TextStyle(
-                        fontFamily: 'Arial', color: LostChrome.pearl),
+                    style: TextStyle(
+                        fontFamily: 'Arial', color: Aero.c.ink),
                     child: ChordWorkspace(
                         catalog: _ChordsCatalog(),
                         client: _ChordClient(),

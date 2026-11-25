@@ -214,20 +214,20 @@ class _PatchCanvasState extends State<PatchCanvas> {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: output
-                ? (active ? LostChrome.lime : LostChrome.ice)
-                : LostChrome.midnight,
+                ? (active ? Aero.c.highlight : Aero.c.inkSoft)
+                : Aero.c.canvas,
             border: Border.all(
-                color: active ? LostChrome.lime : LostChrome.ice, width: 2.5),
+                color: active ? Aero.c.highlight : Aero.c.inkSoft, width: 2.5),
           ),
         ));
     if (output) {
       return Draggable<int>(
         key: ValueKey('patch-output-$id'),
         data: id,
-        feedback: const Material(
+        feedback: Material(
             color: Colors.transparent,
             child: Icon(Icons.radio_button_checked,
-                color: LostChrome.lime, size: 32)),
+                color: Aero.c.highlight, size: 32)),
         onDragStarted: () => setState(() => _connecting = id),
         onDragUpdate: (details) =>
             setState(() => _pointer = world(details.globalPosition)),
@@ -264,7 +264,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
                 decoration: BoxDecoration(
                     color: candidates.isEmpty
                         ? Colors.transparent
-                        : LostChrome.cobalt,
+                        : Aero.c.accentDeep,
                     borderRadius: BorderRadius.circular(20)),
                 child: icon),
           )),
@@ -285,13 +285,13 @@ class _PatchCanvasState extends State<PatchCanvas> {
       child: Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14),
-          color: const Color(0xff0d2a55),
+          color: Aero.c.surfaceAlt,
           border: Border.all(
               color:
-                  selected ? LostChrome.lime : face.color.withValues(alpha: .9),
+                  selected ? Aero.c.highlight : face.color.withValues(alpha: .9),
               width: selected ? 2.5 : 1.5),
           boxShadow: selected
-              ? const [BoxShadow(color: Color(0x66c9ff68), blurRadius: 14)]
+              ? [BoxShadow(color: Aero.c.highlight.withAlpha(0x66), blurRadius: 14)]
               : null,
         ),
         child: Row(children: [
@@ -307,8 +307,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
                       child: Text(face.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: LostChrome.pearl,
+                          style: TextStyle(
+                              color: Aero.c.ink,
                               fontWeight: FontWeight.w900,
                               fontSize: 13,
                               letterSpacing: .6)),
@@ -319,11 +319,11 @@ class _PatchCanvasState extends State<PatchCanvas> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 5, vertical: 1),
                         decoration: BoxDecoration(
-                            color: LostChrome.lime,
+                            color: Aero.c.highlight,
                             borderRadius: BorderRadius.circular(8)),
                         child: Text('#${face.number}',
-                            style: const TextStyle(
-                                color: LostChrome.navy,
+                            style: TextStyle(
+                                color: Aero.c.surface,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w900)),
                       ),
@@ -334,8 +334,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
                     Text(face.summary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: LostChrome.ice, fontSize: 10.5)),
+                        style: TextStyle(
+                            color: Aero.c.inkSoft, fontSize: 10.5)),
                   ],
                 ]),
           ),
@@ -347,9 +347,9 @@ class _PatchCanvasState extends State<PatchCanvas> {
                 height: 9,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: face.on ? LostChrome.lime : const Color(0xff27405f),
+                  color: face.on ? Aero.c.highlight : Aero.c.surfaceAlt,
                   boxShadow: face.on
-                      ? const [BoxShadow(color: LostChrome.lime, blurRadius: 6)]
+                      ? [BoxShadow(color: Aero.c.highlight, blurRadius: 6)]
                       : null,
                 ),
               ),
@@ -498,7 +498,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
                 _connecting == null
                     ? 'Drag a node to move it • drag from an output dot to an input to connect • tap a node to edit'
                     : 'Choose an input socket',
-                style: const TextStyle(color: LostChrome.ice, fontSize: 12))),
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 12))),
         if (_connecting != null)
           IconButton(
               tooltip: 'Cancel connection',
@@ -512,7 +512,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
           child: ClipRRect(
               borderRadius: BorderRadius.circular(16),
               child: ColoredBox(
-                color: LostChrome.midnight,
+                color: Aero.c.canvas,
                 child: InteractiveViewer(
                   key: _viewport,
                   transformationController: _view,
@@ -556,7 +556,7 @@ class _PatchCablePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = LostChrome.electric
+      ..color = Aero.c.accent
       ..strokeWidth = 3
       ..style = PaintingStyle.stroke;
     void cable(Offset start, Offset end) {
@@ -570,7 +570,7 @@ class _PatchCablePainter extends CustomPainter {
     }
 
     final outline = Paint()
-      ..color = LostChrome.midnight
+      ..color = Aero.c.canvas
       ..strokeWidth = 7
       ..style = PaintingStyle.stroke;
     for (final route in routes) {
@@ -579,7 +579,7 @@ class _PatchCablePainter extends CustomPainter {
     }
     final from = positions[connecting];
     if (from != null && pointer != null) {
-      paint.color = LostChrome.lime;
+      paint.color = Aero.c.highlight;
       cable(from + patchOutputAnchor, pointer!);
     }
   }

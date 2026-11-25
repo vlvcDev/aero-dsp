@@ -482,7 +482,7 @@ class _ToneBrowserState extends State<ToneBrowser> {
         label: Text(label,
             style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
         selected: selected,
-        selectedColor: LostChrome.ocean,
+        selectedColor: Aero.c.surfaceHigh,
         visualDensity: VisualDensity.compact,
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         labelPadding: const EdgeInsets.symmetric(horizontal: 2),
@@ -531,13 +531,13 @@ class _ToneBrowserState extends State<ToneBrowser> {
   Widget _scaffold(
       BuildContext context, List<(String, String)> gears, bool paged) {
     return Scaffold(
-      backgroundColor: LostChrome.midnight,
+      backgroundColor: Aero.c.canvas,
       body: DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [LostChrome.navy, LostChrome.midnight],
+            colors: [Aero.c.surface, Aero.c.canvas],
           ),
         ),
         child: SafeArea(
@@ -690,7 +690,7 @@ class _ToneBrowserState extends State<ToneBrowser> {
 
   Widget _paginator() => Container(
         height: 40,
-        color: LostChrome.glass.withValues(alpha: .6),
+        color: Aero.c.surfaceAlt.withValues(alpha: .6),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -807,7 +807,7 @@ class _ToneBrowserState extends State<ToneBrowser> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 32, color: LostChrome.ice),
+              Icon(icon, size: 32, color: Aero.c.inkSoft),
               const SizedBox(height: 8),
               Text(text, textAlign: TextAlign.center),
               if (action != null) ...[
@@ -854,8 +854,8 @@ class _ToneTile extends StatelessWidget {
     Widget thumb = Container(
       width: 56,
       height: 56,
-      color: LostChrome.glass,
-      child: Icon(_gearIcon(item.gear), color: LostChrome.ice, size: 28),
+      color: Aero.c.surfaceAlt,
+      child: Icon(_gearIcon(item.gear), color: Aero.c.inkSoft, size: 28),
     );
     if (image != null) {
       thumb = Image.network(
@@ -873,12 +873,12 @@ class _ToneTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
               color: playing
-                  ? LostChrome.lime
-                  : LostChrome.ice.withValues(alpha: .5)),
-          gradient: const LinearGradient(
+                  ? Aero.c.highlight
+                  : Aero.c.inkSoft.withValues(alpha: .5)),
+          gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xff22649a), Color(0xff102c53), Color(0xff081a36)],
+            colors: [Aero.c.line, Aero.c.surfaceAlt, Aero.c.surface],
           ),
         ),
         child: InkWell(
@@ -908,22 +908,22 @@ class _ToneTile extends StatelessWidget {
                           physics: const NeverScrollableScrollPhysics(),
                           child: Row(children: [
                             if (playing) ...[
-                              const _CaptureBadge(
+                              _CaptureBadge(
                                   label: 'NOW PLAYING',
-                                  color: LostChrome.lime,
+                                  color: Aero.c.highlight,
                                   tooltip: 'Loaded in this slot'),
                               const SizedBox(width: 4),
                             ],
                             if (gear != null) ...[
                               _CaptureBadge(
                                   label: gear,
-                                  color: LostChrome.ice,
+                                  color: Aero.c.inkSoft,
                                   tooltip: 'Gear type'),
                               const SizedBox(width: 4),
                             ],
                             _CaptureBadge(
                                 label: item.isIr ? 'IR' : 'NAM',
-                                color: LostChrome.electric,
+                                color: Aero.c.accent,
                                 tooltip: item.isIr
                                     ? 'Impulse response'
                                     : 'Neural amp model'),
@@ -937,9 +937,9 @@ class _ToneTile extends StatelessWidget {
                             ],
                             if (card?.localPath != null) ...[
                               const SizedBox(width: 4),
-                              const _CaptureBadge(
+                              _CaptureBadge(
                                   label: 'IN LIBRARY',
-                                  color: LostChrome.lime,
+                                  color: Aero.c.highlight,
                                   tooltip: 'Already downloaded'),
                             ],
                           ]),
@@ -952,16 +952,16 @@ class _ToneTile extends StatelessWidget {
                             child: Text(meta,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    color: LostChrome.ice, fontSize: 11)),
+                                style: TextStyle(
+                                    color: Aero.c.inkSoft, fontSize: 11)),
                           ),
                           if (card?.verified ?? false)
-                            const Padding(
+                            Padding(
                               padding: EdgeInsets.only(left: 3),
                               child: Tooltip(
                                 message: 'Verified creator',
                                 child: Icon(Icons.verified,
-                                    size: 12, color: LostChrome.electric),
+                                    size: 12, color: Aero.c.accent),
                               ),
                             ),
                         ]),
@@ -985,7 +985,7 @@ class _ToneTile extends StatelessWidget {
                     icon: Icon(
                       favorite == true ? Icons.star : Icons.star_outline,
                       color:
-                          favorite == true ? LostChrome.lime : LostChrome.ice,
+                          favorite == true ? Aero.c.highlight : Aero.c.inkSoft,
                     ),
                   ),
               ],
@@ -1068,13 +1068,13 @@ class _DeviceSignInState extends State<_DeviceSignIn> {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: LostChrome.glass,
+        color: Aero.c.surfaceAlt,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: LostChrome.electric.withValues(alpha: .6)),
+        border: Border.all(color: Aero.c.accent.withValues(alpha: .6)),
       ),
       child: auth == null
           ? Row(children: [
-              const Icon(Icons.login, color: LostChrome.ice),
+              Icon(Icons.login, color: Aero.c.inkSoft),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -1097,8 +1097,8 @@ class _DeviceSignInState extends State<_DeviceSignIn> {
                         style: TextStyle(fontSize: 11)),
                     SelectableText(
                       auth.verificationUri,
-                      style: const TextStyle(
-                          color: LostChrome.electric,
+                      style: TextStyle(
+                          color: Aero.c.accent,
                           fontWeight: FontWeight.w800,
                           fontSize: 12),
                     ),
@@ -1107,11 +1107,11 @@ class _DeviceSignInState extends State<_DeviceSignIn> {
               ),
               SelectableText(
                 auth.userCode,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 3,
-                    color: LostChrome.lime),
+                    color: Aero.c.highlight),
               ),
               IconButton(
                 tooltip: 'Copy code',

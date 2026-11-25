@@ -67,15 +67,15 @@ class _PhraseTabPainter extends CustomPainter {
     for (var s = 0; s < 6; s++) {
       final y = 40.0 + (5 - s) * 25;
       canvas.drawLine(Offset(30, y), Offset(size.width, y),
-          Paint()..color = LostChrome.ice.withValues(alpha: .45));
-      label(canvas, names[s], Offset(7, y - 8), LostChrome.ice);
+          Paint()..color = Aero.c.inkSoft.withValues(alpha: .45));
+      label(canvas, names[s], Offset(7, y - 8), Aero.c.inkSoft);
     }
     for (var tick = 0.0; tick < total; tick += ppq) {
       final x = 40 + tick * scale;
       canvas.drawLine(Offset(x, 25), Offset(x, 175),
-          Paint()..color = LostChrome.ice.withValues(alpha: .15));
+          Paint()..color = Aero.c.inkSoft.withValues(alpha: .15));
       label(
-          canvas, '${(tick / ppq).round() + 1}', Offset(x, 4), LostChrome.ice);
+          canvas, '${(tick / ppq).round() + 1}', Offset(x, 4), Aero.c.inkSoft);
     }
     for (final n in phrase['notes'] as List) {
       final x = 40 + (n['tick'] as num) * scale;
@@ -86,10 +86,10 @@ class _PhraseTabPainter extends CustomPainter {
               Rect.fromLTWH(x, y - 9, width, 18), const Radius.circular(4)),
           Paint()
             ..color = (n['articulation'] == 'muted'
-                    ? LostChrome.lime
-                    : LostChrome.electric)
+                    ? Aero.c.highlight
+                    : Aero.c.accent)
                 .withValues(alpha: .4));
-      label(canvas, '${n['fret']}', Offset(x + 2, y - 8), LostChrome.pearl);
+      label(canvas, '${n['fret']}', Offset(x + 2, y - 8), Aero.c.ink);
     }
   }
 

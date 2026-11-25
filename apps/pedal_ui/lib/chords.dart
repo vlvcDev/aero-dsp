@@ -494,13 +494,13 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
           if ((_phrase!['outside_key'] as List).isNotEmpty)
             Text(
                 'Outside selected key: ${(_phrase!['outside_key'] as List).join(', ')}. Kept as intentional color; not removed.',
-                style: const TextStyle(color: LostChrome.lime)),
+                style: TextStyle(color: Aero.c.highlight)),
           GuitarPhraseTab(_phrase!),
         ] else if (_phrase != null)
           const Text('Phrase changed — show the tab or play to update it.'),
-        const Text(
+        Text(
             'Tab bars show actual note lengths; gaps are rests. Offbeats skip alternating placements. Muted bass is a synthesized approximation. Save progression keeps patterns and section context.',
-            style: TextStyle(color: LostChrome.ice, fontSize: 12)),
+            style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
       ]));
 
   Future<void> _vary(String action, String title) async {
@@ -613,7 +613,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                               ])),
                     if (problem != null)
                       Text(problem!,
-                          style: const TextStyle(color: LostChrome.ice)),
+                          style: TextStyle(color: Aero.c.inkSoft)),
                     SizedBox(
                         height: 4,
                         child:
@@ -836,19 +836,19 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: LostChrome.ice.withValues(alpha: .75)),
-          gradient: const LinearGradient(
+          border: Border.all(color: Aero.c.inkSoft.withValues(alpha: .75)),
+          gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                Color(0xff226fa1),
-                Color(0xff10365f),
-                Color(0xff081b3f)
+                Aero.c.lineStrong,
+                Aero.c.surfaceAlt,
+                Aero.c.surface
               ])),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text(title,
-            style: const TextStyle(
-                color: LostChrome.ice,
+            style: TextStyle(
+                color: Aero.c.inkSoft,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.2)),
         const SizedBox(height: 12),
@@ -911,7 +911,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
               style:
                   const TextStyle(fontSize: 32, fontWeight: FontWeight.w900)),
           Text(chord.notes.join(' • '),
-              style: const TextStyle(color: LostChrome.ice)),
+              style: TextStyle(color: Aero.c.inkSoft)),
           const SizedBox(height: 8),
           Semantics(
               label:
@@ -920,11 +920,11 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                   width: 280,
                   height: 265,
                   child: CustomPaint(painter: ChordShapePainter(shape)))),
-          Text(shape['name'], style: const TextStyle(color: LostChrome.ice)),
-          const Text(
+          Text(shape['name'], style: TextStyle(color: Aero.c.inkSoft)),
+          Text(
               'Standard tuning • low E on left • × muted • ○ open\nNumbers = fingers (1 index → 4 little); repeated fingers form a barre.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: LostChrome.ice, fontSize: 12)),
+              style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
           Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
             IconButton(
                 tooltip: 'Previous shape',
@@ -1046,9 +1046,9 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
               Text('$_bpm BPM',
                   style: const TextStyle(fontWeight: FontWeight.w800)),
             ]),
-            const Text(
+            Text(
                 'Changing tonal center transposes the progression. Tap a chord to edit its shape.',
-                style: TextStyle(color: LostChrome.ice, fontSize: 12)),
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
             const SizedBox(height: 8),
             if (_steps.isEmpty)
               const Padding(
@@ -1058,13 +1058,13 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (var i = 0; i < _steps.length; i++)
                 ActionChip(
-                    backgroundColor: _playStep == i ? LostChrome.ocean : null,
+                    backgroundColor: _playStep == i ? Aero.c.surfaceHigh : null,
                     side: BorderSide(
                         color: _selected == i ||
                                 _playStep == i ||
                                 _variationSelection.contains(i)
-                            ? LostChrome.lime
-                            : LostChrome.ice),
+                            ? Aero.c.highlight
+                            : Aero.c.inkSoft),
                     label: Text(
                         '${i + 1}. ${_chords[_steps[i]['chord']]!.label} • ${_steps[i]['beats']} beats'),
                     onPressed: _locked
@@ -1220,11 +1220,11 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
               Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: Text('$_source • $_description',
-                      style: const TextStyle(color: LostChrome.ice))),
+                      style: TextStyle(color: Aero.c.inkSoft))),
             const SizedBox(height: 8),
-            const Text(
+            Text(
                 'Synthesized reference through your configured engine output—not a guitar simulation.',
-                style: TextStyle(fontSize: 12, color: LostChrome.ice)),
+                style: TextStyle(fontSize: 12, color: Aero.c.inkSoft)),
           ])),
       _phraseTools(),
       _panel(
@@ -1268,9 +1268,9 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                 ],
                 onChanged:
                     _locked ? null : (v) => setState(() => _voicing = v!)),
-            const Text(
+            Text(
                 'A preference, not a restriction. Shapes remain editable.',
-                style: TextStyle(fontSize: 12, color: LostChrome.ice)),
+                style: TextStyle(fontSize: 12, color: Aero.c.inkSoft)),
             const SizedBox(height: 8),
             Wrap(spacing: 8, children: [
               FilledButton.tonal(
@@ -1285,7 +1285,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                 _ai
                     ? 'Ask AI sends your prompt, tonal center, shape preference and relevant local musical recipes to OpenAI. No recordings are sent.'
                     : 'AI unavailable: configure PEDAL_OPENAI_API_KEY and restart the catalog.',
-                style: const TextStyle(fontSize: 12, color: LostChrome.ice)),
+                style: TextStyle(fontSize: 12, color: Aero.c.inkSoft)),
             for (final p in _suggestions)
               ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1357,7 +1357,7 @@ class _ChordWorkspaceState extends State<ChordWorkspace> {
                     Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Text(_error!,
-                            style: const TextStyle(color: Color(0xffffbccb)))),
+                            style: TextStyle(color: Aero.c.danger))),
                   LayoutBuilder(
                       builder: (context, size) => size.maxWidth >= 760
                           ? Row(
@@ -1387,7 +1387,8 @@ class ChordShapePainter extends CustomPainter {
     const left = 38.0, top = 44.0, gap = 38.0;
     final dx = (size.width - 65) / 5;
     void label(String text, double x, double y,
-        {Color color = LostChrome.ice, double font = 15}) {
+        {Color? color, double font = 15}) {
+      color ??= Aero.c.inkSoft;
       final painter = TextPainter(
           text: TextSpan(
               text: text,
@@ -1407,7 +1408,7 @@ class ChordShapePainter extends CustomPainter {
           Offset(left, top + f * gap),
           Offset(left + 5 * dx, top + f * gap),
           Paint()
-            ..color = LostChrome.ice
+            ..color = Aero.c.inkSoft
             ..strokeWidth = f == 0 && start == 1 ? 5 : 1.2);
       if (f < 5) label('${start + f}', 16, top + (f + .5) * gap, font: 12);
     }
@@ -1423,7 +1424,7 @@ class ChordShapePainter extends CustomPainter {
             Offset(left + positions.first * dx, y),
             Offset(left + positions.last * dx, y),
             Paint()
-              ..color = LostChrome.lime.withValues(alpha: .6)
+              ..color = Aero.c.highlight.withValues(alpha: .6)
               ..strokeWidth = 18
               ..strokeCap = StrokeCap.round);
       }
@@ -1434,7 +1435,7 @@ class ChordShapePainter extends CustomPainter {
           Offset(x, top),
           Offset(x, top + 5 * gap),
           Paint()
-            ..color = LostChrome.ice
+            ..color = Aero.c.inkSoft
             ..strokeWidth = 1.6 - s * .15);
       label(['E', 'A', 'D', 'G', 'B', 'e'][s], x, top + 5 * gap + 18, font: 12);
       if (frets[s] <= 0) {
@@ -1442,8 +1443,8 @@ class ChordShapePainter extends CustomPainter {
         continue;
       }
       final y = top + (frets[s] - start + .5) * gap;
-      canvas.drawCircle(Offset(x, y), 13, Paint()..color = LostChrome.lime);
-      label('${fingers[s]}', x, y, color: LostChrome.midnight);
+      canvas.drawCircle(Offset(x, y), 13, Paint()..color = Aero.c.highlight);
+      label('${fingers[s]}', x, y, color: Aero.c.canvas);
     }
   }
 

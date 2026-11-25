@@ -33,7 +33,7 @@ class HelpButton extends StatelessWidget {
         constraints: const BoxConstraints.tightFor(width: 30, height: 20),
         padding: EdgeInsets.zero,
         iconSize: 18,
-        color: color ?? LostChrome.ice,
+        color: color ?? Aero.c.inkSoft,
         icon: const Icon(Icons.help_outline),
         onPressed: () => showHelp(context, topic),
       );
@@ -52,26 +52,26 @@ class _HelpDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const heading = TextStyle(
-        color: LostChrome.lime,
+    final heading = TextStyle(
+        color: Aero.c.highlight,
         fontWeight: FontWeight.w900,
         fontSize: 12,
         letterSpacing: 1.1);
-    const body =
-        TextStyle(color: Color(0xffd9f4ff), fontSize: 14, height: 1.35);
+    final body =
+        TextStyle(color: Aero.c.ink, fontSize: 14, height: 1.35);
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      backgroundColor: const Color(0xf00b2552),
+      backgroundColor: Aero.c.surfaceAlt.withAlpha(0xf0),
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: LostChrome.ice)),
+          side: BorderSide(color: Aero.c.inkSoft)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
             child: Row(children: [
-              const Icon(Icons.help_outline, color: LostChrome.lime, size: 20),
+              Icon(Icons.help_outline, color: Aero.c.highlight, size: 20),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(topic.title,
@@ -96,15 +96,15 @@ class _HelpDialog extends StatelessWidget {
                   Text(topic.summary, style: body),
                   if (topic.controls.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    const Text('CONTROLS', style: heading),
+                    Text('CONTROLS', style: heading),
                     for (final (label, text) in topic.controls)
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
                         child: Text.rich(TextSpan(style: body, children: [
                           TextSpan(
                               text: '$label  ',
-                              style: const TextStyle(
-                                  color: LostChrome.pearl,
+                              style: TextStyle(
+                                  color: Aero.c.ink,
                                   fontWeight: FontWeight.w900)),
                           TextSpan(text: text),
                         ])),
@@ -112,7 +112,7 @@ class _HelpDialog extends StatelessWidget {
                   ],
                   if (topic.tips.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    const Text('TIPS', style: heading),
+                    Text('TIPS', style: heading),
                     for (final tip in topic.tips)
                       Padding(
                         padding: const EdgeInsets.only(top: 6),

@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-const _pickerCell = Color(0xff0d2c5e);
-const _pickerPad = Color(0xff061b40);
+final _pickerCell = Aero.c.surfaceAlt;
+final _pickerPad = Aero.c.surface;
 
 double _snapDefinition(_ControlDefinition d, double actual) {
   if (d.divisions <= 0) return actual.clamp(d.minimum, d.maximum).toDouble();
@@ -152,8 +152,8 @@ class _DeckXYPadState extends State<_DeckXYPad> {
                     child: Text(
                       readout,
                       key: const ValueKey('deck-xy-readout'),
-                      style: const TextStyle(
-                        color: LostChrome.pearl,
+                      style: TextStyle(
+                        color: Aero.c.ink,
                         fontSize: 13,
                         fontWeight: FontWeight.w900,
                       ),
@@ -187,7 +187,7 @@ class _XYPadPainter extends CustomPainter {
       text: TextSpan(
         text: s,
         style: TextStyle(
-          color: LostChrome.ice.withValues(alpha: .7),
+          color: Aero.c.inkSoft.withValues(alpha: .7),
           fontSize: 9,
           fontWeight: FontWeight.w900,
         ),
@@ -203,7 +203,7 @@ class _XYPadPainter extends CustomPainter {
     canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)),
         Paint()..color = _pickerPad);
     final grid = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .12)
+      ..color = Aero.c.inkSoft.withValues(alpha: .12)
       ..strokeWidth = 1;
     for (var i = 1; i < 4; i++) {
       final f = i / 4;
@@ -216,8 +216,8 @@ class _XYPadPainter extends CustomPainter {
     _text(canvas, yLabel, const Offset(4, 3));
     final dot = Offset(px * size.width, (1 - py) * size.height);
     canvas.drawCircle(
-        dot, 11, Paint()..color = LostChrome.lime.withValues(alpha: .25));
-    canvas.drawCircle(dot, 5, Paint()..color = LostChrome.lime);
+        dot, 11, Paint()..color = Aero.c.highlight.withValues(alpha: .25));
+    canvas.drawCircle(dot, 5, Paint()..color = Aero.c.highlight);
   }
 
   @override
@@ -255,7 +255,7 @@ class _WavePreviewPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2
-          ..color = LostChrome.electric);
+          ..color = Aero.c.accent);
   }
 
   @override
@@ -378,7 +378,7 @@ class _DeckTapTimeState extends State<_DeckTapTime> {
         child: SizedBox(
           width: 24,
           height: 24,
-          child: Icon(icon, size: 16, color: LostChrome.ice),
+          child: Icon(icon, size: 16, color: Aero.c.inkSoft),
         ),
       );
 
@@ -400,16 +400,16 @@ class _DeckTapTimeState extends State<_DeckTapTime> {
             width: button,
             height: button,
             child: Material(
-              color: LostChrome.electric,
+              color: Aero.c.accent,
               shape: const CircleBorder(),
               child: InkWell(
                 key: const ValueKey('deck-tap'),
                 customBorder: const CircleBorder(),
                 onTap: _tap,
-                child: const Center(
+                child: Center(
                   child: Text('TAP',
                       style: TextStyle(
-                        color: LostChrome.navy,
+                        color: Aero.c.surface,
                         fontSize: 16,
                         fontWeight: FontWeight.w900,
                       )),
@@ -434,8 +434,8 @@ class _DeckTapTimeState extends State<_DeckTapTime> {
                     onVerticalDragEnd: free ? (_) => _dragEnd() : null,
                     child: Text(
                       '${ms.round()} ms',
-                      style: const TextStyle(
-                        color: LostChrome.pearl,
+                      style: TextStyle(
+                        color: Aero.c.ink,
                         fontSize: 28,
                         fontWeight: FontWeight.w900,
                       ),
@@ -450,8 +450,8 @@ class _DeckTapTimeState extends State<_DeckTapTime> {
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Text(
                           '${_bpm.round()} BPM',
-                          style: const TextStyle(
-                            color: LostChrome.ice,
+                          style: TextStyle(
+                            color: Aero.c.inkSoft,
                             fontSize: 12,
                             fontWeight: FontWeight.w900,
                           ),
@@ -544,14 +544,14 @@ class _DeckChoice extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 2),
                   decoration: BoxDecoration(
                     color: selected == _whites[w]
-                        ? LostChrome.lime
-                        : LostChrome.pearl,
+                        ? Aero.c.highlight
+                        : Aero.c.ink,
                     borderRadius:
                         const BorderRadius.vertical(bottom: Radius.circular(4)),
                   ),
                   child: Text(labels[_whites[w]],
-                      style: const TextStyle(
-                        color: LostChrome.navy,
+                      style: TextStyle(
+                        color: Aero.c.surface,
                         fontSize: 9,
                         fontWeight: FontWeight.w900,
                       )),
@@ -571,8 +571,8 @@ class _DeckChoice extends StatelessWidget {
                 child: Container(
                   decoration: BoxDecoration(
                     color:
-                        selected == e.key ? LostChrome.lime : LostChrome.navy,
-                    border: Border.all(color: LostChrome.midnight),
+                        selected == e.key ? Aero.c.highlight : Aero.c.surface,
+                    border: Border.all(color: Aero.c.canvas),
                     borderRadius:
                         const BorderRadius.vertical(bottom: Radius.circular(3)),
                   ),
@@ -613,8 +613,8 @@ class _DeckChoice extends StatelessWidget {
               alignment: Alignment.centerLeft,
               child: Text(
                 piano ? '${definition.label}  $current' : definition.label,
-                style: const TextStyle(
-                  color: LostChrome.ice,
+                style: TextStyle(
+                  color: Aero.c.inkSoft,
                   fontSize: 10,
                   fontWeight: FontWeight.w900,
                 ),

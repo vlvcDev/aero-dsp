@@ -135,7 +135,7 @@ class _DeckFaderState extends State<_DeckFader> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xff0d2c5e),
+        color: Aero.c.surfaceAlt,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
@@ -143,11 +143,11 @@ class _DeckFaderState extends State<_DeckFader> {
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(_d.label,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w900,
                     letterSpacing: .5,
-                    color: LostChrome.ice)),
+                    color: Aero.c.inkSoft)),
           ),
           const SizedBox(height: 4),
           Expanded(
@@ -187,10 +187,10 @@ class _DeckFaderState extends State<_DeckFader> {
                               child: Container(
                                 width: 6,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xff061b40),
+                                  color: Aero.c.surface,
                                   borderRadius: BorderRadius.circular(3),
                                   border: Border.all(
-                                      color: const Color(0xff3f7fb8)),
+                                      color: Aero.c.lineStrong),
                                 ),
                               ),
                             ),
@@ -200,7 +200,7 @@ class _DeckFaderState extends State<_DeckFader> {
                                 child: Container(
                                   width: _capW - 4,
                                   height: 1,
-                                  color: LostChrome.lime,
+                                  color: Aero.c.highlight,
                                 ),
                               ),
                             Positioned(
@@ -211,20 +211,20 @@ class _DeckFaderState extends State<_DeckFader> {
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(3),
                                   border: Border.all(
-                                      color: const Color(0xffbff3ff)),
-                                  gradient: const LinearGradient(
+                                      color: Aero.c.inkSoft),
+                                  gradient: LinearGradient(
                                     begin: Alignment.topCenter,
                                     end: Alignment.bottomCenter,
                                     colors: [
-                                      LostChrome.pearl,
-                                      Color(0xff7fc4ee),
+                                      Aero.c.ink,
+                                      Aero.c.inkMuted,
                                     ],
                                   ),
                                 ),
                                 child: Center(
                                   child: Container(
                                       height: 2,
-                                      color: const Color(0xff082456)),
+                                      color: Aero.c.surfaceAlt),
                                 ),
                               ),
                             ),
@@ -317,11 +317,11 @@ class _DeckBlendState extends State<_DeckBlend> {
         ? 0.0
         : ((_d.sliderValue(widget.value) - _lo) / (_hi - _lo)).clamp(0.0, 1.0);
     final (left, right) = _ends;
-    const small = TextStyle(
+    final small = TextStyle(
         fontSize: 9,
         fontWeight: FontWeight.w900,
         letterSpacing: .5,
-        color: LostChrome.ice);
+        color: Aero.c.inkSoft);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -371,14 +371,14 @@ class _DeckBlendState extends State<_DeckBlend> {
                         height: 10,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(5),
-                          color: _duck ? const Color(0xff061b40) : null,
+                          color: _duck ? Aero.c.surface : null,
                           gradient: _duck
                               ? null
-                              : const LinearGradient(colors: [
-                                  LostChrome.pearl,
-                                  LostChrome.electric,
+                              : LinearGradient(colors: [
+                                  Aero.c.ink,
+                                  Aero.c.accent,
                                 ]),
-                          border: Border.all(color: const Color(0xff3f7fb8)),
+                          border: Border.all(color: Aero.c.lineStrong),
                         ),
                       ),
                     ),
@@ -388,7 +388,7 @@ class _DeckBlendState extends State<_DeckBlend> {
                         width: _capW,
                         height: _capH,
                         decoration: BoxDecoration(
-                          color: LostChrome.lime,
+                          color: Aero.c.highlight,
                           borderRadius: BorderRadius.circular(4),
                           border: Border.all(color: Colors.white, width: 1.5),
                         ),
@@ -424,7 +424,7 @@ class _DeckBlendStack extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: const Color(0xff0d2c5e),
+          color: Aero.c.surfaceAlt,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Column(

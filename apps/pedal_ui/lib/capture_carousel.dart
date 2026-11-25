@@ -94,9 +94,9 @@ class _CaptureCarouselState extends State<CaptureCarousel> {
           child: Container(
             decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
-                gradient: const LinearGradient(
-                    colors: [LostChrome.ocean, LostChrome.navy]),
-                border: Border.all(color: LostChrome.ice)),
+                gradient: LinearGradient(
+                    colors: [Aero.c.surfaceHigh, Aero.c.surface]),
+                border: Border.all(color: Aero.c.inkSoft)),
             child: Row(children: [
               IconButton(
                   tooltip: 'Previous capture',
@@ -112,8 +112,8 @@ class _CaptureCarouselState extends State<CaptureCarousel> {
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: LostChrome.pearl,
+                          style: TextStyle(
+                              color: Aero.c.ink,
                               fontWeight: FontWeight.w700)))),
               IconButton(
                   tooltip: 'Next capture',
@@ -129,7 +129,7 @@ class _CaptureCarouselState extends State<CaptureCarousel> {
         Text(_error!,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Color(0xffffaabd))),
+            style: TextStyle(color: Aero.c.danger)),
     ]);
   }
 }

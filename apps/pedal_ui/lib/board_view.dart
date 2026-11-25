@@ -597,8 +597,8 @@ class _NodeParamsPanelState extends State<NodeParamsPanel> {
         children: [
           Row(children: [
             Text(widget.title,
-                style: const TextStyle(
-                    color: LostChrome.ice,
+                style: TextStyle(
+                    color: Aero.c.inkSoft,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 1.2)),
             const Spacer(),
@@ -685,13 +685,13 @@ class AdvancedToggle extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
-                color: value ? LostChrome.lime : const Color(0x22c9ff68),
-                border: Border.all(color: LostChrome.lime),
+                color: value ? Aero.c.highlight : Aero.c.highlight.withAlpha(0x22),
+                border: Border.all(color: Aero.c.highlight),
               ),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 Text('ADVANCED',
                     style: TextStyle(
-                        color: value ? LostChrome.navy : LostChrome.lime,
+                        color: value ? Aero.c.surface : Aero.c.highlight,
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.2)),
@@ -705,14 +705,14 @@ class AdvancedToggle extends StatelessWidget {
                   padding: const EdgeInsets.all(2),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(7),
-                    color: value ? LostChrome.navy : const Color(0x55000000),
+                    color: value ? Aero.c.surface : const Color(0x55000000),
                   ),
                   child: Container(
                     width: 10,
                     height: 10,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: value ? LostChrome.lime : LostChrome.ice,
+                      color: value ? Aero.c.highlight : Aero.c.inkSoft,
                     ),
                   ),
                 ),

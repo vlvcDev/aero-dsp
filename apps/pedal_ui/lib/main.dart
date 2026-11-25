@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 part 'capture_carousel.dart';
+part 'palette.dart';
 part 'practice_tabs.dart';
 part 'chords.dart';
 part 'phrase_tab.dart';
@@ -38,18 +39,11 @@ part 'tone_vocab.dart';
 
 const _windowChromeChannel = MethodChannel('aero_dsp/window_chrome');
 
-void main() => runApp(const PedalApp());
-
-abstract final class LostChrome {
-  static const midnight = Color(0xff030a1a);
-  static const navy = Color(0xff071b42);
-  static const ocean = Color(0xff083d86);
-  static const cobalt = Color(0xff126dc3);
-  static const electric = Color(0xff29b9ff);
-  static const ice = Color(0xffbceeff);
-  static const pearl = Color(0xffeffbff);
-  static const lime = Color(0xffc9ff68);
-  static const glass = Color(0xff102b5b);
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // The saved palette is needed for the first frame.
+  await PracticeMemory.instance.load();
+  runApp(const PedalApp());
 }
 
 /// The engine's clean-input pitch analyzer, shared by the tuner and every
@@ -336,7 +330,7 @@ Future<T?> showAeroControlBay<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close $title',
-    barrierColor: const Color(0xd9000617),
+    barrierColor: Aero.c.canvas.withAlpha(0xd9),
     transitionDuration: const Duration(milliseconds: 210),
     // Each bay gets its own messenger and scaffold so its snackbars appear
     // above the dimmed backdrop instead of on the board behind it. The
@@ -412,19 +406,19 @@ class _AeroControlBay extends StatelessWidget {
         color: Colors.transparent,
         child: Container(
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
+            gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xff1b65a4), Color(0xff0b2858), Color(0xff071735)],
+              colors: [Aero.c.line, Aero.c.surfaceAlt, Aero.c.surface],
             ),
             borderRadius: BorderRadius.circular(cartridge ? 28 : 24),
-            border: Border.all(color: LostChrome.ice, width: 1.4),
-            boxShadow: const [
+            border: Border.all(color: Aero.c.inkSoft, width: 1.4),
+            boxShadow: [
               BoxShadow(
-                  color: Color(0xaa00040f),
+                  color: Aero.c.canvas.withAlpha(0xaa),
                   blurRadius: 36,
                   offset: Offset(0, 18)),
-              BoxShadow(color: Color(0x7729b9ff), blurRadius: 18),
+              BoxShadow(color: Aero.c.accent.withAlpha(0x77), blurRadius: 18),
             ],
           ),
           child: Column(
@@ -435,15 +429,15 @@ class _AeroControlBay extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.vertical(
                       top: Radius.circular(cartridge ? 27 : 23)),
-                  gradient: const LinearGradient(
+                  gradient: LinearGradient(
                     colors: [
-                      Color(0xffc7f3ff),
-                      Color(0xff36b9f7),
-                      Color(0xff1660ad)
+                      Aero.c.inkSoft,
+                      Aero.c.accent,
+                      Aero.c.accentDeep
                     ],
                   ),
-                  border: const Border(
-                      bottom: BorderSide(color: Color(0xffbceeff), width: 1)),
+                  border: Border(
+                      bottom: BorderSide(color: Aero.c.inkSoft, width: 1)),
                 ),
                 child: Row(
                   children: [
@@ -451,18 +445,18 @@ class _AeroControlBay extends StatelessWidget {
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: LostChrome.navy.withValues(alpha: .7),
+                        color: Aero.c.surface.withValues(alpha: .7),
                         borderRadius: BorderRadius.circular(11),
-                        border: Border.all(
-                            color: LostChrome.pearl.withValues(alpha: .8)),
+                        border:
+                            Border.all(color: Aero.c.ink.withValues(alpha: .8)),
                       ),
-                      child: Icon(icon, color: LostChrome.pearl),
+                      child: Icon(icon, color: Aero.c.ink),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(title.toUpperCase(),
-                          style: const TextStyle(
-                              color: LostChrome.midnight,
+                          style: TextStyle(
+                              color: Aero.c.canvas,
                               fontWeight: FontWeight.w900,
                               fontSize: 17,
                               letterSpacing: 1.1)),
@@ -476,19 +470,20 @@ class _AeroControlBay extends StatelessWidget {
                           width: 36,
                           height: 36,
                           decoration: BoxDecoration(
-                            color: LostChrome.navy.withValues(alpha: .78),
+                            color: Aero.c.surface.withValues(alpha: .78),
                             borderRadius: BorderRadius.circular(11),
                             border: Border.all(
-                                color: LostChrome.pearl.withValues(alpha: .9)),
-                            boxShadow: const [
+                                color: Aero.c.ink.withValues(alpha: .9)),
+                            boxShadow: [
                               BoxShadow(
-                                  color: Color(0x55104a90), blurRadius: 6),
+                                  color: Aero.c.surfaceHigh.withAlpha(0x55),
+                                  blurRadius: 6),
                             ],
                           ),
-                          child: const Tooltip(
+                          child: Tooltip(
                             message: 'Close',
                             child: Icon(Icons.close_rounded,
-                                color: LostChrome.pearl, size: 22),
+                                color: Aero.c.ink, size: 22),
                           ),
                         ),
                       ),
@@ -518,51 +513,61 @@ class PedalApp extends StatelessWidget {
   final String? legacyDraftPath;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AeroPaletteScope(
+        child: ValueListenableBuilder<AeroPalette>(
+            valueListenable: Aero.palette,
+            builder: (context, palette, _) => _app(palette)),
+      );
+
+  Widget _app(AeroPalette palette) {
+    final light = palette.isLight;
     return MaterialApp(
       navigatorObservers: [aeroVisualRoutes],
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        colorScheme: const ColorScheme.dark(
-          primary: LostChrome.electric,
-          onPrimary: LostChrome.midnight,
-          secondary: LostChrome.ice,
-          onSecondary: LostChrome.midnight,
-          surface: LostChrome.glass,
-          onSurface: LostChrome.pearl,
-          error: Color(0xffff6c8c),
-          onError: LostChrome.midnight,
+        brightness: palette.brightness,
+        colorScheme:
+            (light ? const ColorScheme.light() : const ColorScheme.dark())
+                .copyWith(
+          primary: Aero.c.accent,
+          onPrimary: Aero.c.canvas,
+          secondary: Aero.c.inkSoft,
+          onSecondary: Aero.c.canvas,
+          surface: Aero.c.surfaceAlt,
+          onSurface: Aero.c.ink,
+          error: Aero.c.danger,
+          onError: Aero.c.canvas,
         ),
-        scaffoldBackgroundColor: LostChrome.midnight,
-        textTheme: ThemeData.dark().textTheme.apply(
-              bodyColor: LostChrome.pearl,
-              displayColor: LostChrome.pearl,
-              fontFamily: 'Arial',
-            ),
+        scaffoldBackgroundColor: Aero.c.canvas,
+        textTheme:
+            (light ? ThemeData.light() : ThemeData.dark()).textTheme.apply(
+                  bodyColor: Aero.c.ink,
+                  displayColor: Aero.c.ink,
+                  fontFamily: 'Arial',
+                ),
         // Every notice can be closed with an X.
         snackBarTheme: const SnackBarThemeData(showCloseIcon: true),
-        bottomSheetTheme: const BottomSheetThemeData(
-          backgroundColor: Color(0xff081938),
-          modalBackgroundColor: Color(0xff081938),
+        bottomSheetTheme: BottomSheetThemeData(
+          backgroundColor: Aero.c.surface,
+          modalBackgroundColor: Aero.c.surface,
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            side: BorderSide(color: Color(0xff5bcfff), width: 1.2),
+            side: BorderSide(color: Aero.c.accent, width: 1.2),
           ),
         ),
-        dialogTheme: const DialogThemeData(
-          backgroundColor: Color(0xff0a2048),
+        dialogTheme: DialogThemeData(
+          backgroundColor: Aero.c.surface,
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(20)),
-            side: BorderSide(color: Color(0xff5bcfff)),
+            side: BorderSide(color: Aero.c.accent),
           ),
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            foregroundColor: LostChrome.midnight,
-            backgroundColor: LostChrome.ice,
+            foregroundColor: Aero.c.canvas,
+            backgroundColor: Aero.c.inkSoft,
             textStyle:
                 const TextStyle(fontWeight: FontWeight.w900, letterSpacing: .5),
             shape:
@@ -571,29 +576,28 @@ class PedalApp extends StatelessWidget {
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
           style: OutlinedButton.styleFrom(
-            foregroundColor: LostChrome.ice,
-            side: const BorderSide(color: Color(0xff6bcfff)),
+            foregroundColor: Aero.c.inkSoft,
+            side: BorderSide(color: Aero.c.accent),
             textStyle:
                 const TextStyle(fontWeight: FontWeight.w800, letterSpacing: .4),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
           ),
         ),
-        sliderTheme: const SliderThemeData(
-          activeTrackColor: LostChrome.electric,
-          inactiveTrackColor: Color(0xff254a81),
-          thumbColor: LostChrome.pearl,
-          overlayColor: Color(0x3329b9ff),
+        sliderTheme: SliderThemeData(
+          activeTrackColor: Aero.c.accent,
+          inactiveTrackColor: Aero.c.line,
+          thumbColor: Aero.c.ink,
+          overlayColor: Aero.c.accent.withAlpha(0x33),
         ),
         chipTheme: ChipThemeData(
-          backgroundColor: const Color(0xff0d2b59),
-          selectedColor: LostChrome.ice,
-          secondarySelectedColor: LostChrome.ice,
-          labelStyle: const TextStyle(
-              color: LostChrome.pearl, fontWeight: FontWeight.w700),
-          secondaryLabelStyle: const TextStyle(
-              color: LostChrome.midnight, fontWeight: FontWeight.w900),
-          side: const BorderSide(color: Color(0xff4d8ec9)),
+          backgroundColor: Aero.c.surfaceAlt,
+          selectedColor: Aero.c.inkSoft,
+          secondarySelectedColor: Aero.c.inkSoft,
+          labelStyle: TextStyle(color: Aero.c.ink, fontWeight: FontWeight.w700),
+          secondaryLabelStyle:
+              TextStyle(color: Aero.c.canvas, fontWeight: FontWeight.w900),
+          side: BorderSide(color: Aero.c.lineStrong),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
@@ -618,22 +622,22 @@ class _AeroDspBrand extends StatelessWidget {
         Text(
           'AERO>>DSP',
           style: TextStyle(
-            color: LostChrome.ice,
+            color: Aero.c.inkSoft,
             fontSize: compact ? 14 : 17,
             fontWeight: FontWeight.w900,
             fontStyle: FontStyle.italic,
             letterSpacing: -0.9,
-            shadows: const [
-              Shadow(color: LostChrome.electric, blurRadius: 9),
-              Shadow(color: Color(0xff2c55c9), offset: Offset(2, 2)),
+            shadows: [
+              Shadow(color: Aero.c.accent, blurRadius: 9),
+              Shadow(color: Aero.c.accentDeep, offset: Offset(2, 2)),
             ],
           ),
         ),
         if (!compact)
-          const Text(
+          Text(
             'PEDALBOARD // V0',
             style: TextStyle(
-              color: LostChrome.lime,
+              color: Aero.c.highlight,
               fontSize: 8,
               fontWeight: FontWeight.w900,
               letterSpacing: 1.5,
@@ -668,10 +672,12 @@ class _WorkspaceTabs extends StatelessWidget {
         height: compact ? 34 : 40,
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-          color: const Color(0xff061938).withValues(alpha: .9),
+          color: Aero.c.surface.withValues(alpha: .9),
           borderRadius: BorderRadius.circular(compact ? 12 : 15),
-          border: Border.all(color: LostChrome.electric.withValues(alpha: .7)),
-          boxShadow: const [BoxShadow(color: Color(0x4429b9ff), blurRadius: 9)],
+          border: Border.all(color: Aero.c.accent.withValues(alpha: .7)),
+          boxShadow: [
+            BoxShadow(color: Aero.c.accent.withAlpha(0x44), blurRadius: 9)
+          ],
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           _WorkspaceTabButton(
@@ -736,10 +742,10 @@ class _HeaderMenu extends StatelessWidget {
         tooltip: tooltip,
         position: PopupMenuPosition.under,
         constraints: const BoxConstraints(minWidth: 240, maxWidth: 360),
-        color: const Color(0xff0b2650),
+        color: Aero.c.surfaceAlt,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: LostChrome.electric.withValues(alpha: .6)),
+          side: BorderSide(color: Aero.c.accent.withValues(alpha: .6)),
         ),
         onSelected: (i) => items[i].onSelected?.call(),
         itemBuilder: (_) => [
@@ -750,21 +756,19 @@ class _HeaderMenu extends StatelessWidget {
               value: i,
               enabled: item.onSelected != null,
               child: Row(children: [
-                Icon(item.icon, size: 18, color: LostChrome.lime),
+                Icon(item.icon, size: 18, color: Aero.c.highlight),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(item.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: LostChrome.pearl,
-                          fontWeight: FontWeight.w700)),
+                      style: TextStyle(
+                          color: Aero.c.ink, fontWeight: FontWeight.w700)),
                 ),
                 if (item.shortcut != null) ...[
                   const SizedBox(width: 16),
                   Text(item.shortcut!,
-                      style:
-                          const TextStyle(color: LostChrome.ice, fontSize: 11)),
+                      style: TextStyle(color: Aero.c.inkSoft, fontSize: 11)),
                 ],
               ]),
             ),
@@ -775,22 +779,21 @@ class _HeaderMenu extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(compact ? 10 : 12),
-            color: const Color(0xff061938).withValues(alpha: .7),
-            border:
-                Border.all(color: LostChrome.electric.withValues(alpha: .55)),
+            color: Aero.c.surface.withValues(alpha: .7),
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .55)),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: compact ? 16 : 17, color: LostChrome.pearl),
+            Icon(icon, size: compact ? 16 : 17, color: Aero.c.ink),
             if (!compact) ...[
               const SizedBox(width: 6),
               Text(label,
-                  style: const TextStyle(
-                      color: LostChrome.pearl,
+                  style: TextStyle(
+                      color: Aero.c.ink,
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.1)),
             ],
-            const Icon(Icons.arrow_drop_down, size: 18, color: LostChrome.ice),
+            Icon(Icons.arrow_drop_down, size: 18, color: Aero.c.inkSoft),
           ]),
         ),
       );
@@ -824,22 +827,23 @@ class _WorkspaceTabButton extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(compact ? 9 : 11),
               gradient: selected
-                  ? const LinearGradient(
-                      colors: [Color(0xffe9fbff), Color(0xff81ddff)])
+                  ? LinearGradient(colors: [Aero.c.ink, Aero.c.inkSoft])
                   : null,
               color: selected ? null : Colors.transparent,
               boxShadow: selected
-                  ? const [BoxShadow(color: Color(0x6629b9ff), blurRadius: 8)]
+                  ? [
+                      BoxShadow(
+                          color: Aero.c.accent.withAlpha(0x66), blurRadius: 8)
+                    ]
                   : null,
             ),
             child: compact
                 ? Icon(icon,
-                    size: 17,
-                    color: selected ? LostChrome.navy : LostChrome.ice)
+                    size: 17, color: selected ? Aero.c.surface : Aero.c.inkSoft)
                 : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                     Icon(icon,
                         size: 14,
-                        color: selected ? LostChrome.navy : LostChrome.ice),
+                        color: selected ? Aero.c.surface : Aero.c.inkSoft),
                     const SizedBox(width: 3),
                     // PRACTICE is the longest label; it shrinks a touch
                     // rather than widening every tab.
@@ -852,8 +856,8 @@ class _WorkspaceTabButton extends StatelessWidget {
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: .45,
                                 color: selected
-                                    ? LostChrome.navy
-                                    : LostChrome.ice)),
+                                    ? Aero.c.surface
+                                    : Aero.c.inkSoft)),
                       ),
                     ),
                   ]),
@@ -876,13 +880,17 @@ class _PresetHeaderButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chrome = BoxDecoration(
-      gradient: const LinearGradient(
-        colors: [Color(0x991a5eac), Color(0x774fc9ee), Color(0x992a5598)],
+      gradient: LinearGradient(
+        colors: [
+          Aero.c.accentDeep.withAlpha(0x99),
+          Aero.c.accent.withAlpha(0x77),
+          Aero.c.line.withAlpha(0x99)
+        ],
       ),
       borderRadius: BorderRadius.circular(compact ? 12 : 15),
-      border: Border.all(color: const Color(0xffa9eaff)),
-      boxShadow: const [
-        BoxShadow(color: Color(0x6639bfff), blurRadius: 12),
+      border: Border.all(color: Aero.c.inkSoft),
+      boxShadow: [
+        BoxShadow(color: Aero.c.accent.withAlpha(0x66), blurRadius: 12),
       ],
     );
 
@@ -898,11 +906,11 @@ class _PresetHeaderButton extends StatelessWidget {
             padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 12),
             decoration: chrome,
             child: compact
-                ? const Icon(Icons.album, size: 18, color: LostChrome.ice)
+                ? Icon(Icons.album, size: 18, color: Aero.c.inkSoft)
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.album, size: 16, color: LostChrome.ice),
+                      Icon(Icons.album, size: 16, color: Aero.c.inkSoft),
                       const SizedBox(width: 7),
                       Flexible(
                         child: Text(
@@ -918,8 +926,7 @@ class _PresetHeaderButton extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 3),
-                      const Icon(Icons.expand_more,
-                          size: 19, color: LostChrome.ice),
+                      Icon(Icons.expand_more, size: 19, color: Aero.c.inkSoft),
                     ],
                   ),
           ),
@@ -944,19 +951,19 @@ class _WindowCloseButton extends StatelessWidget {
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
+                gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [Color(0xff326ca9), Color(0xff123969)],
+                  colors: [Aero.c.lineStrong, Aero.c.surfaceHigh],
                 ),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xff9edfff)),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x5529b9ff), blurRadius: 10),
+                border: Border.all(color: Aero.c.inkSoft),
+                boxShadow: [
+                  BoxShadow(
+                      color: Aero.c.accent.withAlpha(0x55), blurRadius: 10),
                 ],
               ),
-              child: const Icon(Icons.close_rounded,
-                  size: 23, color: LostChrome.pearl),
+              child: Icon(Icons.close_rounded, size: 23, color: Aero.c.ink),
             ),
           ),
         ),
@@ -1062,7 +1069,7 @@ class _ResizeGripPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .55)
+      ..color = Aero.c.inkSoft.withValues(alpha: .55)
       ..strokeWidth = 1.4
       ..strokeCap = StrokeCap.round;
     for (final inset in [0.0, 4.0, 8.0]) {
@@ -1102,16 +1109,12 @@ class _ChromeBackdrop extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DecoratedBox(
+        DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [
-                LostChrome.midnight,
-                Color(0xff061d4a),
-                LostChrome.midnight
-              ],
+              colors: [Aero.c.canvas, Aero.c.surface, Aero.c.canvas],
             ),
           ),
         ),
@@ -1121,12 +1124,12 @@ class _ChromeBackdrop extends StatelessWidget {
         Positioned(
           top: -85,
           right: -35,
-          child: _GlassOrb(size: 210, color: Color(0x3329b9ff)),
+          child: _GlassOrb(size: 210, color: Aero.c.accent.withAlpha(0x33)),
         ),
         Positioned(
           bottom: 22,
           left: -68,
-          child: _GlassOrb(size: 180, color: Color(0x222f7ee9)),
+          child: _GlassOrb(size: 180, color: Aero.c.accentDeep.withAlpha(0x22)),
         ),
         child,
       ],
@@ -1153,7 +1156,7 @@ class _GlassOrb extends StatelessWidget {
               Colors.transparent
             ],
           ),
-          border: Border.all(color: LostChrome.ice.withValues(alpha: .2)),
+          border: Border.all(color: Aero.c.inkSoft.withValues(alpha: .2)),
           boxShadow: [BoxShadow(color: color, blurRadius: 44)],
         ),
       );
@@ -1167,7 +1170,7 @@ class _ChromeRipplePainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
-      ..color = LostChrome.ice.withValues(alpha: .16);
+      ..color = Aero.c.inkSoft.withValues(alpha: .16);
     final path = Path()
       ..moveTo(-30, size.height * .27)
       ..cubicTo(size.width * .19, size.height * .06, size.width * .36,
@@ -1176,9 +1179,9 @@ class _ChromeRipplePainter extends CustomPainter {
           size.height * .36, size.width + 30, size.height * .13);
     canvas.drawPath(path, paint);
     canvas.drawPath(path.shift(Offset(0, 9)),
-        paint..color = LostChrome.electric.withValues(alpha: .1));
+        paint..color = Aero.c.accent.withValues(alpha: .1));
     canvas.drawCircle(Offset(size.width * .16, size.height * .78), 96,
-        paint..color = LostChrome.ice.withValues(alpha: .08));
+        paint..color = Aero.c.inkSoft.withValues(alpha: .08));
   }
 
   @override
@@ -1401,7 +1404,7 @@ class _RigScreenState extends State<RigScreen> {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: LostChrome.ice.withValues(alpha: .42),
+                color: Aero.c.inkSoft.withValues(alpha: .42),
                 width: 1,
               ),
             ),
@@ -1498,8 +1501,8 @@ class _RigScreenState extends State<RigScreen> {
                                         ? 'Save as a preset (Ctrl+S)'
                                         : 'Save “${_engine.preset}” (Ctrl+S)',
                                     onPressed: _quickSave,
-                                    icon: const Icon(Icons.save_outlined,
-                                        color: LostChrome.lime),
+                                    icon: Icon(Icons.save_outlined,
+                                        color: Aero.c.highlight),
                                   ),
                                 const SizedBox(width: 8),
                                 // The tuner lives in PRACTICE (and on T); this
@@ -1509,8 +1512,8 @@ class _RigScreenState extends State<RigScreen> {
                                     tooltip: 'Tuner is on (T)',
                                     onPressed:
                                         _engine.connected ? _showTuner : null,
-                                    icon: const Icon(Icons.speed,
-                                        color: LostChrome.lime),
+                                    icon: Icon(Icons.speed,
+                                        color: Aero.c.highlight),
                                   ),
                                 // By job: getting a tone, and takes. The
                                 // small touchscreen gets one TOOLS menu.
@@ -1551,8 +1554,7 @@ class _RigScreenState extends State<RigScreen> {
                                   height: 24,
                                   margin: EdgeInsets.symmetric(
                                       horizontal: compactHeader ? 3 : 8),
-                                  color:
-                                      LostChrome.electric.withValues(alpha: .5),
+                                  color: Aero.c.accent.withValues(alpha: .5),
                                 ),
                                 GestureDetector(
                                   // Click replays the last choice; hold or
@@ -1604,12 +1606,12 @@ class _RigScreenState extends State<RigScreen> {
                                   icon: Icon(
                                     Icons.power_settings_new,
                                     color: !_engine.connected
-                                        ? LostChrome.ice
+                                        ? Aero.c.inkSoft
                                         : _engine.bypassed
                                             ? Theme.of(context)
                                                 .colorScheme
                                                 .error
-                                            : LostChrome.lime,
+                                            : Aero.c.highlight,
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -2077,7 +2079,7 @@ class _RigScreenState extends State<RigScreen> {
   List<BarCommand> _barCommands() {
     final online = _engine.connected;
     const offline = 'Engine offline';
-    const route = Color(0xff5d6f8a);
+    final route = Aero.c.inkFaint;
     BarCommand go(String id, String title, IconData icon, VoidCallback run,
             {String path = '', List<String> aliases = const []}) =>
         BarCommand(
@@ -2127,6 +2129,11 @@ class _RigScreenState extends State<RigScreen> {
       'Tone Lab (last take)': ['tone lab', 'compare tones'],
     };
     return [
+      for (final palette in AeroPalette.all)
+        act('LOOK', 'palette.${palette.id}', 'Colors: ${palette.name}',
+            Icons.palette_outlined, () => Aero.use(palette),
+            aliases: const ['theme', 'colours', 'color scheme', 'look'],
+            needsEngine: false),
       go('pedals', 'Pedals', Icons.electric_bolt_rounded,
           () => _showWorkspace(),
           aliases: ['pedalboard', 'board', 'rig']),
@@ -3234,8 +3241,8 @@ extension PedalCategoryDetails on PedalCategory {
 
   Color get color => switch (this) {
         PedalCategory.utility => const Color(0xff18bfc7),
-        PedalCategory.nam => const Color(0xff2679ec),
-        PedalCategory.effect => const Color(0xff506bd6),
+        PedalCategory.nam => Aero.c.accentDeep,
+        PedalCategory.effect => Aero.c.accentDeep,
         PedalCategory.looper => const Color(0xff68bb76),
       };
 
@@ -3283,17 +3290,17 @@ extension EffectKindDetails on EffectKind {
       };
 
   Color get color => switch (this) {
-        EffectKind.gate => const Color(0xff1c5cc4),
-        EffectKind.dehiss => const Color(0xff2a74d6),
-        EffectKind.demud => const Color(0xff3c8ee0),
-        EffectKind.compressor => const Color(0xff1d8ccf),
+        EffectKind.gate => Aero.c.accentDeep,
+        EffectKind.dehiss => Aero.c.accentDeep,
+        EffectKind.demud => Aero.c.accentDeep,
+        EffectKind.compressor => Aero.c.lineStrong,
         EffectKind.eq => const Color(0xff18b1be),
-        EffectKind.chorus => const Color(0xff315ccf),
-        EffectKind.flanger => const Color(0xff7156d7),
+        EffectKind.chorus => Aero.c.accentDeep,
+        EffectKind.flanger => Aero.c.accentDeep,
         EffectKind.tremolo => const Color(0xff00a99a),
-        EffectKind.octaver => const Color(0xff7a65dd),
-        EffectKind.delay => const Color(0xff147cd1),
-        EffectKind.reverb => const Color(0xff5466cf),
+        EffectKind.octaver => Aero.c.accentDeep,
+        EffectKind.delay => Aero.c.accentDeep,
+        EffectKind.reverb => Aero.c.accentDeep,
         EffectKind.harmonizer => const Color(0xff9a5bd6),
       };
 }
@@ -3346,19 +3353,19 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                 padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: LostChrome.ice, width: 1.3),
-                  gradient: const LinearGradient(
+                  border: Border.all(color: Aero.c.inkSoft, width: 1.3),
+                  gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                     colors: [
-                      Color(0xff267cc4),
-                      Color(0xff123d7e),
-                      Color(0xff081a42),
+                      Aero.c.lineStrong,
+                      Aero.c.surfaceHigh,
+                      Aero.c.surface,
                     ],
                   ),
-                  boxShadow: const [
+                  boxShadow: [
                     BoxShadow(
-                      color: Color(0x7729b9ff),
+                      color: Aero.c.accent.withAlpha(0x77),
                       blurRadius: 16,
                       spreadRadius: 1,
                     ),
@@ -3370,14 +3377,14 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.auto_awesome,
-                            size: 17, color: LostChrome.lime),
+                        Icon(Icons.auto_awesome,
+                            size: 17, color: Aero.c.highlight),
                         const SizedBox(width: 7),
                         Text(
                           'TONE CHECK',
                           style:
                               Theme.of(context).textTheme.labelLarge?.copyWith(
-                                    color: LostChrome.pearl,
+                                    color: Aero.c.ink,
                                     fontWeight: FontWeight.w900,
                                     letterSpacing: 1.3,
                                   ),
@@ -3386,7 +3393,7 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                         IconButton(
                           onPressed: widget.onDismiss,
                           icon: const Icon(Icons.close_rounded),
-                          color: LostChrome.pearl,
+                          color: Aero.c.ink,
                           tooltip: 'Dismiss tone check',
                           visualDensity: VisualDensity.compact,
                         ),
@@ -3399,7 +3406,7 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: LostChrome.ice,
+                              color: Aero.c.inkSoft,
                               fontWeight: FontWeight.w700,
                             ),
                       ),
@@ -3410,8 +3417,8 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                         OutlinedButton(
                           onPressed: _saving ? null : widget.onNotQuite,
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: LostChrome.pearl,
-                            side: const BorderSide(color: LostChrome.ice),
+                            foregroundColor: Aero.c.ink,
+                            side: BorderSide(color: Aero.c.inkSoft),
                           ),
                           child: const Text('NOT QUITE'),
                         ),
@@ -3419,12 +3426,12 @@ class _ToneCheckBannerState extends State<_ToneCheckBanner> {
                         FilledButton.icon(
                           onPressed: _saving ? null : _save,
                           icon: _saving
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 15,
                                   height: 15,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: LostChrome.navy,
+                                    color: Aero.c.surface,
                                   ),
                                 )
                               : const Icon(Icons.bookmark_added_outlined),
@@ -3452,11 +3459,11 @@ class _CaptureGainBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color color;
     if (gainDb < 35) {
-      color = LostChrome.lime;
+      color = Aero.c.highlight;
     } else if (gainDb <= 55) {
-      color = const Color(0xffffc857);
+      color = Aero.c.warning;
     } else {
-      color = const Color(0xffff6b6b);
+      color = Aero.c.danger;
     }
     return _CaptureBadge(
       label: '${gainDb >= 0 ? '+' : ''}${gainDb.round()} dB',
@@ -3472,9 +3479,9 @@ class _CaptureCabBadge extends StatelessWidget {
   const _CaptureCabBadge();
 
   @override
-  Widget build(BuildContext context) => const _CaptureBadge(
+  Widget build(BuildContext context) => _CaptureBadge(
         label: 'CAB',
-        color: Color(0xffffc857),
+        color: Aero.c.warning,
         tooltip:
             'This capture already includes a speaker cabinet. Turn the cab IR '
             'off to avoid double filtering.',
@@ -3532,15 +3539,15 @@ class _CabDoubleFilterWarning extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: const Color(0x66ffb300),
+              color: Aero.c.warning.withAlpha(0x66),
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: const Color(0xffffc857)),
+              border: Border.all(color: Aero.c.warning),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.warning_amber_rounded,
-                    size: 12, color: Color(0xffffc857)),
+                    size: 12, color: Aero.c.warning),
                 SizedBox(width: 4),
                 Flexible(
                   child: Text(
@@ -3548,7 +3555,7 @@ class _CabDoubleFilterWarning extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: LostChrome.pearl,
+                      color: Aero.c.ink,
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
                     ),
@@ -3598,19 +3605,19 @@ class _ChromeKnob extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: LostChrome.ice,
+                        color: Aero.c.inkSoft,
                         width: size > 40 ? 2.8 : 1.7,
                       ),
-                      gradient: const RadialGradient(
+                      gradient: RadialGradient(
                         center: Alignment(-.3, -.45),
                         colors: [
-                          Color(0xff9bedff),
-                          Color(0xff2674c1),
-                          Color(0xff08285d),
+                          Aero.c.inkSoft,
+                          Aero.c.accentDeep,
+                          Aero.c.surfaceAlt,
                         ],
                       ),
-                      boxShadow: const [
-                        BoxShadow(color: Color(0x8822caff), blurRadius: 5),
+                      boxShadow: [
+                        BoxShadow(color: Aero.c.accent.withAlpha(0x88), blurRadius: 5),
                       ],
                     ),
                     child: Transform.rotate(
@@ -3620,7 +3627,7 @@ class _ChromeKnob extends StatelessWidget {
                         child: SizedBox(
                           width: size > 40 ? 5 : 3,
                           height: size * .29,
-                          child: ColoredBox(color: LostChrome.pearl),
+                          child: ColoredBox(color: Aero.c.ink),
                         ),
                       ),
                     ),
@@ -3636,8 +3643,8 @@ class _ChromeKnob extends StatelessWidget {
             child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(label,
-                    style: const TextStyle(
-                        color: LostChrome.pearl,
+                    style: TextStyle(
+                        color: Aero.c.ink,
                         fontSize: 9.5,
                         fontWeight: FontWeight.w900))),
           ),
@@ -4029,27 +4036,26 @@ class AddPedalSheet extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.add_circle_outline,
-                    color: LostChrome.electric),
+                Icon(Icons.add_circle_outline, color: Aero.c.accent),
                 const SizedBox(width: 8),
                 Text(onAddNam == null ? 'ADD A PEDAL' : 'ADD A NAM OR EFFECT',
                     style: Theme.of(context).textTheme.titleLarge),
               ],
             ),
-            const Text(
+            Text(
               'Added switched on, in its place in the chain; saved with this preset.',
-              style: TextStyle(color: LostChrome.ice),
+              style: TextStyle(color: Aero.c.inkSoft),
             ),
             const SizedBox(height: 8),
             Expanded(
               child: ListView(
                 children: [
                   if (onAddNam != null) ...[
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.fromLTRB(4, 4, 4, 0),
                       child: Text('NAM RIG',
                           style: TextStyle(
-                              color: LostChrome.ice,
+                              color: Aero.c.inkSoft,
                               fontSize: 11,
                               fontWeight: FontWeight.w900,
                               letterSpacing: 1.2)),
@@ -4085,7 +4091,7 @@ class AddPedalSheet extends StatelessWidget {
                               target == ToneTarget.cabinet
                                   ? Icons.speaker_outlined
                                   : Icons.memory,
-                              color: LostChrome.pearl),
+                              color: Aero.c.ink),
                         ),
                         title: Text(label),
                         subtitle: Text(hint),
@@ -4094,11 +4100,11 @@ class AddPedalSheet extends StatelessWidget {
                             : const Icon(Icons.add_circle_outline),
                         onTap: () => onAddNam!(target),
                       ),
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.fromLTRB(4, 10, 4, 0),
                       child: Text('EFFECTS',
                           style: TextStyle(
-                              color: LostChrome.ice,
+                              color: Aero.c.inkSoft,
                               fontSize: 11,
                               fontWeight: FontWeight.w900,
                               letterSpacing: 1.2)),
@@ -4113,7 +4119,7 @@ class AddPedalSheet extends StatelessWidget {
                         leading: CircleAvatar(
                           backgroundColor:
                               pedal.category.color.withValues(alpha: .28),
-                          child: Icon(pedal.icon, color: LostChrome.pearl),
+                          child: Icon(pedal.icon, color: Aero.c.ink),
                         ),
                         title: Text(pedal.label),
                         subtitle: Text(pedal.description),
@@ -4330,8 +4336,8 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
             Row(children: [
               Expanded(
                 child: Text('$label CONTROLS',
-                    style: const TextStyle(
-                        color: LostChrome.ice,
+                    style: TextStyle(
+                        color: Aero.c.inkSoft,
                         fontWeight: FontWeight.w800,
                         letterSpacing: .8)),
               ),
@@ -4374,9 +4380,9 @@ class _SlotControlsSheetState extends State<SlotControlsSheet> {
                                   'NORMALIZE ${_normalize ? 'ON' : 'OFF'}',
                                   style: const TextStyle(
                                       fontWeight: FontWeight.w800)),
-                              subtitle: const Text(
+                              subtitle: Text(
                                   'Match capture levels using loudness data.',
-                                  style: TextStyle(color: LostChrome.ice)),
+                                  style: TextStyle(color: Aero.c.inkSoft)),
                               value: _normalize,
                               onChanged: _normalizeBusy ? null : _setNormalize,
                             ),
@@ -4476,11 +4482,11 @@ class _DryWetAlignmentControlState extends State<DryWetAlignmentControl> {
           contentPadding: EdgeInsets.zero,
           title: const Text('AUTO DRY/WET ALIGN',
               style: TextStyle(fontWeight: FontWeight.w800)),
-          subtitle: Text(detail, style: const TextStyle(color: LostChrome.ice)),
+          subtitle: Text(detail, style: TextStyle(color: Aero.c.inkSoft)),
           value: _enabled,
           onChanged: _busy ? null : _toggle),
       if (_error != null)
-        Text(_error!, style: const TextStyle(color: LostChrome.ice)),
+        Text(_error!, style: TextStyle(color: Aero.c.inkSoft)),
     ]);
   }
 }
@@ -4675,7 +4681,7 @@ class _NamEqSheetState extends State<NamEqSheet> {
                         : (v) =>
                             _commit('band_${_band}_cut', v.single.toDouble()))),
           if (_error != null)
-            Text(_error!, style: const TextStyle(color: LostChrome.ice)),
+            Text(_error!, style: TextStyle(color: Aero.c.inkSoft)),
           // Remount after a confirmed edit/failure so a failed drag restores the
           // previous engine value. Local slider feedback remains immediate.
           SizedBox(
@@ -4839,7 +4845,7 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
           tooltip: 'Previous cab preset',
           visualDensity: VisualDensity.compact,
           onPressed: _switching ? null : () => _step(-1),
-          icon: const Icon(Icons.chevron_left, color: LostChrome.ice),
+          icon: Icon(Icons.chevron_left, color: Aero.c.inkSoft),
         ),
         Expanded(
           child: DropdownButton<String>(
@@ -4847,10 +4853,10 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
             value: current,
             isExpanded: true,
             isDense: true,
-            dropdownColor: const Color(0xff0b2a5a),
-            hint: const Text('Choose a preset',
-                style: TextStyle(color: Color(0xffa2d5f5), fontSize: 12)),
-            style: const TextStyle(color: LostChrome.ice, fontSize: 12),
+            dropdownColor: Aero.c.surfaceAlt,
+            hint: Text('Choose a preset',
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
+            style: TextStyle(color: Aero.c.inkSoft, fontSize: 12),
             items: [
               for (final path in _presets)
                 DropdownMenuItem(
@@ -4870,7 +4876,7 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
           tooltip: 'Next cab preset',
           visualDensity: VisualDensity.compact,
           onPressed: _switching ? null : () => _step(1),
-          icon: const Icon(Icons.chevron_right, color: LostChrome.ice),
+          icon: Icon(Icons.chevron_right, color: Aero.c.inkSoft),
         ),
       ],
     );
@@ -5027,11 +5033,11 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(children: [
-              const Expanded(
+              Expanded(
                 child: Text(
                   'CABINET RESPONSE',
                   style: TextStyle(
-                    color: LostChrome.electric,
+                    color: Aero.c.accent,
                     fontWeight: FontWeight.w900,
                     letterSpacing: .9,
                   ),
@@ -5048,12 +5054,12 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
               name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: LostChrome.ice, fontSize: 13),
+              style: TextStyle(color: Aero.c.inkSoft, fontSize: 13),
             ),
             if (_folder != null)
               Text(
                 'Folder cab • ${_presets.length} presets',
-                style: const TextStyle(color: Color(0xffa2d5f5), fontSize: 11),
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 11),
               ),
             if (_folder != null) _presetSwitcher(),
             const SizedBox(height: 8),
@@ -5406,8 +5412,8 @@ class _AudioQualitySheetState extends State<AudioQualitySheet> {
         if (_message != null)
           Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(_message!,
-                  style: const TextStyle(color: LostChrome.lime))),
+              child:
+                  Text(_message!, style: TextStyle(color: Aero.c.highlight))),
       ]);
 }
 
@@ -5442,7 +5448,7 @@ class _BayPowerSwitchState extends State<BayPowerSwitch> {
             style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w900,
-                color: _on ? LostChrome.lime : LostChrome.ice)),
+                color: _on ? Aero.c.highlight : Aero.c.inkSoft)),
         Switch(
             key: const ValueKey('bay-on-switch'), value: _on, onChanged: _set),
       ]);
@@ -5758,7 +5764,7 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                       style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w900,
-                          color: _on ? LostChrome.lime : LostChrome.ice)),
+                          color: _on ? Aero.c.highlight : Aero.c.inkSoft)),
                   Switch(
                     key: const ValueKey('effect-on-switch'),
                     value: _on,
@@ -5830,8 +5836,8 @@ class _EffectControlsSheetState extends State<EffectControlsSheet> {
                 ),
                 Row(children: [
                   Switch(value: _autoMakeup, onChanged: _setAutoMakeup),
-                  const Text('AUTO MAKEUP',
-                      style: TextStyle(color: LostChrome.ice, fontSize: 12)),
+                  Text('AUTO MAKEUP',
+                      style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
                   const Spacer(),
                   if (widget.meters != null)
                     StreamBuilder<MeterSnapshot>(
@@ -6001,8 +6007,8 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
                 child: FilledButton(
                   key: ValueKey('looper-$action'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: primary ? null : const Color(0xff0d2c5e),
-                    foregroundColor: primary ? null : LostChrome.ice,
+                    backgroundColor: primary ? null : Aero.c.surfaceAlt,
+                    foregroundColor: primary ? null : Aero.c.inkSoft,
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12)),
                   ),
@@ -6031,10 +6037,10 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
               child: Text('NOW: ${widget.mode.toUpperCase()}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.lime)),
+                      color: Aero.c.highlight)),
             ),
             const HelpButton(looperHelp),
           ]),
@@ -6106,7 +6112,7 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(children: [
-                const Icon(Icons.loop, color: LostChrome.lime),
+                Icon(Icons.loop, color: Aero.c.highlight),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text('30 SECOND LOOPER',
@@ -6116,7 +6122,7 @@ class _LooperControlsSheetState extends State<LooperControlsSheet> {
                 const HelpButton(looperHelp),
               ]),
               Text('Now: ${widget.mode.toUpperCase()}',
-                  style: const TextStyle(color: Color(0xffa2d5f5))),
+                  style: TextStyle(color: Aero.c.inkSoft)),
               const SizedBox(height: 12),
               const Text('QUANTIZED RECORD',
                   style: TextStyle(
@@ -6894,7 +6900,7 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
       children: [
         Row(
           children: [
-            const Icon(Icons.school_outlined, color: LostChrome.lime),
+            Icon(Icons.school_outlined, color: Aero.c.highlight),
             const SizedBox(width: 8),
             Text(widget.customPractice ? 'CUSTOM PRACTICE' : 'DAILY DRILL',
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
@@ -6914,8 +6920,8 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
           ],
         ),
         Text(_lesson.subtitle,
-            style: const TextStyle(
-                color: LostChrome.lime,
+            style: TextStyle(
+                color: Aero.c.highlight,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.1)),
         const SizedBox(height: 3),
@@ -6926,47 +6932,48 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
           _exerciseChips(),
         ],
         const SizedBox(height: 4),
-        Text(_lesson.coaching,
-            style: const TextStyle(color: Color(0xffa2d5f5))),
+        Text(_lesson.coaching, style: TextStyle(color: Aero.c.inkSoft)),
         const SizedBox(height: 13),
         Container(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-                colors: [Color(0xee1659a5), Color(0xee081a43)]),
+            gradient: LinearGradient(colors: [
+              Aero.c.accentDeep.withAlpha(0xee),
+              Aero.c.surface.withAlpha(0xee)
+            ]),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: LostChrome.ice, width: 1.2),
-            boxShadow: const [
-              BoxShadow(color: Color(0x5539bfff), blurRadius: 15)
+            border: Border.all(color: Aero.c.inkSoft, width: 1.2),
+            boxShadow: [
+              BoxShadow(color: Aero.c.accent.withAlpha(0x55), blurRadius: 15)
             ],
           ),
           child: Column(
             children: [
               Text(_headline,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: LostChrome.pearl,
+                  style: TextStyle(
+                      color: Aero.c.ink,
                       fontSize: 25,
                       fontWeight: FontWeight.w900,
                       letterSpacing: .5)),
               const SizedBox(height: 4),
               Text(_subheadline,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: LostChrome.ice, fontWeight: FontWeight.w700)),
+                  style: TextStyle(
+                      color: Aero.c.inkSoft, fontWeight: FontWeight.w700)),
               const SizedBox(height: 11),
               LinearProgressIndicator(
                 value: progress,
                 minHeight: 7,
                 borderRadius: BorderRadius.circular(6),
-                color: LostChrome.lime,
-                backgroundColor: const Color(0xff164276),
+                color: Aero.c.highlight,
+                backgroundColor: Aero.c.surfaceHigh,
               ),
               const SizedBox(height: 7),
               Text(
                   '${_lesson.bpm} BPM  •  EXERCISE ${_lessonIndex + 1}/${widget.lessons.length}  •  PASS $_round/$_repeats',
-                  style: const TextStyle(
-                      color: Color(0xffa2d5f5),
+                  style: TextStyle(
+                      color: Aero.c.inkSoft,
                       fontSize: 10,
                       fontWeight: FontWeight.w900,
                       letterSpacing: .8)),
@@ -6998,10 +7005,10 @@ class _DailyLessonSheetState extends State<DailyLessonSheet> {
             averageTimingMilliseconds: _averageTiming(_sessionTimingOffsets),
           ),
         const SizedBox(height: 8),
-        const Text(
+        Text(
           'Uses clean guitar pitch within each note’s timing window—not a particular string or fret. Repeated sustained pitches may count as hits.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xff8bc5e8), fontSize: 11),
+          style: TextStyle(color: Aero.c.inkMuted, fontSize: 11),
         ),
       ],
     );
@@ -7149,10 +7156,12 @@ class _TablatureDisplay extends StatelessWidget {
       height: 146,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: const Color(0xdd081b42),
+        color: Aero.c.surface.withAlpha(0xdd),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: LostChrome.ice.withValues(alpha: .78)),
-        boxShadow: const [BoxShadow(color: Color(0x3339bfff), blurRadius: 11)],
+        border: Border.all(color: Aero.c.inkSoft.withValues(alpha: .78)),
+        boxShadow: [
+          BoxShadow(color: Aero.c.accent.withAlpha(0x33), blurRadius: 11)
+        ],
       ),
       child: LayoutBuilder(
         builder: (context, constraints) => SizedBox(
@@ -7199,10 +7208,10 @@ class _TablaturePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final stringPaint = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .56)
+      ..color = Aero.c.inkSoft.withValues(alpha: .56)
       ..strokeWidth = 1;
     final strongStringPaint = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .82)
+      ..color = Aero.c.inkSoft.withValues(alpha: .82)
       ..strokeWidth = 1.3;
     final labels = stringLabels;
     for (var index = 0; index < 6; index++) {
@@ -7213,8 +7222,8 @@ class _TablaturePainter extends CustomPainter {
         canvas,
         labels[index],
         Offset(14, y - 8),
-        const TextStyle(
-            color: LostChrome.ice, fontSize: 13, fontWeight: FontWeight.w900),
+        TextStyle(
+            color: Aero.c.inkSoft, fontSize: 13, fontWeight: FontWeight.w900),
       );
     }
 
@@ -7222,13 +7231,13 @@ class _TablaturePainter extends CustomPainter {
       canvas,
       'high',
       const Offset(6, 4),
-      const TextStyle(color: Color(0xff8bc5e8), fontSize: 8),
+      TextStyle(color: Aero.c.inkMuted, fontSize: 8),
     );
     _paintText(
       canvas,
       'low',
       const Offset(8, 119),
-      const TextStyle(color: Color(0xff8bc5e8), fontSize: 8),
+      TextStyle(color: Aero.c.inkMuted, fontSize: 8),
     );
 
     final markerX = math.min(120.0, size.width * .28);
@@ -7241,7 +7250,7 @@ class _TablaturePainter extends CustomPainter {
       final x = markerX + (bar * 4 - beat) * 84;
       canvas.drawLine(Offset(x, 21), Offset(x, 116), stringPaint);
       _paintText(canvas, '${bar + 1}', Offset(x + 4, 5),
-          const TextStyle(color: LostChrome.ice, fontSize: 11));
+          TextStyle(color: Aero.c.inkSoft, fontSize: 11));
     }
     for (var index = 0; index < events.length; index++) {
       final event = events[index];
@@ -7252,16 +7261,16 @@ class _TablaturePainter extends CustomPainter {
       final state = states[index];
       final isCurrent = active && index == activeIndex;
       final accent = switch (state) {
-        _LessonEventState.hit => LostChrome.lime,
-        _LessonEventState.missed => const Color(0xffff7794),
-        _LessonEventState.pending => LostChrome.pearl,
+        _LessonEventState.hit => Aero.c.highlight,
+        _LessonEventState.missed => Aero.c.danger,
+        _LessonEventState.pending => Aero.c.ink,
       };
 
       final fretText = '${event.fret}';
       final textPainter = _textPainter(
         fretText,
         TextStyle(
-          color: isCurrent ? LostChrome.midnight : accent,
+          color: isCurrent ? Aero.c.canvas : accent,
           fontSize: event.fret >= 10 ? 13 : 15,
           fontWeight: FontWeight.w900,
         ),
@@ -7279,8 +7288,8 @@ class _TablaturePainter extends CustomPainter {
         rect,
         Paint()
           ..color = isCurrent
-              ? LostChrome.lime
-              : const Color(0xff0d2b59).withValues(alpha: .97),
+              ? Aero.c.highlight
+              : Aero.c.surfaceAlt.withValues(alpha: .97),
       );
       if (state != _LessonEventState.pending && !isCurrent) {
         canvas.drawRRect(
@@ -7300,7 +7309,7 @@ class _TablaturePainter extends CustomPainter {
       // Notes move past a fixed hit line; only visible notes are painted.
       final cursorX = markerX;
       final cursorPaint = Paint()
-        ..color = LostChrome.lime
+        ..color = Aero.c.highlight
         ..strokeWidth = 2.2;
       canvas.drawLine(Offset(cursorX, _top - 17),
           Offset(cursorX, _top + 5 * _stringGap + 17), cursorPaint);
@@ -7309,15 +7318,15 @@ class _TablaturePainter extends CustomPainter {
         ..lineTo(cursorX + 6, _top - 18)
         ..lineTo(cursorX, _top - 10)
         ..close();
-      canvas.drawPath(cursor, Paint()..color = LostChrome.lime);
+      canvas.drawPath(cursor, Paint()..color = Aero.c.highlight);
     }
 
     _paintText(
       canvas,
       'PLAY AT THE MARKER • GREEN = HIT • RED = MISS',
       Offset(_leftGutter, 126),
-      const TextStyle(
-          color: Color(0xff8bc5e8), fontSize: 9, fontWeight: FontWeight.w800),
+      TextStyle(
+          color: Aero.c.inkMuted, fontSize: 9, fontWeight: FontWeight.w800),
     );
   }
 
@@ -7365,15 +7374,15 @@ class _DailyDrillResult extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: const Color(0xdd0d2b59),
+        color: Aero.c.surfaceAlt.withAlpha(0xdd),
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: LostChrome.lime.withValues(alpha: .72)),
+        border: Border.all(color: Aero.c.highlight.withValues(alpha: .72)),
       ),
       child: Row(
         children: [
           Text('$accuracyPercent%',
-              style: const TextStyle(
-                  color: LostChrome.lime,
+              style: TextStyle(
+                  color: Aero.c.highlight,
                   fontSize: 25,
                   fontWeight: FontWeight.w900)),
           const SizedBox(width: 11),
@@ -7425,7 +7434,7 @@ class _PracticeHistorySheetState extends State<PracticeHistorySheet> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.history, color: LostChrome.lime),
+                      Icon(Icons.history, color: Aero.c.highlight),
                       const SizedBox(width: 8),
                       const Text('PRACTICE HISTORY',
                           style: TextStyle(
@@ -7447,12 +7456,12 @@ class _PracticeHistorySheetState extends State<PracticeHistorySheet> {
                     const Expanded(
                         child: Center(child: CircularProgressIndicator()))
                   else if (records.isEmpty)
-                    const Expanded(
+                    Expanded(
                       child: Center(
                         child: Text(
                           'No completed Daily Drill sessions yet.\nFinish one to set your first best score.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: Color(0xffa2d5f5)),
+                          style: TextStyle(color: Aero.c.inkSoft),
                         ),
                       ),
                     )
@@ -7461,15 +7470,17 @@ class _PracticeHistorySheetState extends State<PracticeHistorySheet> {
                       margin: const EdgeInsets.only(bottom: 9),
                       padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                            colors: [Color(0xee1778bd), Color(0xee0b315d)]),
+                        gradient: LinearGradient(colors: [
+                          Aero.c.lineStrong.withAlpha(0xee),
+                          Aero.c.surfaceAlt.withAlpha(0xee)
+                        ]),
                         borderRadius: BorderRadius.circular(13),
-                        border: Border.all(color: LostChrome.lime),
+                        border: Border.all(color: Aero.c.highlight),
                       ),
                       child: Text(
                         'BEST SESSION  •  ${best!.accuracyPercent}%  •  ${best.hitCount}/${best.noteCount} NOTES',
-                        style: const TextStyle(
-                            color: LostChrome.pearl,
+                        style: TextStyle(
+                            color: Aero.c.ink,
                             fontWeight: FontWeight.w900,
                             letterSpacing: .4),
                       ),
@@ -7482,8 +7493,8 @@ class _PracticeHistorySheetState extends State<PracticeHistorySheet> {
                           final record = records[index];
                           return ListTile(
                             leading: Text('${record.accuracyPercent}%',
-                                style: const TextStyle(
-                                    color: LostChrome.lime,
+                                style: TextStyle(
+                                    color: Aero.c.highlight,
                                     fontWeight: FontWeight.w900,
                                     fontSize: 18)),
                             title: Text(_practiceDate(record.completedAt),
@@ -7491,8 +7502,8 @@ class _PracticeHistorySheetState extends State<PracticeHistorySheet> {
                                     fontWeight: FontWeight.w900)),
                             subtitle: Text(
                                 '${record.hitCount}/${record.noteCount} notes • ${record.averageTimingMilliseconds} ms timing'),
-                            trailing: const Icon(Icons.check_circle_outline,
-                                color: LostChrome.ice),
+                            trailing: Icon(Icons.check_circle_outline,
+                                color: Aero.c.inkSoft),
                           );
                         },
                       ),
@@ -7562,9 +7573,9 @@ extension on TrackInput {
       };
 
   Color get color => switch (this) {
-        TrackInput.guitar => LostChrome.electric,
+        TrackInput.guitar => Aero.c.accent,
         TrackInput.vocal => const Color(0xffff8bd5),
-        TrackInput.backing => LostChrome.lime,
+        TrackInput.backing => Aero.c.highlight,
       };
 }
 
@@ -7728,7 +7739,8 @@ class TrackLane {
   (int, int)? loopSpan({double gridMilliseconds = 0}) {
     final clips = timelineClips;
     if (clips.isEmpty) return null;
-    final start = clips.map((c) => c.timelineStartMilliseconds).reduce(math.min);
+    final start =
+        clips.map((c) => c.timelineStartMilliseconds).reduce(math.min);
     final end = clips.map((c) => c.timelineEndMilliseconds).reduce(math.max);
     var length = end - start;
     if (gridMilliseconds > 0) {
@@ -8333,7 +8345,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
           title: title,
           section: 'STUDIO',
           icon: icon,
-          color: const Color(0xff3aa0e0),
+          color: Aero.c.accent,
           path: 'Studio',
           shortcut: shortcut,
           aliases: aliases,
@@ -8619,11 +8631,12 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         _ArrangementTimeline._pixelsPerBeat *
         project.bpm /
         60;
-    final visible = position.viewportDimension - _ArrangementTimeline._labelWidth;
+    final visible =
+        position.viewportDimension - _ArrangementTimeline._labelWidth;
     if (visible <= 80) return;
     if (x > position.pixels + visible - 24 || x < position.pixels) {
-      _timelineScroll.jumpTo(
-          (x - 48).clamp(0.0, position.maxScrollExtent).toDouble());
+      _timelineScroll
+          .jumpTo((x - 48).clamp(0.0, position.maxScrollExtent).toDouble());
     }
   }
 
@@ -8792,9 +8805,9 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         content: SizedBox(
           width: 320,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text(
+            Text(
                 'Enter seconds to three decimal places for millisecond precision.',
-                style: TextStyle(color: Color(0xffa2d5f5), fontSize: 11)),
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 11)),
             const SizedBox(height: 10),
             TextField(
                 controller: position,
@@ -9001,25 +9014,25 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   generateNew = true;
                   Navigator.pop(context);
                 },
-                child: const Row(children: [
-                  Icon(Icons.auto_awesome, color: LostChrome.lime),
+                child: Row(children: [
+                  Icon(Icons.auto_awesome, color: Aero.c.highlight),
                   SizedBox(width: 10),
                   Expanded(child: Text('GENERATE NEW BACKING')),
                 ]),
               )
             else
-              const Padding(
+              Padding(
                 padding: EdgeInsets.fromLTRB(24, 6, 24, 12),
                 child: Text(
                     'Save a guitar take first to generate a new backing.',
-                    style: TextStyle(color: Color(0xffa2d5f5), fontSize: 11)),
+                    style: TextStyle(color: Aero.c.inkSoft, fontSize: 11)),
               ),
             if (choices.isNotEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.fromLTRB(24, 10, 24, 4),
                 child: Text('SAVED BACKINGS',
                     style: TextStyle(
-                        color: LostChrome.ice,
+                        color: Aero.c.inkSoft,
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1)),
@@ -9028,19 +9041,18 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   onPressed: () => Navigator.pop(context, track),
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading:
-                        const Icon(Icons.auto_awesome, color: LostChrome.lime),
+                    leading: Icon(Icons.auto_awesome, color: Aero.c.highlight),
                     title: Text(track.style),
                     subtitle: Text(
                         '${track.genre} • ${track.bpm} BPM • ${track.durationSeconds} sec'),
                   ),
                 )),
             if (choices.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(24),
                 child: Text('No saved backings yet.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Color(0xffa2d5f5))),
+                    style: TextStyle(color: Aero.c.inkSoft)),
               ),
           ],
         ),
@@ -9170,7 +9182,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   value: volume,
                   min: 0,
                   max: 1,
-                  activeColor: LostChrome.lime,
+                  activeColor: Aero.c.highlight,
                   onChanged: (value) => setDialogState(() => volume = value)),
               Text(
                   'PAN  ${pan == 0 ? 'CENTER' : pan < 0 ? 'LEFT' : 'RIGHT'}',
@@ -9179,21 +9191,20 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   value: pan,
                   min: -1,
                   max: 1,
-                  activeColor: LostChrome.electric,
+                  activeColor: Aero.c.accent,
                   onChanged: (value) => setDialogState(() => pan = value)),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
                   'MOVE, TRIM, AND SPLIT CLIPS DIRECTLY ON THE TIMELINE.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xffa2d5f5), fontSize: 9),
+                  style: TextStyle(color: Aero.c.inkSoft, fontSize: 9),
                 ),
               ),
               if (track.toneSnapshot != null)
                 Text('RECORDED WITH ${track.toneSnapshot}',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        color: Color(0xffa2d5f5), fontSize: 10)),
+                    style: TextStyle(color: Aero.c.inkSoft, fontSize: 10)),
             ]),
           ),
           actions: [
@@ -9493,8 +9504,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Row(children: [
-            Icon(Icons.speed_rounded, color: LostChrome.lime),
+          title: Row(children: [
+            Icon(Icons.speed_rounded, color: Aero.c.highlight),
             SizedBox(width: 9),
             Text('VERIFY PROJECT TEMPO'),
           ]),
@@ -9506,7 +9517,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                     ? 'Set the session BPM, or tap along to the guitar.'
                     : 'First guitar take estimated ${project.detectedBpm} BPM at ${(project.tempoConfidence! * 100).round()}% confidence. Confirm or correct it.',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xffa2d5f5)),
+                style: TextStyle(color: Aero.c.inkSoft),
               ),
               if (project.tracks.any((track) =>
                   track.input == TrackInput.guitar &&
@@ -9524,9 +9535,9 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 ),
               if (project.tempoCandidates.length > 1) ...[
                 const SizedBox(height: 9),
-                const Text('OTHER RHYTHMIC READINGS',
+                Text('OTHER RHYTHMIC READINGS',
                     style: TextStyle(
-                        color: LostChrome.ice,
+                        color: Aero.c.inkSoft,
                         fontSize: 9,
                         fontWeight: FontWeight.w900,
                         letterSpacing: .8)),
@@ -9546,25 +9557,25 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                                 '${candidate.bpm} BPM • ${(candidate.confidence * 100).round()}%'),
                             labelStyle: const TextStyle(
                                 fontSize: 9, fontWeight: FontWeight.w900),
-                            selectedColor: LostChrome.lime,
-                            backgroundColor: const Color(0xff103d76),
+                            selectedColor: Aero.c.highlight,
+                            backgroundColor: Aero.c.surfaceHigh,
                           ))
                       .toList(growable: false),
                 ),
               ],
               const SizedBox(height: 12),
               Text('$bpm BPM',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 34,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.pearl)),
+                      color: Aero.c.ink)),
               Slider(
                 value: bpm.toDouble(),
                 min: 40,
                 max: 240,
                 divisions: 200,
                 label: '$bpm BPM',
-                activeColor: LostChrome.lime,
+                activeColor: Aero.c.highlight,
                 onChanged: (value) => setDialogState(() => bpm = value.round()),
               ),
               FilledButton.icon(
@@ -9672,8 +9683,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Row(children: [
-            Icon(Icons.timer_outlined, color: LostChrome.lime),
+          title: Row(children: [
+            Icon(Icons.timer_outlined, color: Aero.c.highlight),
             SizedBox(width: 9),
             Text('METRONOME'),
           ]),
@@ -9684,21 +9695,21 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 value: enabled,
                 onChanged: (value) => setDialogState(() => enabled = value),
                 title: Text(enabled ? 'CLICK ON' : 'CLICK OFF'),
-                activeThumbColor: LostChrome.lime,
+                activeThumbColor: Aero.c.highlight,
               ),
               const SizedBox(height: 6),
               Text('$bpm BPM',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 31,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.pearl)),
+                      color: Aero.c.ink)),
               Slider(
                 value: bpm.toDouble(),
                 min: 30,
                 max: 300,
                 divisions: 270,
                 label: '$bpm BPM',
-                activeColor: LostChrome.lime,
+                activeColor: Aero.c.highlight,
                 onChanged: (value) => setDialogState(() => bpm = value.round()),
               ),
               Row(children: [
@@ -9728,9 +9739,9 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                       setDialogState(() => countInBars = value!),
                 )),
               ]),
-              const Text('The click plays through the active audio output.',
+              Text('The click plays through the active audio output.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xffa2d5f5), fontSize: 11)),
+                  style: TextStyle(color: Aero.c.inkSoft, fontSize: 11)),
             ]),
           ),
           actions: [
@@ -9810,18 +9821,17 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         Container(
           padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xff105494), Color(0xff0b2a61)],
+            gradient: LinearGradient(
+              colors: [Aero.c.line, Aero.c.surfaceAlt],
             ),
             borderRadius: BorderRadius.circular(16),
-            border:
-                Border.all(color: LostChrome.electric.withValues(alpha: .78)),
-            boxShadow: const [
-              BoxShadow(color: Color(0x4429b9ff), blurRadius: 12)
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .78)),
+            boxShadow: [
+              BoxShadow(color: Aero.c.accent.withAlpha(0x44), blurRadius: 12)
             ],
           ),
           child: Row(children: [
-            const Icon(Icons.multitrack_audio, color: LostChrome.lime),
+            Icon(Icons.multitrack_audio, color: Aero.c.highlight),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -9839,8 +9849,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                             : project?.name ?? 'CREATE A PROJECT TO BEGIN',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Color(0xffa2d5f5),
+                    style: TextStyle(
+                        color: Aero.c.inkSoft,
                         fontSize: 10,
                         fontWeight: FontWeight.w800),
                   ),
@@ -9858,20 +9868,20 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                     decoration: BoxDecoration(
-                      color: const Color(0xff071d45),
+                      color: Aero.c.surface,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: project?.tempoConfirmed == true
-                            ? LostChrome.lime.withValues(alpha: .75)
-                            : LostChrome.electric.withValues(alpha: .75),
+                            ? Aero.c.highlight.withValues(alpha: .75)
+                            : Aero.c.accent.withValues(alpha: .75),
                       ),
                     ),
                     child: Text(
                       '${project?.tempoConfirmed == true ? '' : '~'}${project?.detectedBpm ?? project?.bpm ?? 100} BPM',
                       style: TextStyle(
                         color: project?.tempoConfirmed == true
-                            ? LostChrome.lime
-                            : LostChrome.ice,
+                            ? Aero.c.highlight
+                            : Aero.c.inkSoft,
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                       ),
@@ -9890,7 +9900,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   _recordingTrackId == null
                       ? Icons.fiber_manual_record
                       : Icons.stop,
-                  color: const Color(0xffff7892)),
+                  color: Aero.c.danger),
             ),
             IconButton(
               tooltip: _transportPlaying
@@ -9903,9 +9913,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   _transportPlaying
                       ? Icons.stop_circle_outlined
                       : Icons.play_circle_outline,
-                  color: _transportPlaying
-                      ? const Color(0xffff7892)
-                      : LostChrome.lime),
+                  color: _transportPlaying ? Aero.c.danger : Aero.c.highlight),
             ),
             IconButton(
               tooltip: _transportLooping
@@ -9913,7 +9921,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                   : 'Loop project (L)',
               onPressed: _recordingTrackId != null ? null : _toggleLoop,
               icon: Icon(Icons.repeat_rounded,
-                  color: _transportLooping ? LostChrome.lime : LostChrome.ice),
+                  color: _transportLooping ? Aero.c.highlight : Aero.c.inkSoft),
             ),
             IconButton(
               tooltip: _metronomeEnabled
@@ -9922,7 +9930,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
               onPressed: _toggleMetronome,
               onLongPress: _showMetronome,
               icon: Icon(Icons.timer_outlined,
-                  color: _metronomeEnabled ? LostChrome.lime : LostChrome.ice),
+                  color: _metronomeEnabled ? Aero.c.highlight : Aero.c.inkSoft),
             ),
             IconButton(
                 tooltip: 'New project',
@@ -10041,7 +10049,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
               onPressed: _openBackingFromProject,
               icon: const Icon(Icons.auto_awesome, size: 16),
               label: const Text('ADD BACKING'),
-              style: FilledButton.styleFrom(backgroundColor: LostChrome.lime),
+              style: FilledButton.styleFrom(backgroundColor: Aero.c.highlight),
             ),
           ]),
         ],
@@ -10186,7 +10194,7 @@ class PlayStopButton extends StatelessWidget {
             tooltip: mine ? 'Stop' : tooltip,
             onPressed: mine ? (onStop ?? LocalPlayback.instance.stop) : onPlay,
             icon: Icon(mine ? Icons.stop : icon,
-                color: mine ? const Color(0xffff7892) : color),
+                color: mine ? Aero.c.danger : color),
           );
         },
       );
@@ -10332,7 +10340,7 @@ class _GuitarTakeTrimDialogState extends State<_GuitarTakeTrimDialog> {
     final selected = _range.end - _range.start;
     return AlertDialog(
       title: Row(children: [
-        const Icon(Icons.content_cut_rounded, color: LostChrome.lime),
+        Icon(Icons.content_cut_rounded, color: Aero.c.highlight),
         const SizedBox(width: 9),
         Text(widget.preserveSource ? 'TRIM TIMELINE CLIP' : 'TRIM GUITAR TAKE'),
       ]),
@@ -10345,13 +10353,13 @@ class _GuitarTakeTrimDialogState extends State<_GuitarTakeTrimDialog> {
                 : available < widget.capacitySeconds
                     ? 'Only ${_clock(available)} of guitar is available so far. Play longer to fill the three-minute buffer.'
                     : 'The rolling three-minute guitar buffer is full. Choose the section to keep.',
-            style: const TextStyle(color: Color(0xffa2d5f5)),
+            style: TextStyle(color: Aero.c.inkSoft),
           ),
           const SizedBox(height: 16),
           _TrimTimeline(
             range: _range,
             maximum: available,
-            accent: LostChrome.electric,
+            accent: Aero.c.accent,
             waveform: _waveform,
           ),
           RangeSlider(
@@ -10361,7 +10369,7 @@ class _GuitarTakeTrimDialogState extends State<_GuitarTakeTrimDialog> {
             // Continuous values preserve the exact selection. The timeline's
             // Timing control provides typed millisecond positioning.
             labels: RangeLabels(_clock(_range.start), _clock(_range.end)),
-            activeColor: LostChrome.lime,
+            activeColor: Aero.c.highlight,
             onChanged: available < .1
                 ? null
                 : (range) {
@@ -10371,20 +10379,20 @@ class _GuitarTakeTrimDialogState extends State<_GuitarTakeTrimDialog> {
           ),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             Text('START  ${_clock(_range.start)}',
-                style: const TextStyle(
-                    fontWeight: FontWeight.w900, color: LostChrome.ice)),
+                style: TextStyle(
+                    fontWeight: FontWeight.w900, color: Aero.c.inkSoft)),
             Text('END  ${_clock(_range.end)}',
-                style: const TextStyle(
-                    fontWeight: FontWeight.w900, color: LostChrome.ice)),
+                style: TextStyle(
+                    fontWeight: FontWeight.w900, color: Aero.c.inkSoft)),
           ]),
           const SizedBox(height: 9),
           Text(
               widget.preserveSource
                   ? 'KEEPING ${_clock(selected)} • THE SOURCE TAKE IS UNCHANGED'
                   : 'KEEPING ${_clock(selected)} • THE REST WILL BE TRIMMED',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 10,
-                  color: LostChrome.lime,
+                  color: Aero.c.highlight,
                   fontWeight: FontWeight.w900,
                   letterSpacing: .75)),
         ]),
@@ -10461,7 +10469,7 @@ class _TrimTimelinePainter extends CustomPainter {
     final lane = RRect.fromRectAndRadius(
         Rect.fromLTWH(0, 9, size.width, size.height - 18),
         const Radius.circular(9));
-    canvas.drawRRect(lane, Paint()..color = const Color(0xff061938));
+    canvas.drawRRect(lane, Paint()..color = Aero.c.surface);
     final selectedStart =
         maximum == 0 ? 0.0 : range.start / maximum * size.width;
     final selectedEnd = maximum == 0 ? 0.0 : range.end / maximum * size.width;
@@ -10472,14 +10480,17 @@ class _TrimTimelinePainter extends CustomPainter {
         Paint()..color = accent.withValues(alpha: .72));
     final peaks = waveform;
     if (peaks != null && peaks.isNotEmpty) {
-      paintPeakWaveform(canvas, Rect.fromLTWH(0, 11, size.width, size.height - 22),
-          peaks, LostChrome.pearl.withValues(alpha: .72));
+      paintPeakWaveform(
+          canvas,
+          Rect.fromLTWH(0, 11, size.width, size.height - 22),
+          peaks,
+          Aero.c.ink.withValues(alpha: .72));
     } else {
       canvas.drawLine(
           Offset(10, size.height / 2),
           Offset(size.width - 10, size.height / 2),
           Paint()
-            ..color = LostChrome.pearl.withValues(alpha: .25)
+            ..color = Aero.c.ink.withValues(alpha: .25)
             ..strokeWidth = 1);
     }
   }
@@ -10497,8 +10508,7 @@ class _TrackEmpty extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.folder_copy_outlined,
-              size: 42, color: LostChrome.electric),
+          Icon(Icons.folder_copy_outlined, size: 42, color: Aero.c.accent),
           const SizedBox(height: 10),
           const Text('START A PROJECT',
               style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
@@ -10537,14 +10547,14 @@ class _ProjectRail extends StatelessWidget {
               onSelected: (_) => onSelected(project.id),
               label: Text(project.name, overflow: TextOverflow.ellipsis),
               labelStyle: TextStyle(
-                  color: selected ? LostChrome.navy : LostChrome.ice,
+                  color: selected ? Aero.c.surface : Aero.c.inkSoft,
                   fontWeight: FontWeight.w800),
-              backgroundColor: const Color(0xff123c72),
-              selectedColor: LostChrome.lime,
+              backgroundColor: Aero.c.surfaceHigh,
+              selectedColor: Aero.c.highlight,
               side: BorderSide(
                   color: selected
-                      ? LostChrome.lime
-                      : LostChrome.electric.withValues(alpha: .55)),
+                      ? Aero.c.highlight
+                      : Aero.c.accent.withValues(alpha: .55)),
             );
           },
         ),
@@ -10581,15 +10591,14 @@ class _TimelineEditBar extends StatelessWidget {
         height: 39,
         padding: const EdgeInsets.symmetric(horizontal: 7),
         decoration: BoxDecoration(
-          color: const Color(0xff082554),
+          color: Aero.c.surfaceAlt,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: LostChrome.electric.withValues(alpha: .52)),
+          border: Border.all(color: Aero.c.accent.withValues(alpha: .52)),
         ),
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.edit_note_rounded,
-                color: LostChrome.lime, size: 18),
+            Icon(Icons.edit_note_rounded, color: Aero.c.highlight, size: 18),
             const SizedBox(width: 5),
             const Text('CLIP EDIT',
                 style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900)),
@@ -10625,9 +10634,9 @@ class _TimelineEditBar extends StatelessWidget {
                 enabled: hasSelection,
                 onTap: onDelete),
             const SizedBox(width: 16),
-            const Text('SNAP',
+            Text('SNAP',
                 style: TextStyle(
-                    color: Color(0xffa2d5f5),
+                    color: Aero.c.inkSoft,
                     fontSize: 9,
                     fontWeight: FontWeight.w900)),
             const SizedBox(width: 5),
@@ -10635,9 +10644,9 @@ class _TimelineEditBar extends StatelessWidget {
               child: DropdownButton<TimelineSnap>(
                 value: snap,
                 isDense: true,
-                dropdownColor: const Color(0xff103d76),
-                style: const TextStyle(
-                    color: LostChrome.lime,
+                dropdownColor: Aero.c.surfaceHigh,
+                style: TextStyle(
+                    color: Aero.c.highlight,
                     fontSize: 10,
                     fontWeight: FontWeight.w900),
                 items: TimelineSnap.values
@@ -10672,7 +10681,7 @@ class _TimelineToolButton extends StatelessWidget {
         label: Text(label),
         style: TextButton.styleFrom(
           foregroundColor:
-              enabled ? LostChrome.ice : LostChrome.ice.withValues(alpha: .3),
+              enabled ? Aero.c.inkSoft : Aero.c.inkSoft.withValues(alpha: .3),
           padding: const EdgeInsets.symmetric(horizontal: 6),
           textStyle: const TextStyle(fontSize: 9, fontWeight: FontWeight.w900),
         ),
@@ -10737,10 +10746,12 @@ class _ArrangementTimeline extends StatelessWidget {
     // Fills the Studio's height; tracks scroll inside it.
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xff061b40),
+        color: Aero.c.surface,
         borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: LostChrome.electric.withValues(alpha: .65)),
-        boxShadow: const [BoxShadow(color: Color(0x3329b9ff), blurRadius: 9)],
+        border: Border.all(color: Aero.c.accent.withValues(alpha: .65)),
+        boxShadow: [
+          BoxShadow(color: Aero.c.accent.withAlpha(0x33), blurRadius: 9)
+        ],
       ),
       child: Scrollbar(
         controller: controller,
@@ -10760,11 +10771,11 @@ class _ArrangementTimeline extends StatelessWidget {
                       width: _labelWidth,
                       padding: const EdgeInsets.only(left: 10),
                       alignment: Alignment.centerLeft,
-                      decoration: const BoxDecoration(color: Color(0xff0b315f)),
+                      decoration: BoxDecoration(color: Aero.c.surfaceAlt),
                       child: Text(
                           '${project.bpm} BPM • ${project.timeSignature}',
-                          style: const TextStyle(
-                              color: LostChrome.lime,
+                          style: TextStyle(
+                              color: Aero.c.highlight,
                               fontSize: 9,
                               fontWeight: FontWeight.w900)),
                     ),
@@ -10863,11 +10874,11 @@ class _TimelineTrackRow extends StatelessWidget {
             decoration: BoxDecoration(
               color: selectedTrackId == track.id
                   ? track.input.color.withValues(alpha: .22)
-                  : const Color(0xff0a2a57),
+                  : Aero.c.surfaceAlt,
               border: Border(
                   left: BorderSide(color: track.input.color, width: 3),
                   bottom:
-                      BorderSide(color: LostChrome.ice.withValues(alpha: .14))),
+                      BorderSide(color: Aero.c.inkSoft.withValues(alpha: .14))),
             ),
             child: header,
           ),
@@ -10933,7 +10944,7 @@ class _TimelineTrackRow extends StatelessWidget {
         bottom: 2,
         width: 2,
         child: IgnorePointer(
-            child: ColoredBox(color: LostChrome.lime.withValues(alpha: .55))),
+            child: ColoredBox(color: Aero.c.highlight.withValues(alpha: .55))),
       );
       for (final clip in track.timelineClips) {
         final clipEnd = math.min(clip.timelineEndMilliseconds, start + length);
@@ -10944,7 +10955,9 @@ class _TimelineTrackRow extends StatelessWidget {
                 clip.timelineStartMilliseconds);
         yield Positioned(
           key: ValueKey('loop-${clip.id}-$pass'),
-          left: (clip.timelineStartMilliseconds + offset) / 1000 * pixelsPerSecond,
+          left: (clip.timelineStartMilliseconds + offset) /
+              1000 *
+              pixelsPerSecond,
           top: 5,
           width: math.max(
               8.0, shown.durationMilliseconds / 1000 * pixelsPerSecond),
@@ -11088,14 +11101,14 @@ class _TimelineClipWidgetState extends State<_TimelineClipWidget> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: widget.selected
-                    ? LostChrome.lime
+                    ? Aero.c.highlight
                     : widget.track.input.color,
                 width: widget.selected ? 2 : 1,
               ),
               boxShadow: widget.selected
                   ? [
                       BoxShadow(
-                          color: LostChrome.lime.withValues(alpha: .35),
+                          color: Aero.c.highlight.withValues(alpha: .35),
                           blurRadius: 8)
                     ]
                   : null,
@@ -11129,8 +11142,8 @@ class _TimelineClipWidgetState extends State<_TimelineClipWidget> {
                               widget.track.name.toUpperCase(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: LostChrome.pearl,
+                          style: TextStyle(
+                              color: Aero.c.ink,
                               fontSize: 9,
                               fontWeight: FontWeight.w900),
                         ),
@@ -11171,8 +11184,7 @@ class _ClipDragHandle extends StatelessWidget {
           width: 18,
           alignment: alignment,
           color: Colors.transparent,
-          child: Icon(icon,
-              size: 12, color: LostChrome.pearl.withValues(alpha: .9)),
+          child: Icon(icon, size: 12, color: Aero.c.ink.withValues(alpha: .9)),
         ),
       );
 }
@@ -11228,7 +11240,8 @@ List<double> waveformColumns(List<double> peaks, int columns,
 
 /// Draws [peaks] (from [from] to [to] of the take) across [rect] as a filled
 /// envelope mirrored about its middle, one column per pixel.
-void paintPeakWaveform(Canvas canvas, Rect rect, List<double> peaks, Color color,
+void paintPeakWaveform(
+    Canvas canvas, Rect rect, List<double> peaks, Color color,
     {double from = 0, double to = 1}) {
   final columns = rect.width.floor();
   final values = waveformColumns(peaks, columns, from: from, to: to);
@@ -11292,8 +11305,7 @@ class _TimelineRulerPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-        Offset.zero & size, Paint()..color = const Color(0xff0b315f));
+    canvas.drawRect(Offset.zero & size, Paint()..color = Aero.c.surfaceAlt);
     final beatWidth = beatMilliseconds / 1000 * pixelsPerSecond;
     for (var beat = 0; beat * beatWidth <= size.width; beat++) {
       final x = beat * beatWidth;
@@ -11302,7 +11314,7 @@ class _TimelineRulerPainter extends CustomPainter {
           Offset(x, bar ? 0 : 14),
           Offset(x, size.height),
           Paint()
-            ..color = (bar ? LostChrome.electric : LostChrome.ice)
+            ..color = (bar ? Aero.c.accent : Aero.c.inkSoft)
                 .withValues(alpha: bar ? .75 : .22)
             ..strokeWidth = bar ? 1.2 : .7);
       if (bar) {
@@ -11310,10 +11322,8 @@ class _TimelineRulerPainter extends CustomPainter {
           text: TextSpan(
               text:
                   '${beat ~/ beatsPerBar + 1}  ${(beat * beatMilliseconds / 1000).toStringAsFixed(1)}s',
-              style: const TextStyle(
-                  color: LostChrome.pearl,
-                  fontSize: 9,
-                  fontWeight: FontWeight.w900)),
+              style: TextStyle(
+                  color: Aero.c.ink, fontSize: 9, fontWeight: FontWeight.w900)),
           textDirection: TextDirection.ltr,
         )..layout();
         label.paint(canvas, Offset(x + 4, 2));
@@ -11324,7 +11334,7 @@ class _TimelineRulerPainter extends CustomPainter {
         Offset(playheadX, 0),
         Offset(playheadX, size.height),
         Paint()
-          ..color = LostChrome.lime
+          ..color = Aero.c.highlight
           ..strokeWidth = 1.5);
   }
 
@@ -11347,8 +11357,7 @@ class _TimelineGridPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-        Offset.zero & size, Paint()..color = const Color(0xff061a3b));
+    canvas.drawRect(Offset.zero & size, Paint()..color = Aero.c.surface);
     final beatWidth = beatMilliseconds / 1000 * pixelsPerSecond;
     for (var beat = 0; beat * beatWidth <= size.width; beat++) {
       final x = beat * beatWidth;
@@ -11356,7 +11365,7 @@ class _TimelineGridPainter extends CustomPainter {
           Offset(x, 0),
           Offset(x, size.height),
           Paint()
-            ..color = LostChrome.ice
+            ..color = Aero.c.inkSoft
                 .withValues(alpha: beat % beatsPerBar == 0 ? .19 : .08));
     }
     final playheadX = playheadMilliseconds / 1000 * pixelsPerSecond;
@@ -11364,7 +11373,7 @@ class _TimelineGridPainter extends CustomPainter {
         Offset(playheadX, 0),
         Offset(playheadX, size.height),
         Paint()
-          ..color = LostChrome.lime.withValues(alpha: .8)
+          ..color = Aero.c.highlight.withValues(alpha: .8)
           ..strokeWidth = 1.2);
   }
 
@@ -11526,14 +11535,13 @@ class _TrackHeader extends StatelessWidget {
                   child: Text(track.name.toUpperCase(),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: LostChrome.pearl,
+                      style: TextStyle(
+                          color: Aero.c.ink,
                           fontSize: 10,
                           fontWeight: FontWeight.w900)),
                 ),
                 if (track.looping) ...[
-                  const Icon(Icons.repeat_rounded,
-                      size: 11, color: LostChrome.lime),
+                  Icon(Icons.repeat_rounded, size: 11, color: Aero.c.highlight),
                   const SizedBox(width: 2),
                 ],
                 Text(
@@ -11544,8 +11552,8 @@ class _TrackHeader extends StatelessWidget {
                             : 'EMPTY',
                     style: TextStyle(
                         color: track.looping
-                            ? LostChrome.lime
-                            : LostChrome.ice.withValues(alpha: .7),
+                            ? Aero.c.highlight
+                            : Aero.c.inkSoft.withValues(alpha: .7),
                         fontSize: 8,
                         fontWeight: FontWeight.w900)),
                 const SizedBox(width: 4),
@@ -11567,8 +11575,8 @@ class _TrackHeader extends StatelessWidget {
                       icon: Icon(Icons.repeat_rounded,
                           size: 16,
                           color: track.looping
-                              ? LostChrome.lime
-                              : LostChrome.ice.withValues(alpha: .55)),
+                              ? Aero.c.highlight
+                              : Aero.c.inkSoft.withValues(alpha: .55)),
                     ),
                   IconButton(
                     tooltip: _guitar
@@ -11590,9 +11598,9 @@ class _TrackHeader extends StatelessWidget {
                             size: 17,
                             color: _guitar
                                 ? armed
-                                    ? LostChrome.lime
-                                    : const Color(0xffff5b7b)
-                                : LostChrome.ice.withValues(alpha: .45)),
+                                    ? Aero.c.highlight
+                                    : Aero.c.danger
+                                : Aero.c.inkSoft.withValues(alpha: .45)),
                   ),
                   IconButton(
                     tooltip: playing ? 'Stop' : 'Play this track',
@@ -11601,7 +11609,7 @@ class _TrackHeader extends StatelessWidget {
                     icon: Icon(
                         playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
                         size: 18,
-                        color: playing ? const Color(0xffff7892) : null),
+                        color: playing ? Aero.c.danger : null),
                   ),
                   if (_guitar) ...[
                     const SizedBox(width: 3),
@@ -11648,16 +11656,16 @@ class _TrackToggle extends StatelessWidget {
           height: 19,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: active ? LostChrome.lime : const Color(0xff123d70),
+            color: active ? Aero.c.highlight : Aero.c.surfaceHigh,
             borderRadius: BorderRadius.circular(5),
             border: Border.all(
                 color: active
-                    ? LostChrome.lime
-                    : LostChrome.ice.withValues(alpha: .45)),
+                    ? Aero.c.highlight
+                    : Aero.c.inkSoft.withValues(alpha: .45)),
           ),
           child: Text(label,
               style: TextStyle(
-                  color: active ? LostChrome.navy : LostChrome.ice,
+                  color: active ? Aero.c.surface : Aero.c.inkSoft,
                   fontSize: 10,
                   fontWeight: FontWeight.w900)),
         ),
@@ -11678,7 +11686,7 @@ class _TrackLevelMeter extends StatelessWidget {
         height: 22,
         alignment: Alignment.bottomCenter,
         decoration: BoxDecoration(
-          color: const Color(0xff031635),
+          color: Aero.c.surface,
           borderRadius: BorderRadius.circular(4),
           border: Border.all(color: color.withValues(alpha: .55)),
         ),
@@ -11766,13 +11774,16 @@ class _TrackWaveformPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final mid = size.height / 2;
     canvas.drawLine(Offset.zero.translate(0, mid), Offset(size.width, mid),
-        Paint()..color = LostChrome.ice.withValues(alpha: .18));
+        Paint()..color = Aero.c.inkSoft.withValues(alpha: .18));
     final startX = (track.clipStartSeconds.clamp(0, 30) / 30) * size.width;
     final visibleWidth = math.max(20.0, size.width - startX);
     final waveform = peaks;
     if (waveform != null && waveform.isNotEmpty) {
-      paintPeakWaveform(canvas, Rect.fromLTWH(startX, 4, visibleWidth, size.height - 8),
-          waveform, track.input.color.withValues(alpha: .84));
+      paintPeakWaveform(
+          canvas,
+          Rect.fromLTWH(startX, 4, visibleWidth, size.height - 8),
+          waveform,
+          track.input.color.withValues(alpha: .84));
     }
     if (track.hasTake) {
       final cursorX = (playheadSeconds.clamp(0, 30) / 30) * size.width;
@@ -11780,7 +11791,7 @@ class _TrackWaveformPainter extends CustomPainter {
           Offset(cursorX, 0),
           Offset(cursorX, size.height),
           Paint()
-            ..color = LostChrome.lime.withValues(alpha: .85)
+            ..color = Aero.c.highlight.withValues(alpha: .85)
             ..strokeWidth = 1.2);
     }
   }
@@ -12025,14 +12036,14 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                                     ? 'No Studio takes yet.'
                                     : 'No riffs saved here yet.')
                                 : 'Nothing matches “$query”.',
-                            style: const TextStyle(color: Color(0xffa2d5f5))));
+                            style: TextStyle(color: Aero.c.inkSoft)));
                   }
                   if (riffs.isEmpty) {
-                    return const Center(
+                    return Center(
                         child: Text(
                             'Play a riff, then tap SAVE to keep what you just played.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: Color(0xffa2d5f5))));
+                            style: TextStyle(color: Aero.c.inkSoft)));
                   }
                   return ListView.separated(
                     itemCount: riffs.length,
@@ -12040,8 +12051,7 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                     itemBuilder: (context, index) {
                       final riff = riffs[index];
                       return ListTile(
-                        leading: const Icon(Icons.music_note,
-                            color: LostChrome.electric),
+                        leading: Icon(Icons.music_note, color: Aero.c.accent),
                         title: Text(riff.name,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
@@ -12062,13 +12072,13 @@ class _RiffVaultSheetState extends State<RiffVaultSheet> {
                           IconButton(
                               tooltip: 'Make backing track',
                               onPressed: () => _showBackingTracks(riff),
-                              icon: const Icon(Icons.auto_awesome,
-                                  color: LostChrome.lime)),
+                              icon: Icon(Icons.auto_awesome,
+                                  color: Aero.c.highlight)),
                           IconButton(
                               tooltip: 'Open in Tone Lab',
                               onPressed: () => _showToneLab(riff),
-                              icon: const Icon(Icons.science_outlined,
-                                  color: LostChrome.lime)),
+                              icon: Icon(Icons.science_outlined,
+                                  color: Aero.c.highlight)),
                           PopupMenuButton<String>(
                             tooltip: 'More',
                             onSelected: (action) => switch (action) {
@@ -12238,7 +12248,7 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Row(children: [
-              const Icon(Icons.auto_awesome, color: LostChrome.lime),
+              Icon(Icons.auto_awesome, color: Aero.c.highlight),
               const SizedBox(width: 8),
               const Expanded(
                   child: Text('BACKING LAB',
@@ -12250,7 +12260,7 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
             ]),
             Text(
                 'Build a supporting track around “${widget.riff.name}”. Saved results play offline.',
-                style: const TextStyle(color: Color(0xffa2d5f5))),
+                style: TextStyle(color: Aero.c.inkSoft)),
             const SizedBox(height: 12),
             FutureBuilder<BackingTrackStatus>(
               future: _status,
@@ -12352,9 +12362,9 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
                   }
                   final tracks = snapshot.data ?? const [];
                   if (tracks.isEmpty) {
-                    return const Center(
+                    return Center(
                         child: Text('No backing tracks yet.',
-                            style: TextStyle(color: Color(0xffa2d5f5))));
+                            style: TextStyle(color: Aero.c.inkSoft)));
                   }
                   return ListView.separated(
                     itemCount: tracks.length,
@@ -12373,9 +12383,7 @@ class _BackingTrackSheetState extends State<BackingTrackSheet> {
                       return ListTile(
                         leading: Icon(
                             isReady ? Icons.music_note : Icons.hourglass_top,
-                            color: isReady
-                                ? LostChrome.electric
-                                : LostChrome.lime),
+                            color: isReady ? Aero.c.accent : Aero.c.highlight),
                         title: Text(track.style,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(status,
@@ -12416,11 +12424,11 @@ class _BackingTrackNotice extends StatelessWidget {
         margin: const EdgeInsets.only(top: 8),
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: const Color(0xff12386b),
-          border: Border.all(color: LostChrome.electric),
+          color: Aero.c.surfaceHigh,
+          border: Border.all(color: Aero.c.accent),
           borderRadius: BorderRadius.circular(15),
         ),
-        child: Text(text, style: const TextStyle(color: Color(0xffd9f4ff))),
+        child: Text(text, style: TextStyle(color: Aero.c.ink)),
       );
 }
 
@@ -12565,10 +12573,12 @@ class _ControlSlider extends StatelessWidget {
     return Container(
       width: 126,
       decoration: BoxDecoration(
-        color: const Color(0xaa061b42),
+        color: Aero.c.surface.withAlpha(0xaa),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: LostChrome.electric.withValues(alpha: .78)),
-        boxShadow: const [BoxShadow(color: Color(0x6629b9ff), blurRadius: 10)],
+        border: Border.all(color: Aero.c.accent.withValues(alpha: .78)),
+        boxShadow: [
+          BoxShadow(color: Aero.c.accent.withAlpha(0x66), blurRadius: 10)
+        ],
       ),
       child: Column(
         children: [
@@ -12584,13 +12594,13 @@ class _ControlSlider extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
             decoration: BoxDecoration(
-              color: LostChrome.electric.withValues(alpha: .18),
+              color: Aero.c.accent.withValues(alpha: .18),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
               onToggle != null && value == 0 ? 'OFF' : definition.format(value),
-              style: const TextStyle(
-                color: LostChrome.ice,
+              style: TextStyle(
+                color: Aero.c.inkSoft,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -12617,11 +12627,11 @@ class _ControlSlider extends StatelessWidget {
               child: Text(value == 0 ? 'TURN ON' : 'TURN OFF'),
             )
           else
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(bottom: 11),
               child: Icon(
                 Icons.drag_indicator,
-                color: LostChrome.ice,
+                color: Aero.c.inkSoft,
                 size: 18,
               ),
             ),
@@ -12945,15 +12955,14 @@ class _AiToneMatrixLoaderState extends State<_AiToneMatrixLoader>
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(22),
-            border:
-                Border.all(color: LostChrome.electric.withValues(alpha: .8)),
-            gradient: const LinearGradient(
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .8)),
+            gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xff124f92), Color(0xff092957), Color(0xff04132e)],
+              colors: [Aero.c.line, Aero.c.surfaceAlt, Aero.c.surface],
             ),
-            boxShadow: const [
-              BoxShadow(color: Color(0x5529b9ff), blurRadius: 18),
+            boxShadow: [
+              BoxShadow(color: Aero.c.accent.withAlpha(0x55), blurRadius: 18),
             ],
           ),
           child: Column(
@@ -12965,11 +12974,11 @@ class _AiToneMatrixLoaderState extends State<_AiToneMatrixLoader>
                     Container(
                       width: 10,
                       height: 10,
-                      decoration: const BoxDecoration(
+                      decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: LostChrome.lime,
+                        color: Aero.c.highlight,
                         boxShadow: [
-                          BoxShadow(color: LostChrome.lime, blurRadius: 9),
+                          BoxShadow(color: Aero.c.highlight, blurRadius: 9),
                         ],
                       ),
                     ),
@@ -12977,18 +12986,18 @@ class _AiToneMatrixLoaderState extends State<_AiToneMatrixLoader>
                     Expanded(
                       child: Text(
                         widget.stage,
-                        style: const TextStyle(
-                          color: LostChrome.lime,
+                        style: TextStyle(
+                          color: Aero.c.highlight,
                           fontSize: 12,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 1.45,
                         ),
                       ),
                     ),
-                    const Text(
+                    Text(
                       'LIVE',
                       style: TextStyle(
-                        color: LostChrome.ice,
+                        color: Aero.c.inkSoft,
                         fontSize: 9,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.1,
@@ -12997,9 +13006,9 @@ class _AiToneMatrixLoaderState extends State<_AiToneMatrixLoader>
                   ],
                 ),
               ),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Divider(color: Color(0x665fdcff), height: 13),
+                child: Divider(color: Aero.c.inkSoft.withAlpha(0x66), height: 13),
               ),
               Expanded(
                 child: RepaintBoundary(
@@ -13012,18 +13021,17 @@ class _AiToneMatrixLoaderState extends State<_AiToneMatrixLoader>
                   ),
                 ),
               ),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.fromLTRB(16, 3, 16, 15),
                 child: Row(
                   children: [
-                    Icon(Icons.bolt_rounded,
-                        color: LostChrome.electric, size: 16),
+                    Icon(Icons.bolt_rounded, color: Aero.c.accent, size: 16),
                     SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'MATCHING HARDWARE, CAPTURES, AND CABINET RESPONSE',
                         style: TextStyle(
-                          color: LostChrome.ice,
+                          color: Aero.c.inkSoft,
                           fontSize: 8.5,
                           fontWeight: FontWeight.w900,
                           letterSpacing: .8,
@@ -13057,8 +13065,8 @@ class _AiToneMatrixPainter extends CustomPainter {
         center: Alignment(phase * 2 - 1, -.15),
         radius: 1.15,
         colors: [
-          LostChrome.electric.withValues(alpha: .21),
-          LostChrome.electric.withValues(alpha: 0),
+          Aero.c.accent.withValues(alpha: .21),
+          Aero.c.accent.withValues(alpha: 0),
         ],
       ).createShader(Offset.zero & size);
     canvas.drawRect(Offset.zero & size, haze);
@@ -13074,8 +13082,8 @@ class _AiToneMatrixPainter extends CustomPainter {
         final wave =
             (math.sin(column * .78 - phase * math.pi * 4 + row) + 1) / 2;
         final active = math.max(beam, wave * .16);
-        final color = Color.lerp(const Color(0xff17477d),
-            row.isEven ? LostChrome.electric : LostChrome.lime, active)!;
+        final color = Color.lerp(Aero.c.line,
+            row.isEven ? Aero.c.accent : Aero.c.highlight, active)!;
         if (active > .48) {
           canvas.drawCircle(
             Offset(x, y),
@@ -13092,7 +13100,7 @@ class _AiToneMatrixPainter extends CustomPainter {
         );
         if (active > .72) {
           canvas.drawCircle(Offset(x - baseRadius * .35, y - baseRadius * .4),
-              baseRadius * .42, Paint()..color = LostChrome.pearl);
+              baseRadius * .42, Paint()..color = Aero.c.ink);
         }
       }
     }
@@ -13101,9 +13109,9 @@ class _AiToneMatrixPainter extends CustomPainter {
     final scan = Paint()
       ..shader = LinearGradient(
         colors: [
-          LostChrome.electric.withValues(alpha: 0),
-          LostChrome.ice.withValues(alpha: .88),
-          LostChrome.electric.withValues(alpha: 0),
+          Aero.c.accent.withValues(alpha: 0),
+          Aero.c.inkSoft.withValues(alpha: .88),
+          Aero.c.accent.withValues(alpha: 0),
         ],
       ).createShader(Rect.fromLTWH(scanX - 15, 0, 30, size.height));
     canvas.drawRect(Rect.fromLTWH(scanX - 15, 0, 30, size.height), scan);
@@ -13128,14 +13136,14 @@ class _AquaToneConsoleHeader extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(13, 10, 8, 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(17),
-          border: Border.all(color: LostChrome.ice.withValues(alpha: .9)),
-          gradient: const LinearGradient(
+          border: Border.all(color: Aero.c.inkSoft.withValues(alpha: .9)),
+          gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xff258cd0), Color(0xff104b91), Color(0xff08265b)],
+            colors: [Aero.c.lineStrong, Aero.c.surfaceHigh, Aero.c.surfaceAlt],
           ),
-          boxShadow: const [
-            BoxShadow(color: Color(0x5529b9ff), blurRadius: 14),
+          boxShadow: [
+            BoxShadow(color: Aero.c.accent.withAlpha(0x55), blurRadius: 14),
           ],
         ),
         child: Row(
@@ -13145,37 +13153,37 @@ class _AquaToneConsoleHeader extends StatelessWidget {
               height: 39,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                border: Border.all(color: LostChrome.pearl, width: 1.5),
-                gradient: const RadialGradient(
+                border: Border.all(color: Aero.c.ink, width: 1.5),
+                gradient: RadialGradient(
                   center: Alignment(-.3, -.35),
                   colors: [
-                    Color(0xff86efff),
-                    Color(0xff1b77c8),
-                    Color(0xff092d67)
+                    Aero.c.inkSoft,
+                    Aero.c.accentDeep,
+                    Aero.c.surfaceHigh
                   ],
                 ),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x9929d8ff), blurRadius: 11)
+                boxShadow: [
+                  BoxShadow(color: Aero.c.accent.withAlpha(0x99), blurRadius: 11)
                 ],
               ),
-              child: const Icon(Icons.auto_awesome,
-                  color: LostChrome.lime, size: 21),
+              child:
+                  Icon(Icons.auto_awesome, color: Aero.c.highlight, size: 21),
             ),
             const SizedBox(width: 10),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('AQUA SIGNAL CONSOLE',
                       style: TextStyle(
-                          color: LostChrome.pearl,
+                          color: Aero.c.ink,
                           fontSize: 13,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 1.05)),
                   SizedBox(height: 2),
                   Text('DESCRIBE → DISCOVER → BUILD A RIG',
                       style: TextStyle(
-                          color: LostChrome.ice,
+                          color: Aero.c.inkSoft,
                           fontSize: 8,
                           fontWeight: FontWeight.w900,
                           letterSpacing: .8)),
@@ -13186,7 +13194,7 @@ class _AquaToneConsoleHeader extends StatelessWidget {
               tooltip: 'Refresh connection status',
               onPressed: busy ? null : onRefresh,
               icon: const Icon(Icons.refresh_rounded),
-              color: LostChrome.pearl,
+              color: Aero.c.ink,
             ),
           ],
         ),
@@ -13211,22 +13219,22 @@ class _AquaTonePrompt extends StatelessWidget {
         padding: const EdgeInsets.all(11),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(17),
-          color: const Color(0xaa061b42),
-          border: Border.all(color: LostChrome.electric.withValues(alpha: .85)),
-          boxShadow: const [
-            BoxShadow(color: Color(0x3329b9ff), blurRadius: 12)
+          color: Aero.c.surface.withAlpha(0xaa),
+          border: Border.all(color: Aero.c.accent.withValues(alpha: .85)),
+          boxShadow: [
+            BoxShadow(color: Aero.c.accent.withAlpha(0x33), blurRadius: 12)
           ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.graphic_eq, color: LostChrome.lime, size: 17),
+                Icon(Icons.graphic_eq, color: Aero.c.highlight, size: 17),
                 SizedBox(width: 7),
                 Text('SIGNAL REQUEST',
                     style: TextStyle(
-                        color: LostChrome.ice,
+                        color: Aero.c.inkSoft,
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.05)),
@@ -13241,23 +13249,22 @@ class _AquaTonePrompt extends StatelessWidget {
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.search,
               onSubmitted: busy ? null : (_) => onPlan(),
-              style: const TextStyle(
-                  color: LostChrome.pearl, fontWeight: FontWeight.w700),
+              style: TextStyle(color: Aero.c.ink, fontWeight: FontWeight.w700),
               decoration: InputDecoration(
                 hintText:
                     'Tight high-gain thrash rhythm with a dry, cutting lead…',
                 hintStyle:
-                    TextStyle(color: LostChrome.ice.withValues(alpha: .55)),
+                    TextStyle(color: Aero.c.inkSoft.withValues(alpha: .55)),
                 filled: true,
-                fillColor: const Color(0xff061733),
+                fillColor: Aero.c.surface,
                 contentPadding: const EdgeInsets.all(12),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0xff64d8ff)),
+                  borderSide: BorderSide(color: Aero.c.inkSoft),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0xff64d8ff)),
+                  borderSide: BorderSide(color: Aero.c.inkSoft),
                 ),
               ),
             ),
@@ -13287,8 +13294,8 @@ class _AquaTonePrompt extends StatelessWidget {
               label: const Text('SCAN FOR RIGS'),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
-                backgroundColor: LostChrome.lime,
-                foregroundColor: LostChrome.navy,
+                backgroundColor: Aero.c.highlight,
+                foregroundColor: Aero.c.surface,
                 textStyle: const TextStyle(
                     fontWeight: FontWeight.w900, letterSpacing: .85),
               ),
@@ -13309,8 +13316,8 @@ class _PromptChip extends StatelessWidget {
         label: Text(label,
             style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900)),
         onPressed: onTap,
-        backgroundColor: const Color(0x553876d6),
-        side: BorderSide(color: LostChrome.ice.withValues(alpha: .45)),
+        backgroundColor: Aero.c.accentDeep.withAlpha(0x55),
+        side: BorderSide(color: Aero.c.inkSoft.withValues(alpha: .45)),
       );
 }
 
@@ -13323,12 +13330,12 @@ class _ToneMemoryReadyBanner extends StatelessWidget {
         decoration: BoxDecoration(
           color: const Color(0x3320c9a4),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: LostChrome.lime.withValues(alpha: .65)),
+          border: Border.all(color: Aero.c.highlight.withValues(alpha: .65)),
         ),
-        child: const Row(
+        child: Row(
           children: [
             Icon(Icons.bookmark_added_outlined,
-                color: LostChrome.lime, size: 18),
+                color: Aero.c.highlight, size: 18),
             SizedBox(width: 7),
             Expanded(
               child: Text(
@@ -13357,7 +13364,7 @@ class _ToneMakerMessage extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: LostChrome.electric, size: 42),
+            Icon(icon, color: Aero.c.accent, size: 42),
             const SizedBox(height: 10),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 5),
@@ -13389,25 +13396,30 @@ class _AiPlanCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xff39b9ef), Color(0xff19599e), Color(0xff071b47)],
+          colors: [Aero.c.accent, Aero.c.line, Aero.c.surface],
         ),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: LostChrome.ice, width: 1.7),
-        boxShadow: const [
-          BoxShadow(color: Color(0x8829c7ff), blurRadius: 23, spreadRadius: 1),
+        border: Border.all(color: Aero.c.inkSoft, width: 1.7),
+        boxShadow: [
           BoxShadow(
-              color: Color(0x88000214), blurRadius: 18, offset: Offset(0, 10)),
+              color: Aero.c.accent.withAlpha(0x88),
+              blurRadius: 23,
+              spreadRadius: 1),
+          BoxShadow(
+              color: Aero.c.canvas.withAlpha(0x88),
+              blurRadius: 18,
+              offset: Offset(0, 10)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('✦  SIGNAL LOCKED — PICK A RIG',
+          Text('✦  SIGNAL LOCKED — PICK A RIG',
               style: TextStyle(
-                  color: LostChrome.lime,
+                  color: Aero.c.highlight,
                   fontSize: 12,
                   letterSpacing: 1.2,
                   fontWeight: FontWeight.w900)),
@@ -13428,7 +13440,7 @@ class _AiPlanCard extends StatelessWidget {
                 'OPENAI FALLBACK • ${(recommendation.rankingNote ?? 'Jev unavailable or uncertain.').toUpperCase()}',
             },
             style: TextStyle(
-              color: LostChrome.ice.withValues(alpha: .75),
+              color: Aero.c.inkSoft.withValues(alpha: .75),
               fontSize: 8,
               letterSpacing: .55,
               fontWeight: FontWeight.w900,
@@ -13449,7 +13461,7 @@ class _AiPlanCard extends StatelessWidget {
           Text(
             'ENABLING: ${enabledEffects.isEmpty ? 'NO OPTIONAL EFFECTS' : enabledEffects}',
             style: TextStyle(
-              color: LostChrome.ice.withValues(alpha: .8),
+              color: Aero.c.inkSoft.withValues(alpha: .8),
               fontSize: 9,
               fontWeight: FontWeight.w800,
               letterSpacing: .5,
@@ -13479,13 +13491,13 @@ class _AquaSignalChain extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-            color: LostChrome.ice.withValues(alpha: .74), width: 1.4),
-        gradient: const LinearGradient(
+            color: Aero.c.inkSoft.withValues(alpha: .74), width: 1.4),
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xdd124a88), Color(0xee071d4a)],
+          colors: [Aero.c.line.withAlpha(0xdd), Aero.c.surface.withAlpha(0xee)],
         ),
-        boxShadow: const [BoxShadow(color: Color(0x333ddcff), blurRadius: 13)],
+        boxShadow: [BoxShadow(color: Aero.c.inkSoft.withAlpha(0x33), blurRadius: 13)],
       ),
       child: Row(
         children: [
@@ -13493,21 +13505,21 @@ class _AquaSignalChain extends StatelessWidget {
               icon: Icons.flash_on_rounded,
               label: 'DRIVE',
               name: rig.pedal?.name ?? 'CLEAN',
-              color: LostChrome.electric),
+              color: Aero.c.accent),
           const _AquaSignalLink(),
           _AquaSignalNode(
               icon: Icons.speaker_rounded,
               label: 'NAM HEAD',
               name: rig.amp.name,
-              color: LostChrome.ice),
+              color: Aero.c.inkSoft),
           const _AquaSignalLink(),
           _AquaSignalNode(
               icon: Icons.graphic_eq_rounded,
               label: 'IR CAB',
               name: cabLabel,
               color: rig.cabinetMode == 'selected'
-                  ? LostChrome.lime
-                  : LostChrome.ice.withValues(alpha: .65)),
+                  ? Aero.c.highlight
+                  : Aero.c.inkSoft.withValues(alpha: .65)),
         ],
       ),
     );
@@ -13524,21 +13536,17 @@ class _AquaSignalLink extends StatelessWidget {
           children: [
             Container(
               height: 3,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [
-                    LostChrome.electric,
-                    LostChrome.lime,
-                    LostChrome.electric
-                  ],
+                  colors: [Aero.c.accent, Aero.c.highlight, Aero.c.accent],
                 ),
               ),
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 2),
-              color: const Color(0xff0c3674),
-              child: const Icon(Icons.arrow_forward_rounded,
-                  size: 19, color: LostChrome.electric),
+              color: Aero.c.surfaceHigh,
+              child: Icon(Icons.arrow_forward_rounded,
+                  size: 19, color: Aero.c.accent),
             ),
           ],
         ),
@@ -13569,28 +13577,28 @@ class _AquaSignalNode extends StatelessWidget {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(color: color, width: 3),
-                gradient: color == LostChrome.lime
-                    ? const RadialGradient(
+                gradient: color == Aero.c.highlight
+                    ? RadialGradient(
                         center: Alignment(-.3, -.35),
                         colors: [
-                          Color(0xffe7ff8d),
+                          Aero.c.highlight,
                           Color(0xff72bc42),
                           Color(0xff1d5947)
                         ],
                       )
-                    : const RadialGradient(
+                    : RadialGradient(
                         center: Alignment(-.3, -.35),
                         colors: [
-                          Color(0xff67e6ff),
-                          Color(0xff1872c1),
-                          Color(0xff09275c)
+                          Aero.c.inkSoft,
+                          Aero.c.accentDeep,
+                          Aero.c.surfaceAlt
                         ],
                       ),
                 boxShadow: [
                   BoxShadow(color: color.withValues(alpha: .68), blurRadius: 16)
                 ],
               ),
-              child: Icon(icon, color: LostChrome.pearl, size: 34),
+              child: Icon(icon, color: Aero.c.ink, size: 34),
             ),
             const SizedBox(height: 6),
             Text(label,
@@ -13629,13 +13637,13 @@ class _AquaIntentRail extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 8),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xff226cb1), Color(0xff113f82)],
+                gradient: LinearGradient(
+                  colors: [Aero.c.accentDeep, Aero.c.surfaceHigh],
                 ),
                 borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: LostChrome.electric, width: 1.2),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x3329c5ff), blurRadius: 7)
+                border: Border.all(color: Aero.c.accent, width: 1.2),
+                boxShadow: [
+                  BoxShadow(color: Aero.c.accent.withAlpha(0x33), blurRadius: 7)
                 ],
               ),
               child: Column(
@@ -13647,8 +13655,8 @@ class _AquaIntentRail extends StatelessWidget {
                           letterSpacing: .7)),
                   const SizedBox(height: 2),
                   Text(value.toUpperCase(),
-                      style: const TextStyle(
-                          color: LostChrome.lime,
+                      style: TextStyle(
+                          color: Aero.c.highlight,
                           fontSize: 10,
                           fontWeight: FontWeight.w900)),
                 ],
@@ -13688,25 +13696,28 @@ class _AiRigChoice extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               gradient: selected
-                  ? const LinearGradient(
+                  ? LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xff43c7f7), Color(0xff207fc4)],
+                      colors: [Aero.c.accent, Aero.c.lineStrong],
                     )
-                  : const LinearGradient(
+                  : LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xff154f91), Color(0xff0a2c62)],
+                      colors: [Aero.c.line, Aero.c.surfaceAlt],
                     ),
               borderRadius: BorderRadius.circular(15),
               border: Border.all(
                 color: selected
-                    ? LostChrome.lime
-                    : LostChrome.ice.withValues(alpha: .38),
+                    ? Aero.c.highlight
+                    : Aero.c.inkSoft.withValues(alpha: .38),
                 width: selected ? 2 : 1,
               ),
               boxShadow: selected
-                  ? const [BoxShadow(color: Color(0x6634c9ff), blurRadius: 13)]
+                  ? [
+                      BoxShadow(
+                          color: Aero.c.accent.withAlpha(0x66), blurRadius: 13)
+                    ]
                   : null,
             ),
             child: Row(
@@ -13716,7 +13727,7 @@ class _AiRigChoice extends StatelessWidget {
                   selected
                       ? Icons.radio_button_checked
                       : Icons.radio_button_off,
-                  color: selected ? LostChrome.lime : LostChrome.ice,
+                  color: selected ? Aero.c.highlight : Aero.c.inkSoft,
                   size: 23,
                 ),
                 const SizedBox(width: 8),
@@ -13734,8 +13745,8 @@ class _AiRigChoice extends StatelessWidget {
                         '${rig.pedal?.name ?? 'NO DRIVE NAM'}  →  ${rig.amp.name}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: LostChrome.pearl,
+                        style: TextStyle(
+                            color: Aero.c.ink,
                             fontSize: 15,
                             fontWeight: FontWeight.w700),
                       ),
@@ -13745,7 +13756,7 @@ class _AiRigChoice extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                               fontSize: 11,
-                              color: LostChrome.ice.withValues(alpha: .78))),
+                              color: Aero.c.inkSoft.withValues(alpha: .78))),
                       const SizedBox(height: 2),
                       Text(
                         switch (rig.cabinetMode) {
@@ -13759,8 +13770,8 @@ class _AiRigChoice extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: rig.cabinetMode == 'selected'
-                              ? LostChrome.lime
-                              : LostChrome.ice.withValues(alpha: .72),
+                              ? Aero.c.highlight
+                              : Aero.c.inkSoft.withValues(alpha: .72),
                           fontSize: 9,
                           letterSpacing: .45,
                           fontWeight: FontWeight.w900,
@@ -13773,8 +13784,8 @@ class _AiRigChoice extends StatelessWidget {
                           '• ${(rig.rankingConfidence! * 100).round()}%',
                           style: TextStyle(
                             color: rig.rankingConfidence! >= .8
-                                ? LostChrome.lime
-                                : LostChrome.ice.withValues(alpha: .8),
+                                ? Aero.c.highlight
+                                : Aero.c.inkSoft.withValues(alpha: .8),
                             fontSize: 9,
                             letterSpacing: .55,
                             fontWeight: FontWeight.w900,
@@ -13803,10 +13814,10 @@ class _StatusDot extends StatelessWidget {
       height: 10,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: connected ? LostChrome.lime : LostChrome.ice,
+        color: connected ? Aero.c.highlight : Aero.c.inkSoft,
         boxShadow: [
           BoxShadow(
-            color: connected ? LostChrome.lime : LostChrome.ice,
+            color: connected ? Aero.c.highlight : Aero.c.inkSoft,
             blurRadius: 8,
           ),
         ],
@@ -13911,7 +13922,7 @@ class _UtilityDeckState extends State<_UtilityDeck> {
       title: controls.$1,
       detail: 'CONTROLS',
       icon: controls.$2,
-      accent: LostChrome.electric,
+      accent: Aero.c.accent,
       action: IconButton(
         tooltip: 'Close (show the input scope)',
         onPressed: widget.onCloseControls,
@@ -13936,7 +13947,7 @@ class _UtilityDeckState extends State<_UtilityDeck> {
       title: 'INPUT SCOPE',
       detail: 'LIVE // PRE NAM',
       icon: Icons.graphic_eq,
-      accent: LostChrome.electric,
+      accent: Aero.c.accent,
       action: IconButton(
         tooltip: 'Riff Vault',
         onPressed: widget.onOpenRiffVault,
@@ -13984,20 +13995,24 @@ class _ChromeUtilityPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            const Color(0xe6113a72),
-            const Color(0xe608214c),
-            accent.withValues(alpha: .24),
-          ],
-        ),
+        gradient: Aero.c.metalSheen ??
+            LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Aero.c.surfaceHigh.withAlpha(0xe6),
+                Aero.c.surface.withAlpha(0xe6),
+                accent.withValues(alpha: .24),
+              ],
+            ),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: LostChrome.ice.withValues(alpha: .8)),
-        boxShadow: [
-          BoxShadow(color: accent.withValues(alpha: .3), blurRadius: 13),
-        ],
+        border: Border.all(
+            color: Aero.c.isLight
+                ? Aero.c.lineStrong
+                : Aero.c.inkSoft.withValues(alpha: .8)),
+        boxShadow: Aero.c.isLight
+            ? Aero.c.metalShadow
+            : [BoxShadow(color: accent.withValues(alpha: .3), blurRadius: 13)],
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
@@ -14009,11 +14024,11 @@ class _ChromeUtilityPanel extends StatelessWidget {
                 Icon(icon, size: 13, color: accent),
                 const SizedBox(width: 5),
                 Text(title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
                       letterSpacing: 1.1,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.pearl,
+                      color: Aero.c.ink,
                     )),
                 const Spacer(),
                 if (action != null) action!,
@@ -14032,7 +14047,7 @@ class _ChromeUtilityPanel extends StatelessWidget {
             const SizedBox(height: 2),
             Text(detail,
                 style: TextStyle(
-                    color: LostChrome.pearl.withValues(alpha: .9),
+                    color: Aero.c.ink.withValues(alpha: .9),
                     fontWeight: FontWeight.w700,
                     letterSpacing: .8,
                     fontSize: 8.5)),
@@ -14064,19 +14079,18 @@ class _AudioScopePainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(bounds);
 
-    final laneFill = Paint()
-      ..color = LostChrome.electric.withValues(alpha: .035);
+    final laneFill = Paint()..color = Aero.c.accent.withValues(alpha: .035);
     canvas.drawRect(
       Rect.fromLTWH(0, size.height * .08, size.width, size.height * .34),
       laneFill,
     );
-    laneFill.color = LostChrome.lime.withValues(alpha: .025);
+    laneFill.color = Aero.c.highlight.withValues(alpha: .025);
     canvas.drawRect(
       Rect.fromLTWH(0, size.height * .58, size.width, size.height * .34),
       laneFill,
     );
     final grid = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .13)
+      ..color = Aero.c.inkSoft.withValues(alpha: .13)
       ..strokeWidth = 1;
     for (var column = 1; column < 6; column++) {
       final x = size.width * column / 6;
@@ -14087,7 +14101,7 @@ class _AudioScopePainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
     }
     final centerLine = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .22)
+      ..color = Aero.c.inkSoft.withValues(alpha: .22)
       ..strokeWidth = 1;
     canvas.drawLine(Offset(0, size.height * .27),
         Offset(size.width, size.height * .27), centerLine);
@@ -14102,7 +14116,7 @@ class _AudioScopePainter extends CustomPainter {
       size,
       inputHistory,
       size.height * .27,
-      LostChrome.electric,
+      Aero.c.accent,
       0,
     );
     _trace(
@@ -14110,7 +14124,7 @@ class _AudioScopePainter extends CustomPainter {
       size,
       outputHistory,
       size.height * .73,
-      clipped ? const Color(0xffff6c8c) : LostChrome.lime,
+      clipped ? Aero.c.danger : Aero.c.highlight,
       1,
     );
     _scanMarker(canvas, size);
@@ -14174,9 +14188,9 @@ class _AudioScopePainter extends CustomPainter {
     final sweep = Paint()
       ..shader = LinearGradient(
         colors: [
-          LostChrome.electric.withValues(alpha: 0),
-          LostChrome.electric.withValues(alpha: .6),
-          LostChrome.ice.withValues(alpha: .9),
+          Aero.c.accent.withValues(alpha: 0),
+          Aero.c.accent.withValues(alpha: .6),
+          Aero.c.inkSoft.withValues(alpha: .9),
         ],
       ).createShader(Rect.fromLTWH(size.width - 24, 0, 24, size.height))
       ..strokeWidth = 1.2;
@@ -14224,7 +14238,7 @@ class MeterStrip extends StatelessWidget {
               textAlign: TextAlign.right,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: snapshot.audioStatus == 'recovering'
-                        ? const Color(0xffff8b9b)
+                        ? Aero.c.danger
                         : null,
                   ),
             ),
@@ -14296,10 +14310,10 @@ class _ReductionMeter extends StatelessWidget {
     final reduction = db == null ? null : (db! <= 0 ? 0.0 : db!);
     final value = reduction == null ? 0.0 : reduction.clamp(0.0, 24.0) / 24.0;
     final color = reduction != null && reduction >= 6
-        ? const Color(0xffff657a)
+        ? Aero.c.danger
         : reduction != null && reduction >= 3
-            ? const Color(0xffffbd59)
-            : LostChrome.electric;
+            ? Aero.c.warning
+            : Aero.c.accent;
     final stage = label == 'RIG' ? 'pedalboard rig' : 'final mix output';
     return Tooltip(
       message: '$label is the $stage limiter attenuation, separate from output '
@@ -14347,8 +14361,8 @@ class _LevelMeter extends StatelessWidget {
     final color = clipped
         ? Theme.of(context).colorScheme.error
         : level > 0.85
-            ? LostChrome.lime
-            : LostChrome.electric;
+            ? Aero.c.highlight
+            : Aero.c.accent;
     return Row(
       children: [
         Text(label, style: Theme.of(context).textTheme.labelSmall),
@@ -15816,12 +15830,12 @@ class _OfflineBanner extends StatelessWidget {
         margin: const EdgeInsets.only(top: 6),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         decoration: BoxDecoration(
-          color: const Color(0x33ff8a7a),
+          color: Aero.c.danger.withAlpha(0x33),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0xffff8a7a)),
+          border: Border.all(color: Aero.c.danger),
         ),
         child: Row(children: [
-          const Icon(Icons.cloud_off, size: 16, color: Color(0xffff8a7a)),
+          Icon(Icons.cloud_off, size: 16, color: Aero.c.danger),
           const SizedBox(width: 8),
           const Expanded(
             child: Text(

@@ -453,9 +453,9 @@ class _PatchAudioControlsState extends State<PatchAudioControls> {
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2)),
               ]),
-          const Text(
+          Text(
               'Renders the patch on a clip through your speakers. What you play on the guitar is already this patch.',
-              style: TextStyle(color: LostChrome.ice)),
+              style: TextStyle(color: Aero.c.inkSoft)),
           if (_message != null)
             Text(_message!, maxLines: 3, overflow: TextOverflow.ellipsis),
         ]));

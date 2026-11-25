@@ -1,0 +1,41 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pedal_ui/main.dart';
+
+void main() {
+  tearDown(() => Aero.palette.value = AeroPalette.deepBlue);
+
+  test('palettes have unique ids and unknown ids fall back to Deep Blue', () {
+    final ids = AeroPalette.all.map((p) => p.id).toSet();
+    expect(ids, hasLength(AeroPalette.all.length));
+    expect(AeroPalette.byId('liquid-chrome'), AeroPalette.liquidChrome);
+    expect(AeroPalette.byId('nope'), AeroPalette.deepBlue);
+    expect(AeroPalette.byId(null), AeroPalette.deepBlue);
+  });
+
+  test('light palettes get a metal sheen; dark ones keep their glow', () {
+    expect(AeroPalette.liquidChrome.metalSheen, isNotNull);
+    expect(AeroPalette.deepBlue.metalSheen, isNull);
+  });
+
+  testWidgets('switching the palette repaints the app in the new colours',
+      (tester) async {
+    await tester.pumpWidget(const PedalApp());
+    await tester.pump();
+    BuildContext context() => tester.element(find.byType(Scaffold).first);
+    expect(Theme.of(context()).brightness, Brightness.dark);
+    expect(Theme.of(context()).scaffoldBackgroundColor,
+        AeroPalette.deepBlue.canvas);
+
+    Aero.use(AeroPalette.liquidChrome);
+    await tester.pump();
+    // The theme cross-fades for a moment.
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(Aero.c, AeroPalette.liquidChrome);
+    expect(Theme.of(context()).brightness, Brightness.light);
+    expect(Theme.of(context()).scaffoldBackgroundColor,
+        AeroPalette.liquidChrome.canvas);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+}

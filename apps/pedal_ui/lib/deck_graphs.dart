@@ -1,7 +1,7 @@
 part of 'main.dart';
 
-const Color _graphBackground = Color(0xff061b40);
-const Color _graphCell = Color(0xff0d2c5e);
+final Color _graphBackground = Aero.c.surface;
+final Color _graphCell = Aero.c.surfaceAlt;
 
 void _paintGraphText(Canvas canvas, String text, Offset at,
     {double size = 9, Color? color, bool rightAlign = false}) {
@@ -11,7 +11,7 @@ void _paintGraphText(Canvas canvas, String text, Offset at,
         style: TextStyle(
             fontSize: size,
             fontWeight: FontWeight.w800,
-            color: color ?? LostChrome.ice.withValues(alpha: .6))),
+            color: color ?? Aero.c.inkSoft.withValues(alpha: .6))),
     textDirection: ui.TextDirection.ltr,
   )..layout();
   painter.paint(canvas, rightAlign ? at - Offset(painter.width, 0) : at);
@@ -125,18 +125,18 @@ class _DeckThresholdMeterState extends State<_DeckThresholdMeter> {
               child: Text('${_d.label} · drag the line',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.ice)),
+                      color: Aero.c.inkSoft)),
             ),
             const SizedBox(width: 6),
             Text(_d.format(value),
                 maxLines: 1,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w900,
-                    color: LostChrome.lime)),
+                    color: Aero.c.highlight)),
           ]),
           const SizedBox(height: 4),
           Expanded(
@@ -199,7 +199,7 @@ class _ThresholdPainter extends CustomPainter {
         size.height * (1 - ((db - min) / (max - min)).clamp(0.0, 1.0));
 
     final grid = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .12)
+      ..color = Aero.c.inkSoft.withValues(alpha: .12)
       ..strokeWidth = 1;
     for (var i = 1; i < 4; i++) {
       final y = size.height * i / 4;
@@ -211,7 +211,7 @@ class _ThresholdPainter extends CustomPainter {
         ? Rect.fromLTRB(0, 0, size.width, ty)
         : Rect.fromLTRB(0, ty, size.width, size.height);
     canvas.drawRect(
-        zone, Paint()..color = const Color(0xffff7892).withValues(alpha: .12));
+        zone, Paint()..color = Aero.c.danger.withValues(alpha: .12));
     if (zoneLabel != null && zone.height > 12) {
       _paintGraphText(canvas, zoneLabel!,
           Offset(6, shadeAbove ? zone.top + 3 : zone.bottom - 13));
@@ -236,16 +236,16 @@ class _ThresholdPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2
           ..strokeJoin = StrokeJoin.round
-          ..color = LostChrome.electric);
+          ..color = Aero.c.accent);
 
     canvas.drawLine(
         Offset(0, ty),
         Offset(size.width, ty),
         Paint()
-          ..color = LostChrome.lime
+          ..color = Aero.c.highlight
           ..strokeWidth = 2);
     canvas.drawCircle(
-        Offset(size.width - 10, ty), 7, Paint()..color = LostChrome.lime);
+        Offset(size.width - 10, ty), 7, Paint()..color = Aero.c.highlight);
     canvas.drawCircle(
         Offset(size.width - 10, ty),
         7,
@@ -433,10 +433,10 @@ class _DeckFilterCurveState extends State<_DeckFilterCurve> {
               child: Text(_summary,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w900,
-                      color: LostChrome.ice)),
+                      color: Aero.c.inkSoft)),
             ),
             if (widget.onToggle != null) ...[
               const SizedBox(width: 6),
@@ -449,7 +449,7 @@ class _DeckFilterCurveState extends State<_DeckFilterCurve> {
                     style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w700,
-                        color: LostChrome.ice.withValues(alpha: .6))),
+                        color: Aero.c.inkSoft.withValues(alpha: .6))),
               ),
             ],
           ]),
@@ -529,7 +529,7 @@ class _FilterCurvePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = _graphBackground);
     final grid = Paint()
-      ..color = LostChrome.ice.withValues(alpha: .12)
+      ..color = Aero.c.inkSoft.withValues(alpha: .12)
       ..strokeWidth = 1;
     for (final (hz, label) in [
       (50.0, '50'),
@@ -558,14 +558,14 @@ class _FilterCurvePainter extends CustomPainter {
       ..lineTo(0, size.height)
       ..close();
     canvas.drawPath(
-        fill, Paint()..color = LostChrome.electric.withValues(alpha: .15));
+        fill, Paint()..color = Aero.c.accent.withValues(alpha: .15));
     canvas.drawPath(
         curve,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2
           ..strokeJoin = StrokeJoin.round
-          ..color = LostChrome.electric);
+          ..color = Aero.c.accent);
 
     for (final (p, off) in handles) {
       if (off) {
@@ -575,9 +575,9 @@ class _FilterCurvePainter extends CustomPainter {
             Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = 2
-              ..color = LostChrome.lime.withValues(alpha: .7));
+              ..color = Aero.c.highlight.withValues(alpha: .7));
       } else {
-        canvas.drawCircle(p, 7, Paint()..color = LostChrome.lime);
+        canvas.drawCircle(p, 7, Paint()..color = Aero.c.highlight);
         canvas.drawCircle(
             p,
             7,

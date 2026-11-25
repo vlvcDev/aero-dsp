@@ -232,7 +232,7 @@ class _PracticeTabLibraryState extends State<PracticeTabLibrary> {
         const Text(
             'Saved on this device • choose BPM and repeats when you play • no history entries'),
         if (_error != null)
-          Text(_error!, style: const TextStyle(color: Color(0xffffb3bf))),
+          Text(_error!, style: TextStyle(color: Aero.c.danger)),
         if (_tabs == null && _error != null)
           TextButton(onPressed: _load, child: const Text('Retry')),
         Expanded(
@@ -516,7 +516,7 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
   Widget _cell(int tick, int string) {
     final note = _noteAt(tick, string);
     final selected = tick == _curTick && string == _curString;
-    final tint = LostChrome.lime.withValues(alpha: .18);
+    final tint = Aero.c.highlight.withValues(alpha: .18);
     return SizedBox(
         height: 48,
         child: Semantics(
@@ -537,20 +537,20 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                             color:
-                                selected ? LostChrome.lime : Colors.transparent,
+                                selected ? Aero.c.highlight : Colors.transparent,
                             width: 2)),
                     child: Stack(alignment: Alignment.center, children: [
-                      Divider(color: LostChrome.ice.withValues(alpha: .4)),
+                      Divider(color: Aero.c.inkSoft.withValues(alpha: .4)),
                       if (note != null)
                         Container(
                             color: selected
-                                ? Color.alphaBlend(tint, LostChrome.midnight)
-                                : LostChrome.midnight,
+                                ? Color.alphaBlend(tint, Aero.c.canvas)
+                                : Aero.c.canvas,
                             padding: const EdgeInsets.symmetric(horizontal: 5),
                             child: Text('${note.fret}',
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 20,
-                                    color: LostChrome.pearl,
+                                    color: Aero.c.ink,
                                     fontWeight: FontWeight.w800))),
                     ])))));
   }
@@ -639,9 +639,9 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                             label: const Text('Remove bar')),
                       ]),
                   const SizedBox(height: 8),
-                  const Text('PLACEMENT GRID',
+                  Text('PLACEMENT GRID',
                       style: TextStyle(
-                          color: LostChrome.ice, fontWeight: FontWeight.w900)),
+                          color: Aero.c.inkSoft, fontWeight: FontWeight.w900)),
                   Wrap(spacing: 6, children: [
                     for (final entry in {
                       16: 'Whole',
@@ -664,9 +664,9 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                       onKeyEvent: (_, e) => _onKey(e),
                       child: Container(
                           decoration: BoxDecoration(
-                              color: LostChrome.midnight,
+                              color: Aero.c.canvas,
                               borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: LostChrome.ice)),
+                              border: Border.all(color: Aero.c.inkSoft)),
                           clipBehavior: Clip.antiAlias,
                           child: Row(children: [
                             Column(children: [
@@ -677,8 +677,8 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                                     height: 48,
                                     child: Center(
                                         child: Text(label,
-                                            style: const TextStyle(
-                                                color: LostChrome.ice))))
+                                            style: TextStyle(
+                                                color: Aero.c.inkSoft))))
                             ]),
                             Expanded(
                                 child: Scrollbar(
@@ -701,10 +701,8 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                                                                   color: tick %
                                                                               16 ==
                                                                           0
-                                                                      ? LostChrome
-                                                                          .lime
-                                                                      : LostChrome
-                                                                          .ice,
+                                                                      ? Aero.c.highlight
+                                                                      : Aero.c.inkSoft,
                                                                   fontSize:
                                                                       11)))),
                                                   for (int string = 1;
@@ -717,7 +715,7 @@ class _PracticeTabEditorState extends State<PracticeTabEditor> {
                   const SizedBox(height: 16),
                   if (_error != null)
                     Text(_error!,
-                        style: const TextStyle(color: Color(0xffffb3bf))),
+                        style: TextStyle(color: Aero.c.danger)),
                   FilledButton.icon(
                       icon: const Icon(Icons.save),
                       label: const Text('SAVE TAB'),

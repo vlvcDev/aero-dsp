@@ -111,12 +111,12 @@ class _TunerSheetState extends State<TunerSheet> {
     final live = reading != null && _sounding;
     final inTune = live && _cents.abs() <= TunerSheet.inTuneCents;
     final noteColor = reading == null
-        ? const Color(0xff3d6ea8)
+        ? Aero.c.lineStrong
         : inTune
-            ? LostChrome.lime
+            ? Aero.c.highlight
             : live
-                ? LostChrome.pearl
-                : const Color(0xff8fb6dc);
+                ? Aero.c.ink
+                : Aero.c.inkMuted;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
@@ -124,7 +124,7 @@ class _TunerSheetState extends State<TunerSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(children: [
-              const Icon(Icons.tune, color: LostChrome.lime, size: 20),
+              Icon(Icons.tune, color: Aero.c.highlight, size: 20),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text('CHROMATIC TUNER',
@@ -142,8 +142,8 @@ class _TunerSheetState extends State<TunerSheet> {
                 onDoubleTap: () => _setA4(440),
                 child: Text('A4 ${_a4.round()} Hz',
                     key: const ValueKey('tuner-reference'),
-                    style: const TextStyle(
-                        color: LostChrome.ice, fontWeight: FontWeight.w800)),
+                    style: TextStyle(
+                        color: Aero.c.inkSoft, fontWeight: FontWeight.w800)),
               ),
               IconButton(
                 tooltip: 'Raise reference pitch',
@@ -163,14 +163,14 @@ class _TunerSheetState extends State<TunerSheet> {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
+                  gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Color(0xee0f407c), Color(0xee081a43)],
+                    colors: [Aero.c.surfaceHigh.withAlpha(0xee), Aero.c.surface.withAlpha(0xee)],
                   ),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                      color: inTune ? LostChrome.lime : LostChrome.ice,
+                      color: inTune ? Aero.c.highlight : Aero.c.inkSoft,
                       width: inTune ? 2 : 1.3),
                 ),
                 child: Column(children: [
@@ -240,7 +240,7 @@ class _TunerSheetState extends State<TunerSheet> {
                             : '${_cents >= 0 ? '+' : ''}${_cents.round()} cents  •  ${_hz.toStringAsFixed(1)} Hz',
                     key: const ValueKey('tuner-status'),
                     style: TextStyle(
-                        color: inTune ? LostChrome.lime : LostChrome.ice,
+                        color: inTune ? Aero.c.highlight : Aero.c.inkSoft,
                         fontWeight: FontWeight.w800,
                         letterSpacing: .8),
                   ),
@@ -267,7 +267,7 @@ class _NeighbourNotes extends StatelessWidget {
         fontSize: 15,
         fontWeight: FontWeight.w800,
         letterSpacing: .5,
-        color: const Color(0xffa2d5f5).withValues(alpha: live ? .85 : .45));
+        color: Aero.c.inkSoft.withValues(alpha: live ? .85 : .45));
     String name(int offset) => scaleKeyNames[(midi + offset) % 12];
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
@@ -291,8 +291,8 @@ class _TunerLights extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const off = Color(0xff1d416e);
-    const warn = Color(0xffff5a4e);
+    final off = Aero.c.line;
+    final warn = Aero.c.danger;
     final c = cents;
     Widget light(IconData icon, bool on, Color color, String label) => Icon(
           icon,
@@ -305,7 +305,7 @@ class _TunerLights extends StatelessWidget {
       light(Icons.play_arrow, c != null && !inTune && c < 0, warn,
           'Flat: tune up'),
       const SizedBox(width: 18),
-      light(Icons.circle, inTune, LostChrome.lime, 'In tune'),
+      light(Icons.circle, inTune, Aero.c.highlight, 'In tune'),
       const SizedBox(width: 18),
       Transform.flip(
         flipX: true,
@@ -347,7 +347,7 @@ class TunerGaugePainter extends CustomPainter {
         _sweep,
         false,
         Paint()
-          ..color = const Color(0xff20528c)
+          ..color = Aero.c.line
           ..style = PaintingStyle.stroke
           ..strokeWidth = 6
           ..strokeCap = StrokeCap.round);
@@ -357,12 +357,12 @@ class TunerGaugePainter extends CustomPainter {
         angle(TunerSheet.inTuneCents) - angle(-TunerSheet.inTuneCents),
         false,
         Paint()
-          ..color = LostChrome.lime.withValues(alpha: inTune ? 1 : .55)
+          ..color = Aero.c.highlight.withValues(alpha: inTune ? 1 : .55)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 8);
 
     final tick = Paint()
-      ..color = const Color(0xffa2d5f5)
+      ..color = Aero.c.inkSoft
       ..strokeCap = StrokeCap.round;
     for (var c = -50; c <= 50; c += 10) {
       final major = c % 50 == 0 || c == 0;
@@ -374,8 +374,8 @@ class TunerGaugePainter extends CustomPainter {
       final text = TextPainter(
         text: TextSpan(
             text: label,
-            style: const TextStyle(
-                color: Color(0xffa2d5f5),
+            style: TextStyle(
+                color: Aero.c.inkSoft,
                 fontSize: 16,
                 fontWeight: FontWeight.w800)),
         textDirection: TextDirection.ltr,
@@ -387,10 +387,10 @@ class TunerGaugePainter extends CustomPainter {
     final value = cents;
     if (value == null) return;
     final color = inTune
-        ? LostChrome.lime
+        ? Aero.c.highlight
         : live
-            ? const Color(0xffff7a6e)
-            : const Color(0xff6f8fb5);
+            ? Aero.c.danger
+            : Aero.c.inkMuted;
     final needle = Paint()
       ..color = color
       ..strokeWidth = 3.5

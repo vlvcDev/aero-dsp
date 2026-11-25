@@ -65,7 +65,7 @@ class NodeColors {
   static const capture = Color(0xffd9822b);
   static const drive = Color(0xffd9603a);
   static const cabinet = Color(0xffb7792f);
-  static const routing = Color(0xff5d6f8a);
+  static final routing = Aero.c.inkFaint;
   static const creative = Color(0xffc0479a);
   static const custom = Color(0xff5f8f3a);
 }
@@ -160,12 +160,12 @@ NodeFace nodeFace(PatchDocument doc, Map node, {BoardView? view}) {
   }
 
   return switch (type) {
-    'input' => const NodeFace(
+    'input' => NodeFace(
         icon: Mdi.guitarElectric,
         color: NodeColors.routing,
         title: 'INPUT',
         summary: 'your guitar'),
-    'output' => const NodeFace(
+    'output' => NodeFace(
         icon: Mdi.volumeHigh,
         color: NodeColors.routing,
         title: 'OUTPUT',

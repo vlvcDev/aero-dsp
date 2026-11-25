@@ -152,7 +152,7 @@ class BarCommand {
     required this.title,
     required this.section,
     required this.icon,
-    this.color = const Color(0xff5d6f8a),
+    Color? color,
     this.path = '',
     this.aliases = const [],
     this.shortcut,
@@ -165,7 +165,7 @@ class BarCommand {
     this.value,
     this.change,
     this.confirm,
-  });
+  }) : _color = color;
 
   /// Asked before running: for changes that would hurt by accident.
   final String? confirm;
@@ -176,7 +176,10 @@ class BarCommand {
   /// The group it is listed under ("GO TO", "PEDALS", "TONE"…).
   final String section;
   final IconData icon;
-  final Color color;
+  final Color? _color;
+
+  /// Its icon colour: its own, or the palette's quiet ink.
+  Color get color => _color ?? Aero.c.inkFaint;
 
   /// Where it lives ("Practice › Chords"), shown under the title.
   final String path;
@@ -582,7 +585,7 @@ Future<void> showCommandBar(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Close the command bar',
-      barrierColor: const Color(0xb3020814),
+      barrierColor: Aero.c.canvas.withAlpha(0xb3),
       transitionDuration: const Duration(milliseconds: 90),
       pageBuilder: (context, _, __) => CommandBar(
           commands: commands,
@@ -849,7 +852,7 @@ class _CommandBarState extends State<CommandBar> {
             '${c.change}').join(', ')}',
         section: 'SUGGESTED CHANGES',
         icon: Icons.auto_awesome,
-        color: LostChrome.electric,
+        color: Aero.c.accent,
         path: 'for $label · one undo step',
         run: () => batch != null
             ? batch(label, [for (final m in moves) () => apply(m)])
@@ -960,12 +963,12 @@ class _CommandBarState extends State<CommandBar> {
         padding: EdgeInsets.only(top: size.height < 520 ? 8 : 72),
         child: Material(
           key: const ValueKey('command-bar'),
-          color: const Color(0xff071a38),
+          color: Aero.c.surface,
           elevation: 6,
           shadowColor: const Color(0x80000000),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xff2a76bd)),
+            side: BorderSide(color: Aero.c.lineStrong),
           ),
           clipBehavior: Clip.antiAlias,
           child: SizedBox(
@@ -975,7 +978,7 @@ class _CommandBarState extends State<CommandBar> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _input(),
-                const Divider(height: 1, color: Color(0xff16365f)),
+                Divider(height: 1, color: Aero.c.surfaceAlt),
                 ConstrainedBox(
                     constraints: BoxConstraints(maxHeight: listHeight),
                     child: _list()),
@@ -1033,11 +1036,11 @@ class _CommandBarState extends State<CommandBar> {
   Widget _input() => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(children: [
-          const Text('/',
+          Text('/',
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w900,
-                  color: LostChrome.electric)),
+                  color: Aero.c.accent)),
           const SizedBox(width: 12),
           Expanded(
             child: Focus(
@@ -1052,12 +1055,12 @@ class _CommandBarState extends State<CommandBar> {
                   await _run();
                   if (mounted) _focus.requestFocus();
                 },
-                style: const TextStyle(fontSize: 18, color: LostChrome.pearl),
-                decoration: const InputDecoration(
+                style: TextStyle(fontSize: 18, color: Aero.c.ink),
+                decoration: InputDecoration(
                   border: InputBorder.none,
                   hintText: 'Go anywhere, or change anything: "chords", '
                       '"reverb mix 30", "gate off"',
-                  hintStyle: TextStyle(color: Color(0xff6f8cae), fontSize: 15),
+                  hintStyle: TextStyle(color: Aero.c.inkMuted, fontSize: 15),
                   contentPadding: EdgeInsets.symmetric(vertical: 18),
                 ),
               ),
@@ -1068,11 +1071,11 @@ class _CommandBarState extends State<CommandBar> {
 
   Widget _list() {
     if (_results.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.all(24),
         child: Text('Nothing matches. Try a screen, a pedal or a tool.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Color(0xff8fa6c4))),
+            style: TextStyle(color: Aero.c.inkMuted)),
       );
     }
     final rows = <Widget>[];
@@ -1084,11 +1087,11 @@ class _CommandBarState extends State<CommandBar> {
         rows.add(Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
           child: Text(c.section,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 2,
-                  color: Color(0xff8fa6c4))),
+                  color: Aero.c.inkMuted)),
         ));
       }
       rows.add(_row(c, i));
@@ -1116,7 +1119,7 @@ class _CommandBarState extends State<CommandBar> {
         key: selected ? _selectedRow : null,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xff0f3f75) : null,
+          color: selected ? Aero.c.surfaceHigh : null,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Opacity(
@@ -1127,7 +1130,7 @@ class _CommandBarState extends State<CommandBar> {
               height: 30,
               decoration: BoxDecoration(
                   color: c.color, borderRadius: BorderRadius.circular(8)),
-              child: Icon(c.icon, size: 18, color: const Color(0xff04101f)),
+              child: Icon(c.icon, size: 18, color: Aero.c.well),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1137,26 +1140,26 @@ class _CommandBarState extends State<CommandBar> {
                 children: [
                   Text(c.title,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          color: LostChrome.pearl)),
+                          color: Aero.c.ink)),
                   if (c.path.isNotEmpty || dim)
                     Text(dim ? c.disabledReason! : c.path,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 12, color: Color(0xff8fa6c4))),
+                        style: TextStyle(
+                            fontSize: 12, color: Aero.c.inkMuted)),
                 ],
               ),
             ),
             if (c.value != null)
               Text(c.value!,
-                  style: mono.copyWith(color: const Color(0xffa9c0dc))),
+                  style: mono.copyWith(color: Aero.c.inkMuted)),
             if (c.change != null) ...[
               const SizedBox(width: 8),
               Text('→ ${c.change}',
                   style: mono.copyWith(
-                      color: LostChrome.electric, fontWeight: FontWeight.w700)),
+                      color: Aero.c.accent, fontWeight: FontWeight.w700)),
             ],
             if (c.shortcut != null) ...[
               const SizedBox(width: 10),
@@ -1175,22 +1178,22 @@ class _CommandBarState extends State<CommandBar> {
   static Widget _keyCap(String label) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
         decoration: BoxDecoration(
-          color: const Color(0xff0b2a52),
+          color: Aero.c.surfaceAlt,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(label,
-            style: const TextStyle(
+            style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 12,
-                color: Color(0xff7fd6ff))),
+                color: Aero.c.inkSoft)),
       );
 
   Widget _footer(BarCommand? selected) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-        decoration: const BoxDecoration(
-            border: Border(top: BorderSide(color: Color(0xff16365f)))),
+        decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: Aero.c.surfaceAlt))),
         child: DefaultTextStyle.merge(
-          style: const TextStyle(fontSize: 12, color: Color(0xff8fa6c4)),
+          style: TextStyle(fontSize: 12, color: Aero.c.inkMuted),
           child: Wrap(spacing: 18, children: [
             const Text('↑ ↓  move'),
             Text(selected?.run == null && selected?.fill != null
@@ -1237,9 +1240,9 @@ class _PedalPreview extends StatelessWidget {
     return Container(
       key: const ValueKey('command-bar-preview'),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      decoration: const BoxDecoration(
-        color: Color(0xff061631),
-        border: Border(top: BorderSide(color: Color(0xff16365f))),
+      decoration: BoxDecoration(
+        color: Aero.c.surface,
+        border: Border(top: BorderSide(color: Aero.c.surfaceAlt)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1250,7 +1253,7 @@ class _PedalPreview extends StatelessWidget {
               height: 26,
               decoration: BoxDecoration(
                   color: pedal.color, borderRadius: BorderRadius.circular(7)),
-              child: Icon(pedal.icon, size: 16, color: const Color(0xff04101f)),
+              child: Icon(pedal.icon, size: 16, color: Aero.c.well),
             ),
             const SizedBox(width: 10),
             Text('${pedal.title} PARAMETERS',
@@ -1267,7 +1270,7 @@ class _PedalPreview extends StatelessWidget {
                       : 'Controls set as you let go',
                   overflow: TextOverflow.ellipsis,
                   style:
-                      const TextStyle(fontSize: 11, color: Color(0xff8fa6c4))),
+                      TextStyle(fontSize: 11, color: Aero.c.inkMuted)),
             ),
             TextButton(
               key: const ValueKey('command-bar-preview-switch'),
@@ -1279,7 +1282,7 @@ class _PedalPreview extends StatelessWidget {
                   style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w900,
-                      color: on ? LostChrome.lime : LostChrome.ice)),
+                      color: on ? Aero.c.highlight : Aero.c.inkSoft)),
             ),
           ]),
           const SizedBox(height: 8),

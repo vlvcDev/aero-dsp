@@ -884,10 +884,10 @@ class _PatchEditorState extends State<PatchEditor> {
 
   Widget _legacyBanner(LegacyPatchDraft legacy) => MaterialBanner(
         key: const Key('legacy-draft-banner'),
-        backgroundColor: LostChrome.ocean,
-        content: const Text(
+        backgroundColor: Aero.c.surfaceHigh,
+        content: Text(
             'Your advanced-mode draft from before is saved. Open it to play it, then save it as a preset to keep it.',
-            style: TextStyle(color: LostChrome.pearl)),
+            style: TextStyle(color: Aero.c.ink)),
         actions: [
           TextButton(
               onPressed: _openingLegacy ? null : _openLegacy,
@@ -923,8 +923,8 @@ class _PatchEditorState extends State<PatchEditor> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         color: sync.error == null && sync.online != false
-                            ? LostChrome.lime
-                            : LostChrome.pearl))),
+                            ? Aero.c.highlight
+                            : Aero.c.ink))),
             if (sync.held)
               TextButton(
                   key: const Key('rig-revert'),
@@ -1443,11 +1443,11 @@ class _PatchEditorState extends State<PatchEditor> {
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: LostChrome.ice),
-          gradient: const LinearGradient(
+          border: Border.all(color: Aero.c.inkSoft),
+          gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [LostChrome.ocean, LostChrome.navy]),
+              colors: [Aero.c.surfaceHigh, Aero.c.surface]),
         ),
         child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1456,8 +1456,8 @@ class _PatchEditorState extends State<PatchEditor> {
               Row(children: [
                 Expanded(
                     child: Text(label(node),
-                        style: const TextStyle(
-                            color: LostChrome.pearl,
+                        style: TextStyle(
+                            color: Aero.c.ink,
                             fontWeight: FontWeight.bold))),
                 if (type != 'input' && type != 'output')
                   IconButton(
@@ -1473,8 +1473,8 @@ class _PatchEditorState extends State<PatchEditor> {
                           })),
               ]),
               if (type != 'input') ...[
-                const Text('INPUT CONNECTIONS',
-                    style: TextStyle(color: LostChrome.ice)),
+                Text('INPUT CONNECTIONS',
+                    style: TextStyle(color: Aero.c.inkSoft)),
                 Wrap(spacing: 4, children: [
                   for (final source in doc.nodes)
                     if (source['id'] != id &&
@@ -1896,7 +1896,7 @@ class _PatchEditorState extends State<PatchEditor> {
                               : 'Every node of your rig: every edit plays on the guitar. Save a preset to keep it.',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: LostChrome.ice)),
+                          style: TextStyle(color: Aero.c.inkSoft)),
                 ),
                 if (widget.onSimple != null)
                   AdvancedToggle(
@@ -2042,7 +2042,7 @@ class _PatchEditorState extends State<PatchEditor> {
                 overflow: compact ? TextOverflow.ellipsis : null,
                 style: TextStyle(
                     color:
-                        error == null ? LostChrome.lime : LostChrome.pearl))),
+                        error == null ? Aero.c.highlight : Aero.c.ink))),
         Expanded(
             child: _canvasMode
                 ? LayoutBuilder(builder: (context, constraints) {

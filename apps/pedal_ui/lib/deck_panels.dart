@@ -31,9 +31,9 @@ class DeckRailLayout extends StatelessWidget {
         key: const ValueKey('deck-controls'),
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: const Color(0xff0a2350),
+          color: Aero.c.surfaceAlt,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xff3f7fb8)),
+          border: Border.all(color: Aero.c.lineStrong),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -44,7 +44,7 @@ class DeckRailLayout extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(children: [
-                    Icon(rail.icon, size: 15, color: LostChrome.ice),
+                    Icon(rail.icon, size: 15, color: Aero.c.inkSoft),
                     const SizedBox(width: 5),
                     Expanded(
                       child: Text(rail.title,
@@ -86,7 +86,7 @@ class DeckRailLayout extends StatelessWidget {
             Container(
               width: 1,
               margin: const EdgeInsets.symmetric(horizontal: 8),
-              color: const Color(0xff3f7fb8),
+              color: Aero.c.lineStrong,
             ),
             Expanded(child: body),
           ],
@@ -120,7 +120,7 @@ class RailPower extends StatelessWidget {
             style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w900,
-                color: on ? LostChrome.lime : LostChrome.ice)),
+                color: on ? Aero.c.highlight : Aero.c.inkSoft)),
         const Spacer(),
         if (help != null) help!,
       ]);
@@ -143,7 +143,7 @@ class RailChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-        color: selected ? LostChrome.lime : Colors.transparent,
+        color: selected ? Aero.c.highlight : Colors.transparent,
         borderRadius: BorderRadius.circular(7),
         child: InkWell(
           borderRadius: BorderRadius.circular(7),
@@ -155,15 +155,15 @@ class RailChip extends StatelessWidget {
               borderRadius: BorderRadius.circular(7),
               border: Border.all(
                   color: selected
-                      ? LostChrome.lime
-                      : LostChrome.ice
+                      ? Aero.c.highlight
+                      : Aero.c.inkSoft
                           .withValues(alpha: onTap == null ? .3 : .8)),
             ),
             child: Row(children: [
               if (icon != null) ...[
                 Icon(icon,
                     size: 13,
-                    color: selected ? const Color(0xff082456) : LostChrome.ice),
+                    color: selected ? Aero.c.surfaceAlt : Aero.c.inkSoft),
                 const SizedBox(width: 5),
               ],
               Expanded(
@@ -175,8 +175,8 @@ class RailChip extends StatelessWidget {
                         fontWeight: FontWeight.w900,
                         letterSpacing: .4,
                         color: selected
-                            ? const Color(0xff082456)
-                            : LostChrome.ice
+                            ? Aero.c.surfaceAlt
+                            : Aero.c.inkSoft
                                 .withValues(alpha: onTap == null ? .5 : 1))),
               ),
             ]),
@@ -479,7 +479,7 @@ class _DeckKnobBank extends StatelessWidget {
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: LostChrome.electric, width: 2),
+                border: Border.all(color: Aero.c.accent, width: 2),
               ),
               child: cell.child,
             ),
@@ -594,7 +594,7 @@ class _DeckKnobCellState extends State<_DeckKnobCell> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xff0d2c5e),
+        color: Aero.c.surfaceAlt,
         borderRadius: BorderRadius.circular(12),
       ),
       child: LayoutBuilder(builder: (context, box) {
@@ -609,11 +609,11 @@ class _DeckKnobCellState extends State<_DeckKnobCell> {
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(_d.label,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w900,
                       letterSpacing: .5,
-                      color: LostChrome.ice)),
+                      color: Aero.c.inkSoft)),
             ),
             const SizedBox(height: 4),
             Tooltip(
@@ -673,10 +673,10 @@ class _KnobFace extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          border: Border.all(color: const Color(0xffbff3ff), width: 2),
-          gradient: const RadialGradient(
+          border: Border.all(color: Aero.c.inkSoft, width: 2),
+          gradient: RadialGradient(
             center: Alignment(-.3, -.45),
-            colors: [Color(0xff9bedff), Color(0xff2674c1), Color(0xff08285d)],
+            colors: [Aero.c.inkSoft, Aero.c.accentDeep, Aero.c.surfaceAlt],
           ),
         ),
         child: Transform.rotate(
@@ -688,7 +688,7 @@ class _KnobFace extends StatelessWidget {
               width: size > 50 ? 5 : 3,
               height: size * .28,
               decoration: BoxDecoration(
-                color: LostChrome.pearl,
+                color: Aero.c.ink,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),

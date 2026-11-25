@@ -972,7 +972,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(children: [
-              const Icon(Icons.science_outlined, color: LostChrome.lime),
+              Icon(Icons.science_outlined, color: Aero.c.highlight),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -1000,14 +1000,14 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(_status!,
                       style:
-                          const TextStyle(color: LostChrome.ice, fontSize: 12)),
+                          TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
                 ),
             ],
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(_error!,
-                    style: const TextStyle(color: Color(0xffff8a7a))),
+                    style: TextStyle(color: Aero.c.danger)),
               ),
             if (session != null) ...[
               const SizedBox(height: 8),
@@ -1066,22 +1066,22 @@ class _ToneLabSheetState extends State<ToneLabSheet>
       final wanted = _wanted[a];
       final moved = steps.abs() >= .1;
       final color = !moved
-          ? LostChrome.ice
+          ? Aero.c.inkSoft
           : wanted == null
-              ? const Color(0xffffc46b)
+              ? Aero.c.warning
               : wanted * steps > 0
-                  ? LostChrome.lime
-                  : const Color(0xffff8a7a);
+                  ? Aero.c.highlight
+                  : Aero.c.danger;
       return Container(
         key: ValueKey('tone-meter-${a.name}'),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
           color: wanted == null
-              ? const Color(0x3329b9ff)
-              : const Color(0x4429b9ff),
+              ? Aero.c.accent.withAlpha(0x33)
+              : Aero.c.accent.withAlpha(0x44),
           border: wanted == null
               ? null
-              : Border.all(color: LostChrome.lime.withValues(alpha: .6)),
+              : Border.all(color: Aero.c.highlight.withValues(alpha: .6)),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Column(
@@ -1090,11 +1090,11 @@ class _ToneLabSheetState extends State<ToneLabSheet>
             Text(a.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
                     letterSpacing: .8,
-                    color: LostChrome.ice)),
+                    color: Aero.c.inkSoft)),
             Text((shown ?? base).format(a),
                 style:
                     const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
@@ -1163,7 +1163,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
               child: Text(
                   '${_gains[i].toStringAsFixed(1)} dB${_delta[i] == 0 ? '' : ' (${_delta[i] > 0 ? '+' : '−'}${_delta[i].abs().toStringAsFixed(1)})'}',
                   textAlign: TextAlign.end,
-                  style: const TextStyle(color: LostChrome.ice))),
+                  style: TextStyle(color: Aero.c.inkSoft))),
         ]),
       const SizedBox(height: 4),
       Wrap(spacing: 8, runSpacing: 8, children: [
@@ -1208,7 +1208,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
             : exact == null
                 ? 'Instant estimate. HEAR IT renders the exact result.'
                 : 'Exact: ${toneLabPlanLabel(exact.plan)}, ${exact.milliseconds.round()} ms.',
-        style: const TextStyle(color: LostChrome.ice, fontSize: 12),
+        style: TextStyle(color: Aero.c.inkSoft, fontSize: 12),
       ),
     ]);
   }
@@ -1258,7 +1258,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
       const SizedBox(height: 4),
       Text(
           '${e.exact ? 'Exact' : 'Estimated'} · ${e.whatIfs} what-ifs · ${(e.milliseconds / 1000).toStringAsFixed(1)} s',
-          style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+          style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
       const SizedBox(height: 6),
       Text(
         top == null
@@ -1293,7 +1293,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                         left: half,
                         top: 0,
                         bottom: 0,
-                        child: Container(width: 1, color: LostChrome.ice)),
+                        child: Container(width: 1, color: Aero.c.inkSoft)),
                     Positioned(
                       left: up ? half : half - w,
                       top: 2,
@@ -1302,8 +1302,8 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                       child: Container(
                         decoration: BoxDecoration(
                           color: up
-                              ? const Color(0xffffc46b)
-                              : LostChrome.electric,
+                              ? Aero.c.warning
+                              : Aero.c.accent,
                           borderRadius: BorderRadius.circular(3),
                         ),
                       ),
@@ -1320,7 +1320,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
       const SizedBox(height: 6),
       Text(
           'Right: makes it ${t.more.toLowerCase()}. Left: ${t.less.toLowerCase()}. Each part is compared with switching it off, averaged over every combination of the other parts on and off (Shapley values).',
-          style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+          style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
     ]);
   }
 
@@ -1338,11 +1338,11 @@ class _ToneLabSheetState extends State<ToneLabSheet>
             SizedBox(
                 width: 92,
                 child: Text(a.label,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         letterSpacing: .6,
-                        color: LostChrome.ice))),
+                        color: Aero.c.inkSoft))),
             Expanded(
               child: SegmentedButton<int>(
                 key: ValueKey('tone-goal-${a.name}'),
@@ -1397,11 +1397,11 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                   child: const Text('CLEAR')),
           ]),
       if (goals.isEmpty && shape == null)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 8),
           child: Text(
               'Pick one or more, e.g. tighter + clearer + brighter. You get a few different tones that do all of it, to listen to and choose from.',
-              style: TextStyle(color: LostChrome.ice, fontSize: 12)),
+              style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
         ),
       if (shape != null) ...[
         const SizedBox(height: 10),
@@ -1410,7 +1410,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
             'For ${_joinWords([
                   for (final g in shape.goals) g.word
                 ])}: ${shape.estimated} settings tried, ${shape.rendered} rendered exactly, ${(shape.milliseconds / 1000).toStringAsFixed(1)} s.',
-            style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+            style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
         if (shape.candidates.isEmpty)
           const Padding(
             padding: EdgeInsets.only(top: 6),
@@ -1445,7 +1445,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
     return Card(
       key: ValueKey('tone-candidate-$index'),
       margin: const EdgeInsets.symmetric(vertical: 4),
-      color: selected ? const Color(0x4429b9ff) : const Color(0x2229b9ff),
+      color: selected ? Aero.c.accent.withAlpha(0x44) : Aero.c.accent.withAlpha(0x22),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () => setState(() => _preview = selected ? null : c),
@@ -1466,13 +1466,13 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 6, vertical: 1),
                           decoration: BoxDecoration(
-                              color: LostChrome.lime.withValues(alpha: .2),
+                              color: Aero.c.highlight.withValues(alpha: .2),
                               borderRadius: BorderRadius.circular(6)),
                           child: Text(tag.toUpperCase(),
-                              style: const TextStyle(
+                              style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w800,
-                                  color: LostChrome.lime)),
+                                  color: Aero.c.highlight)),
                         ),
                     ]),
               ),
@@ -1490,7 +1490,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
               ),
             ]),
             Text(c.steps.join(' · '),
-                style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+                style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
             const SizedBox(height: 4),
             Wrap(spacing: 10, runSpacing: 2, children: [
               for (final (g, p) in [
@@ -1503,14 +1503,14 @@ class _ToneLabSheetState extends State<ToneLabSheet>
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: p >= .8
-                            ? LostChrome.lime
+                            ? Aero.c.highlight
                             : p >= .3
-                                ? const Color(0xffffc46b)
-                                : const Color(0xffff8a7a))),
+                                ? Aero.c.warning
+                                : Aero.c.danger)),
               if (others.isNotEmpty)
                 Text('also ${others.join(', ')}',
-                    style: const TextStyle(
-                        fontSize: 12, color: Color(0xffffc46b))),
+                    style: TextStyle(
+                        fontSize: 12, color: Aero.c.warning)),
             ]),
           ]),
         ),
@@ -1544,7 +1544,7 @@ class _ToneLabSheetState extends State<ToneLabSheet>
       ]),
       const SizedBox(height: 2),
       Text('Sorted ${t.less.toLowerCase()} → ${t.more.toLowerCase()}.',
-          style: const TextStyle(color: LostChrome.ice, fontSize: 12)),
+          style: TextStyle(color: Aero.c.inkSoft, fontSize: 12)),
       for (final c in sorted)
         ListTile(
           dense: true,
@@ -1655,11 +1655,11 @@ class _ToneLabRecorderState extends State<_ToneLabRecorder> {
         ),
         const SizedBox(height: 12),
         Row(children: [
-          const Text('INPUT ',
+          Text('INPUT ',
               style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
-                  color: LostChrome.ice)),
+                  color: Aero.c.inkSoft)),
           Expanded(
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
@@ -1667,7 +1667,7 @@ class _ToneLabRecorderState extends State<_ToneLabRecorder> {
                 key: const ValueKey('tone-recorder-level'),
                 value: fill,
                 minHeight: 8,
-                color: _level > -3 ? const Color(0xffff8a7a) : LostChrome.lime,
+                color: _level > -3 ? Aero.c.danger : Aero.c.highlight,
               ),
             ),
           ),
@@ -1681,11 +1681,11 @@ class _ToneLabRecorderState extends State<_ToneLabRecorder> {
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
         if (quiet)
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text(
                 'Not hearing your guitar: check it is plugged in and the input is up.',
-                style: TextStyle(color: Color(0xffffc46b))),
+                style: TextStyle(color: Aero.c.warning)),
           ),
       ]),
       actions: [

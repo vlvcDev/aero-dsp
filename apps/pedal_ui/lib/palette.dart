@@ -1,0 +1,255 @@
+part of 'main.dart';
+
+/// The app's colours by job, not by hue. Every screen reads its colours from
+/// [Aero.c], so a whole look swaps by choosing another [AeroPalette]; adding
+/// one is adding an entry to [AeroPalette.all].
+///
+/// Pedal and capture identity colours (drive orange, gate teal, ...) are not
+/// here: they mean the same thing in every palette.
+@immutable
+class AeroPalette {
+  const AeroPalette({
+    required this.id,
+    required this.name,
+    required this.brightness,
+    required this.canvas,
+    required this.well,
+    required this.surface,
+    required this.surfaceAlt,
+    required this.surfaceHigh,
+    required this.line,
+    required this.lineStrong,
+    required this.inkFaint,
+    required this.inkMuted,
+    required this.inkSoft,
+    required this.ink,
+    required this.accent,
+    required this.accentDeep,
+    required this.highlight,
+    required this.danger,
+    required this.warning,
+    required this.metal,
+    required this.screen,
+    required this.onScreen,
+  });
+
+  final String id;
+  final String name;
+  final Brightness brightness;
+
+  /// The window background.
+  final Color canvas;
+
+  /// The deepest insets: meter wells, screens, sunken fields.
+  final Color well;
+
+  /// Panels and cards.
+  final Color surface;
+
+  /// Raised panels, headers and rails.
+  final Color surfaceAlt;
+
+  /// Selected or hovered raised parts.
+  final Color surfaceHigh;
+
+  /// Hairlines and quiet borders.
+  final Color line;
+
+  /// Borders that need to read: focused fields, panel frames.
+  final Color lineStrong;
+
+  /// Disabled text and icons.
+  final Color inkFaint;
+
+  /// Captions and hints.
+  final Color inkMuted;
+
+  /// Secondary text, icons, labels.
+  final Color inkSoft;
+
+  /// Primary text.
+  final Color ink;
+
+  /// The main action colour: buttons, selection, the playhead.
+  final Color accent;
+
+  /// A deeper accent for fills behind accent text and gradients.
+  final Color accentDeep;
+
+  /// On, active, armed: the colour that says "this one".
+  final Color highlight;
+
+  /// Record, delete, clipping.
+  final Color danger;
+
+  /// Warnings and "check this".
+  final Color warning;
+
+  /// A liquid-metal sheen for raised panels, top to bottom.
+  final List<Color> metal;
+
+  /// Little LCD readouts (capture names): a backlit screen and its text.
+  /// They stay dark in light palettes, like the displays on real gear.
+  final Color screen;
+  final Color onScreen;
+
+  bool get isLight => brightness == Brightness.light;
+
+  /// Brushed metal for a raised panel in a light palette; null in a dark
+  /// one, where panels keep their own glow gradients.
+  LinearGradient? get metalSheen => isLight
+      ? LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: metal)
+      : null;
+
+  /// The shadow under a raised metal panel in a light palette.
+  List<BoxShadow> get metalShadow => [
+        BoxShadow(
+            color: inkSoft.withValues(alpha: .16),
+            blurRadius: 14,
+            offset: const Offset(0, 4)),
+        const BoxShadow(
+            color: Color(0xccffffff), blurRadius: 0, offset: Offset(0, -1)),
+      ];
+
+  /// The current look: the dark blue the app shipped with.
+  static const deepBlue = AeroPalette(
+    id: 'deep-blue',
+    name: 'Deep Blue',
+    brightness: Brightness.dark,
+    canvas: Color(0xff030a1a),
+    well: Color(0xff04101f),
+    surface: Color(0xff071b42),
+    surfaceAlt: Color(0xff0a2a57),
+    surfaceHigh: Color(0xff103d76),
+    line: Color(0xff1d4f86),
+    lineStrong: Color(0xff3f7fb8),
+    inkFaint: Color(0xff5d6f8a),
+    inkMuted: Color(0xff8fa6c4),
+    inkSoft: Color(0xffbceeff),
+    ink: Color(0xffeffbff),
+    accent: Color(0xff29b9ff),
+    accentDeep: Color(0xff126dc3),
+    highlight: Color(0xffc9ff68),
+    danger: Color(0xffff7892),
+    warning: Color(0xffffc46b),
+    metal: [Color(0xff113a72), Color(0xff08214c)],
+    screen: Color(0xff04101f),
+    onScreen: Color(0xff8dfcff),
+  );
+
+  /// Y2K liquid metal: an off-white blue room, brushed-silver panels, deep
+  /// electric blue and a holographic violet.
+  static const liquidChrome = AeroPalette(
+    id: 'liquid-chrome',
+    name: 'Liquid Chrome',
+    brightness: Brightness.light,
+    canvas: Color(0xffe8eef6),
+    well: Color(0xffd6e0ec),
+    surface: Color(0xfff7f9fc),
+    surfaceAlt: Color(0xffe2e9f3),
+    surfaceHigh: Color(0xffd0dcea),
+    line: Color(0xffb9c7d8),
+    lineStrong: Color(0xff8ea2bc),
+    inkFaint: Color(0xff9aa6b7),
+    inkMuted: Color(0xff65758c),
+    inkSoft: Color(0xff3a4a62),
+    ink: Color(0xff0c1726),
+    accent: Color(0xff1b74e4),
+    accentDeep: Color(0xff0b4fae),
+    highlight: Color(0xff7a3cff),
+    danger: Color(0xffd7263d),
+    warning: Color(0xffb86200),
+    metal: [Color(0xffffffff), Color(0xffe4ebf4), Color(0xffc8d3e1)],
+    screen: Color(0xff0f1f38),
+    onScreen: Color(0xff9fe6ff),
+  );
+
+  /// Icier and brighter: frosted aqua plastic with a fresh green.
+  static const aquaFrost = AeroPalette(
+    id: 'aqua-frost',
+    name: 'Aqua Frost',
+    brightness: Brightness.light,
+    canvas: Color(0xffecf4f8),
+    well: Color(0xffd8e8ef),
+    surface: Color(0xfffafdfe),
+    surfaceAlt: Color(0xffe1eef4),
+    surfaceHigh: Color(0xffcbe2ec),
+    line: Color(0xffb3cfdb),
+    lineStrong: Color(0xff7fa9bb),
+    inkFaint: Color(0xff94a9b4),
+    inkMuted: Color(0xff5b7584),
+    inkSoft: Color(0xff2f4b5a),
+    ink: Color(0xff0a1c24),
+    accent: Color(0xff0091c2),
+    accentDeep: Color(0xff006a92),
+    highlight: Color(0xff2f9e1e),
+    danger: Color(0xffd1304a),
+    warning: Color(0xffb36a00),
+    metal: [Color(0xffffffff), Color(0xffe3f0f6), Color(0xffc4dbe6)],
+    screen: Color(0xff0b2a33),
+    onScreen: Color(0xff8ff7e6),
+  );
+
+  static const all = [deepBlue, liquidChrome, aquaFrost];
+
+  static AeroPalette byId(String? id) =>
+      all.firstWhere((p) => p.id == id, orElse: () => deepBlue);
+}
+
+/// The palette in use. Read colours as `Aero.c.accent`; change the look with
+/// [Aero.use], which repaints the whole app and remembers the choice.
+abstract final class Aero {
+  static final palette = ValueNotifier<AeroPalette>(AeroPalette.byId(
+      Platform.environment['AERO_PALETTE'] ??
+          PracticeMemory.instance.get<String>('ui:palette')));
+
+  static AeroPalette get c => palette.value;
+
+  static void use(AeroPalette next) {
+    if (next == palette.value) return;
+    palette.value = next;
+    PracticeMemory.instance.set('ui:palette', next.id);
+  }
+}
+
+/// Repaints everything below [child] when the palette changes: colours are
+/// read while building and painting, so every element rebuilds and every
+/// painter repaints.
+class AeroPaletteScope extends StatefulWidget {
+  const AeroPaletteScope({required this.child, super.key});
+  final Widget child;
+
+  @override
+  State<AeroPaletteScope> createState() => _AeroPaletteScopeState();
+}
+
+class _AeroPaletteScopeState extends State<AeroPaletteScope> {
+  @override
+  void initState() {
+    super.initState();
+    Aero.palette.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    Aero.palette.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    void visit(Element element) {
+      element.markNeedsBuild();
+      element.renderObject?.markNeedsPaint();
+      element.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
