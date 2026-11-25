@@ -21,6 +21,17 @@ void main() {
     expect(AeroPalette.deepBlue.metalSheen, isNull);
   });
 
+  test('backgrounds: unknown names fall back to the glow; panels open up', () {
+    expect(AeroBackdrop.byName('liquid'), AeroBackdrop.liquid);
+    expect(AeroBackdrop.byName('grain'), AeroBackdrop.glow);
+    expect(AeroBackdrop.byName(null), AeroBackdrop.glow);
+    Aero.backdrop.value = AeroBackdrop.glow;
+    expect(Aero.panelOpacity, 1);
+    Aero.backdrop.value = AeroBackdrop.bubbles;
+    expect(Aero.panelOpacity, lessThan(1));
+    Aero.backdrop.value = AeroBackdrop.glow;
+  });
+
   test('text on the strongest fill reads in every palette', () {
     double luminance(Color c) => c.computeLuminance();
     for (final p in AeroPalette.all) {

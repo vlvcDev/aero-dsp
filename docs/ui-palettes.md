@@ -12,6 +12,15 @@ whole look swaps by choosing another palette.
   - Light: Liquid Chrome, Aqua Frost.
 - At launch: `AERO_PALETTE=liquid-chrome tools/dev.sh`.
 
+## Backgrounds
+
+Chosen separately from the palette (`/` then "background"; remembered, or
+`AERO_BACKDROP=<name>` at launch): Glow (the original), Liquid Metal,
+Holographic, Glass Bubbles. They live in `lib/backdrops.dart`, are drawn from
+the palette's colours, and are still pictures painted once and cached. With
+any background but Glow the main panels are partly see-through
+(`Aero.panelOpacity`) so it shows.
+
 ## The roles
 
 | Role | Used for |

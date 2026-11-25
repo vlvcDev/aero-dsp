@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 
 part 'capture_carousel.dart';
 part 'palette.dart';
+part 'backdrops.dart';
 part 'practice_tabs.dart';
 part 'chords.dart';
 part 'phrase_tab.dart';
@@ -1160,24 +1161,29 @@ class _ChromeBackdrop extends StatelessWidget {
             ),
           ),
         ),
-        const IgnorePointer(
-          child: CustomPaint(painter: _ChromeRipplePainter()),
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: CustomPaint(
+                painter: _BackdropPainter(Aero.backdrop.value, Aero.c)),
+          ),
         ),
-        Positioned(
-          top: -85,
-          right: -35,
-          child: _GlassOrb(
-              size: 210,
-              color: Aero.c.accent.withAlpha(Aero.c.isLight ? 0x12 : 0x33)),
-        ),
-        Positioned(
-          bottom: 22,
-          left: -68,
-          child: _GlassOrb(
-              size: 180,
-              color:
-                  Aero.c.accentDeep.withAlpha(Aero.c.isLight ? 0x0c : 0x22)),
-        ),
+        if (Aero.backdrop.value == AeroBackdrop.glow) ...[
+          Positioned(
+            top: -85,
+            right: -35,
+            child: _GlassOrb(
+                size: 210,
+                color: Aero.c.accent.withAlpha(Aero.c.isLight ? 0x12 : 0x33)),
+          ),
+          Positioned(
+            bottom: 22,
+            left: -68,
+            child: _GlassOrb(
+                size: 180,
+                color:
+                    Aero.c.accentDeep.withAlpha(Aero.c.isLight ? 0x0c : 0x22)),
+          ),
+        ],
         child,
       ],
     );
@@ -1207,32 +1213,6 @@ class _GlassOrb extends StatelessWidget {
           boxShadow: [BoxShadow(color: color, blurRadius: 44)],
         ),
       );
-}
-
-class _ChromeRipplePainter extends CustomPainter {
-  const _ChromeRipplePainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = Aero.c.inkSoft.withValues(alpha: .16);
-    final path = Path()
-      ..moveTo(-30, size.height * .27)
-      ..cubicTo(size.width * .19, size.height * .06, size.width * .36,
-          size.height * .48, size.width * .58, size.height * .22)
-      ..cubicTo(size.width * .75, size.height * .02, size.width * .87,
-          size.height * .36, size.width + 30, size.height * .13);
-    canvas.drawPath(path, paint);
-    canvas.drawPath(path.shift(Offset(0, 9)),
-        paint..color = Aero.c.accent.withValues(alpha: .1));
-    canvas.drawCircle(Offset(size.width * .16, size.height * .78), 96,
-        paint..color = Aero.c.inkSoft.withValues(alpha: .08));
-  }
-
-  @override
-  bool shouldRepaint(covariant _ChromeRipplePainter oldDelegate) => false;
 }
 
 class RigScreen extends StatefulWidget {
@@ -2180,6 +2160,11 @@ class _RigScreenState extends State<RigScreen> {
         act('LOOK', 'palette.${palette.id}', 'Colors: ${palette.name}',
             Icons.palette_outlined, () => Aero.use(palette),
             aliases: const ['theme', 'colours', 'color scheme', 'look'],
+            needsEngine: false),
+      for (final backdrop in AeroBackdrop.values)
+        act('LOOK', 'backdrop.${backdrop.name}', 'Background: ${backdrop.label}',
+            Icons.wallpaper_outlined, () => Aero.useBackdrop(backdrop),
+            aliases: const ['backdrop', 'wallpaper', 'texture'],
             needsEngine: false),
       go('pedals', 'Pedals', Icons.electric_bolt_rounded,
           () => _showWorkspace(),
@@ -14044,8 +14029,8 @@ class _ChromeUtilityPanel extends StatelessWidget {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                Aero.c.surfaceHigh.withAlpha(0xe6),
-                Aero.c.surface.withAlpha(0xe6),
+                Aero.c.surfaceHigh.withValues(alpha: .9 * Aero.panelOpacity),
+                Aero.c.surface.withValues(alpha: .9 * Aero.panelOpacity),
                 accent.withValues(alpha: .24),
               ],
             ),

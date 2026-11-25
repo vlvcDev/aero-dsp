@@ -136,7 +136,9 @@ class AeroPalette {
       ? LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: metal)
+          colors: [
+            for (final c in metal) c.withValues(alpha: c.a * Aero.panelOpacity)
+          ])
       : null;
 
   /// The shadow under a raised metal panel, with a lit top edge.
@@ -329,6 +331,21 @@ abstract final class Aero {
 
   static AeroPalette get c => palette.value;
 
+  /// What sits behind the panels; any background goes with any palette.
+  static final backdrop = ValueNotifier<AeroBackdrop>(AeroBackdrop.byName(
+      Platform.environment['AERO_BACKDROP'] ??
+          PracticeMemory.instance.get<String>('ui:backdrop')));
+
+  static void useBackdrop(AeroBackdrop next) {
+    if (next == backdrop.value) return;
+    backdrop.value = next;
+    PracticeMemory.instance.set('ui:backdrop', next.name);
+  }
+
+  /// Main panels let a patterned background show through.
+  static double get panelOpacity =>
+      backdrop.value == AeroBackdrop.glow ? 1 : .6;
+
   static void use(AeroPalette next) {
     if (next == palette.value) return;
     palette.value = next;
@@ -352,11 +369,13 @@ class _AeroPaletteScopeState extends State<AeroPaletteScope> {
   void initState() {
     super.initState();
     Aero.palette.addListener(_changed);
+    Aero.backdrop.addListener(_changed);
   }
 
   @override
   void dispose() {
     Aero.palette.removeListener(_changed);
+    Aero.backdrop.removeListener(_changed);
     super.dispose();
   }
 
