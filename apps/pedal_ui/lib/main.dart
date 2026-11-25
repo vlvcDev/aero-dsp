@@ -431,7 +431,7 @@ class _AeroControlBay extends StatelessWidget {
                       top: Radius.circular(cartridge ? 27 : 23)),
                   gradient: LinearGradient(
                     colors: [
-                      Aero.c.inkSoft,
+                      Aero.c.isLight ? Aero.c.pop.first : Aero.c.inkSoft,
                       Aero.c.accent,
                       Aero.c.accentDeep
                     ],
@@ -456,7 +456,9 @@ class _AeroControlBay extends StatelessWidget {
                     Expanded(
                       child: Text(title.toUpperCase(),
                           style: TextStyle(
-                              color: Aero.c.canvas,
+                              color: Aero.c.isLight
+                                  ? Aero.c.onPop
+                                  : Aero.c.canvas,
                               fontWeight: FontWeight.w900,
                               fontSize: 17,
                               letterSpacing: 1.1)),
@@ -566,8 +568,8 @@ class PedalApp extends StatelessWidget {
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            foregroundColor: Aero.c.canvas,
-            backgroundColor: Aero.c.inkSoft,
+            foregroundColor: Aero.c.onPop,
+            backgroundColor: Aero.c.pop.last,
             textStyle:
                 const TextStyle(fontWeight: FontWeight.w900, letterSpacing: .5),
             shape:
@@ -587,16 +589,16 @@ class PedalApp extends StatelessWidget {
         sliderTheme: SliderThemeData(
           activeTrackColor: Aero.c.accent,
           inactiveTrackColor: Aero.c.line,
-          thumbColor: Aero.c.ink,
+          thumbColor: Aero.c.isLight ? Aero.c.accent : Aero.c.ink,
           overlayColor: Aero.c.accent.withAlpha(0x33),
         ),
         chipTheme: ChipThemeData(
           backgroundColor: Aero.c.surfaceAlt,
-          selectedColor: Aero.c.inkSoft,
-          secondarySelectedColor: Aero.c.inkSoft,
+          selectedColor: Aero.c.pop.last,
+          secondarySelectedColor: Aero.c.pop.last,
           labelStyle: TextStyle(color: Aero.c.ink, fontWeight: FontWeight.w700),
           secondaryLabelStyle:
-              TextStyle(color: Aero.c.canvas, fontWeight: FontWeight.w900),
+              TextStyle(color: Aero.c.onPop, fontWeight: FontWeight.w900),
           side: BorderSide(color: Aero.c.lineStrong),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -619,20 +621,44 @@ class _AeroDspBrand extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          'AERO>>DSP',
-          style: TextStyle(
-            color: Aero.c.inkSoft,
-            fontSize: compact ? 14 : 17,
-            fontWeight: FontWeight.w900,
-            fontStyle: FontStyle.italic,
-            letterSpacing: -0.9,
-            shadows: [
-              Shadow(color: Aero.c.accent, blurRadius: 9),
-              Shadow(color: Aero.c.accentDeep, offset: Offset(2, 2)),
-            ],
+        if (Aero.c.logo.isEmpty)
+          Text(
+            'AERO>>DSP',
+            style: TextStyle(
+              color: Aero.c.inkSoft,
+              fontSize: compact ? 14 : 17,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              letterSpacing: -0.9,
+              shadows: [
+                Shadow(color: Aero.c.accent, blurRadius: 9),
+                Shadow(color: Aero.c.accentDeep, offset: Offset(2, 2)),
+              ],
+            ),
+          )
+        else
+          // Liquid chrome lettering: a metal gradient through the text,
+          // with a white bevel underneath.
+          ShaderMask(
+            blendMode: BlendMode.srcIn,
+            shaderCallback: (bounds) => LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: Aero.c.logo,
+            ).createShader(bounds),
+            child: Text(
+              'AERO>>DSP',
+              style: TextStyle(
+                fontSize: compact ? 14 : 17,
+                fontWeight: FontWeight.w900,
+                fontStyle: FontStyle.italic,
+                letterSpacing: -0.9,
+                shadows: const [
+                  Shadow(color: Color(0xffffffff), offset: Offset(1, 1)),
+                ],
+              ),
+            ),
           ),
-        ),
         if (!compact)
           Text(
             'PEDALBOARD // V0',
@@ -827,7 +853,7 @@ class _WorkspaceTabButton extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(compact ? 9 : 11),
               gradient: selected
-                  ? LinearGradient(colors: [Aero.c.ink, Aero.c.inkSoft])
+                  ? Aero.c.popSheen
                   : null,
               color: selected ? null : Colors.transparent,
               boxShadow: selected
@@ -839,11 +865,11 @@ class _WorkspaceTabButton extends StatelessWidget {
             ),
             child: compact
                 ? Icon(icon,
-                    size: 17, color: selected ? Aero.c.surface : Aero.c.inkSoft)
+                    size: 17, color: selected ? Aero.c.onPop : Aero.c.inkSoft)
                 : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                     Icon(icon,
                         size: 14,
-                        color: selected ? Aero.c.surface : Aero.c.inkSoft),
+                        color: selected ? Aero.c.onPop : Aero.c.inkSoft),
                     const SizedBox(width: 3),
                     // PRACTICE is the longest label; it shrinks a touch
                     // rather than widening every tab.
@@ -856,7 +882,7 @@ class _WorkspaceTabButton extends StatelessWidget {
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: .45,
                                 color: selected
-                                    ? Aero.c.surface
+                                    ? Aero.c.onPop
                                     : Aero.c.inkSoft)),
                       ),
                     ),
@@ -879,20 +905,36 @@ class _PresetHeaderButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chrome = BoxDecoration(
-      gradient: LinearGradient(
-        colors: [
-          Aero.c.accentDeep.withAlpha(0x99),
-          Aero.c.accent.withAlpha(0x77),
-          Aero.c.line.withAlpha(0x99)
-        ],
-      ),
-      borderRadius: BorderRadius.circular(compact ? 12 : 15),
-      border: Border.all(color: Aero.c.inkSoft),
-      boxShadow: [
-        BoxShadow(color: Aero.c.accent.withAlpha(0x66), blurRadius: 12),
-      ],
-    );
+    final chrome = Aero.c.isLight
+        // A pearly glass bar with a cool sheen.
+        ? BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Aero.c.surface,
+                Color.lerp(Aero.c.surface, Aero.c.accent, .12)!,
+                Color.lerp(Aero.c.surface, Aero.c.accent, .22)!,
+              ],
+            ),
+            borderRadius: BorderRadius.circular(compact ? 12 : 15),
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .55)),
+            boxShadow: Aero.c.metalShadow,
+          )
+        : BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                Aero.c.accentDeep.withAlpha(0x99),
+                Aero.c.accent.withAlpha(0x77),
+                Aero.c.line.withAlpha(0x99)
+              ],
+            ),
+            borderRadius: BorderRadius.circular(compact ? 12 : 15),
+            border: Border.all(color: Aero.c.inkSoft),
+            boxShadow: [
+              BoxShadow(color: Aero.c.accent.withAlpha(0x66), blurRadius: 12),
+            ],
+          );
 
     return Tooltip(
       message: 'Presets: $title',
@@ -1124,12 +1166,17 @@ class _ChromeBackdrop extends StatelessWidget {
         Positioned(
           top: -85,
           right: -35,
-          child: _GlassOrb(size: 210, color: Aero.c.accent.withAlpha(0x33)),
+          child: _GlassOrb(
+              size: 210,
+              color: Aero.c.accent.withAlpha(Aero.c.isLight ? 0x12 : 0x33)),
         ),
         Positioned(
           bottom: 22,
           left: -68,
-          child: _GlassOrb(size: 180, color: Aero.c.accentDeep.withAlpha(0x22)),
+          child: _GlassOrb(
+              size: 180,
+              color:
+                  Aero.c.accentDeep.withAlpha(Aero.c.isLight ? 0x0c : 0x22)),
         ),
         child,
       ],
@@ -3605,20 +3652,25 @@ class _ChromeKnob extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: Aero.c.inkSoft,
+                        color: Aero.c.knobRim,
                         width: size > 40 ? 2.8 : 1.7,
                       ),
                       gradient: RadialGradient(
                         center: Alignment(-.3, -.45),
-                        colors: [
-                          Aero.c.inkSoft,
-                          Aero.c.accentDeep,
-                          Aero.c.surfaceAlt,
-                        ],
+                        colors: Aero.c.knob,
                       ),
-                      boxShadow: [
-                        BoxShadow(color: Aero.c.accent.withAlpha(0x88), blurRadius: 5),
-                      ],
+                      boxShadow: Aero.c.isLight
+                          ? [
+                              BoxShadow(
+                                  color: Aero.c.inkSoft.withAlpha(0x40),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2)),
+                            ]
+                          : [
+                              BoxShadow(
+                                  color: Aero.c.accent.withAlpha(0x88),
+                                  blurRadius: 5),
+                            ],
                     ),
                     child: Transform.rotate(
                       angle: -2.25 + position.clamp(0, 1) * 4.5,
@@ -13156,11 +13208,7 @@ class _AquaToneConsoleHeader extends StatelessWidget {
                 border: Border.all(color: Aero.c.ink, width: 1.5),
                 gradient: RadialGradient(
                   center: Alignment(-.3, -.35),
-                  colors: [
-                    Aero.c.inkSoft,
-                    Aero.c.accentDeep,
-                    Aero.c.surfaceHigh
-                  ],
+                  colors: Aero.c.knob,
                 ),
                 boxShadow: [
                   BoxShadow(color: Aero.c.accent.withAlpha(0x99), blurRadius: 11)
@@ -13588,11 +13636,7 @@ class _AquaSignalNode extends StatelessWidget {
                       )
                     : RadialGradient(
                         center: Alignment(-.3, -.35),
-                        colors: [
-                          Aero.c.inkSoft,
-                          Aero.c.accentDeep,
-                          Aero.c.surfaceAlt
-                        ],
+                        colors: Aero.c.knob,
                       ),
                 boxShadow: [
                   BoxShadow(color: color.withValues(alpha: .68), blurRadius: 16)

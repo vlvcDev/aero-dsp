@@ -673,10 +673,10 @@ class _KnobFace extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          border: Border.all(color: Aero.c.inkSoft, width: 2),
+          border: Border.all(color: Aero.c.knobRim, width: 2),
           gradient: RadialGradient(
             center: Alignment(-.3, -.45),
-            colors: [Aero.c.inkSoft, Aero.c.accentDeep, Aero.c.surfaceAlt],
+            colors: Aero.c.knob,
           ),
         ),
         child: Transform.rotate(

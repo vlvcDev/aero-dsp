@@ -215,10 +215,9 @@ class _DeckFaderState extends State<_DeckFader> {
                                   gradient: LinearGradient(
                                     begin: Alignment.topCenter,
                                     end: Alignment.bottomCenter,
-                                    colors: [
-                                      Aero.c.ink,
-                                      Aero.c.inkMuted,
-                                    ],
+                                    colors: Aero.c.isLight
+                                        ? [Aero.c.knob.first, Aero.c.knob.last]
+                                        : [Aero.c.ink, Aero.c.inkMuted],
                                   ),
                                 ),
                                 child: Center(
@@ -375,7 +374,7 @@ class _DeckBlendState extends State<_DeckBlend> {
                           gradient: _duck
                               ? null
                               : LinearGradient(colors: [
-                                  Aero.c.ink,
+                                  Aero.c.pop.first,
                                   Aero.c.accent,
                                 ]),
                           border: Border.all(color: Aero.c.lineStrong),

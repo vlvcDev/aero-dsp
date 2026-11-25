@@ -31,6 +31,11 @@ class AeroPalette {
     required this.metal,
     required this.screen,
     required this.onScreen,
+    required this.pop,
+    required this.onPop,
+    required this.knob,
+    required this.knobRim,
+    this.logo = const [],
   });
 
   final String id;
@@ -89,9 +94,31 @@ class AeroPalette {
   final List<Color> metal;
 
   /// Little LCD readouts (capture names): a backlit screen and its text.
-  /// They stay dark in light palettes, like the displays on real gear.
+  /// Light palettes use a pale backlit LCD with dark segments.
   final Color screen;
   final Color onScreen;
+
+  /// The strongest fill: the selected tab, ON switches, filled buttons and
+  /// selected chips, top to bottom. Light text on dark palettes; glossy
+  /// accent in light ones, so nothing turns into a black pill.
+  final List<Color> pop;
+
+  /// Text and icons on [pop].
+  final Color onPop;
+
+  /// A knob cap, as a radial gradient from its highlight outwards.
+  final List<Color> knob;
+
+  /// The ring around a knob cap.
+  final Color knobRim;
+
+  /// The wordmark as a chrome gradient, left to right; empty keeps the
+  /// glowing outline the dark look uses.
+  final List<Color> logo;
+
+  /// [pop] as a top-to-bottom gradient.
+  LinearGradient get popSheen => LinearGradient(
+      begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: pop);
 
   bool get isLight => brightness == Brightness.light;
 
@@ -138,6 +165,10 @@ class AeroPalette {
     metal: [Color(0xff113a72), Color(0xff08214c)],
     screen: Color(0xff04101f),
     onScreen: Color(0xff8dfcff),
+    pop: [Color(0xffeffbff), Color(0xffbceeff)],
+    onPop: Color(0xff030a1a),
+    knob: [Color(0xffbceeff), Color(0xff126dc3), Color(0xff0a2a57)],
+    knobRim: Color(0xffbceeff),
   );
 
   /// Y2K liquid metal: an off-white blue room, brushed-silver panels, deep
@@ -163,8 +194,13 @@ class AeroPalette {
     danger: Color(0xffd7263d),
     warning: Color(0xffb86200),
     metal: [Color(0xffffffff), Color(0xffe4ebf4), Color(0xffc8d3e1)],
-    screen: Color(0xff0f1f38),
-    onScreen: Color(0xff9fe6ff),
+    screen: Color(0xffd3e4f5),
+    onScreen: Color(0xff0b3f8c),
+    pop: [Color(0xff6cb4ff), Color(0xff1b74e4)],
+    onPop: Color(0xffffffff),
+    knob: [Color(0xffffffff), Color(0xffdfe7f1), Color(0xff9fb0c6)],
+    knobRim: Color(0xff8ea2bc),
+    logo: [Color(0xff0b4fae), Color(0xff1b74e4), Color(0xff9cc8ff), Color(0xff1b74e4), Color(0xff0b4fae)],
   );
 
   /// Icier and brighter: frosted aqua plastic with a fresh green.
@@ -189,8 +225,13 @@ class AeroPalette {
     danger: Color(0xffd1304a),
     warning: Color(0xffb36a00),
     metal: [Color(0xffffffff), Color(0xffe3f0f6), Color(0xffc4dbe6)],
-    screen: Color(0xff0b2a33),
-    onScreen: Color(0xff8ff7e6),
+    screen: Color(0xffcdeee8),
+    onScreen: Color(0xff0b4a44),
+    pop: [Color(0xff4fd2f5), Color(0xff0091c2)],
+    onPop: Color(0xffffffff),
+    knob: [Color(0xffffffff), Color(0xffdcecf2), Color(0xff98b9c7)],
+    knobRim: Color(0xff7fa9bb),
+    logo: [Color(0xff006a92), Color(0xff0091c2), Color(0xff9feaff), Color(0xff0091c2), Color(0xff006a92)],
   );
 
   static const all = [deepBlue, liquidChrome, aquaFrost];

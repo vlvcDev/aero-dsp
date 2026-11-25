@@ -23,7 +23,10 @@ whole look swaps by choosing another palette.
 | `highlight` | On, active, armed |
 | `danger`, `warning` | Record, delete, clipping; "check this" |
 | `metal` | The brushed-metal gradient on raised panels (light palettes) |
-| `screen`, `onScreen` | LCD readouts (capture names), dark in every palette |
+| `screen`, `onScreen` | LCD readouts (capture names): dark on dark palettes, a pale backlit LCD on light ones |
+| `pop`, `onPop` | The strongest fill (selected tab, ON switches, filled buttons, selected chips) and the text on it |
+| `knob`, `knobRim` | Knob caps (a radial gradient) and their ring |
+| `logo` | The wordmark as a chrome gradient; empty keeps the glowing outline |
 
 Pedal and capture identity colours (drive orange, gate teal, ...) and
 shadows are not roles: they stay the same in every palette.
@@ -34,6 +37,10 @@ Add an `AeroPalette` constant next to the others in `palette.dart` and list it
 in `AeroPalette.all`; it appears in the command bar automatically. A light
 palette (`brightness: Brightness.light`) gets the `metal` sheen and soft
 shadows on its main panels; a dark one keeps the glow gradients.
+
+Never fill a control with `ink` and put `canvas` text on it to make it stand
+out: that reads as a light pill on a dark palette but a black one on a light
+palette. Use `pop`/`onPop` (or `popSheen`) instead.
 
 When writing UI, use `Aero.c.<role>` (with `.withAlpha(...)` or
 `.withValues(alpha: ...)` for transparency) rather than a `Color(0x...)`

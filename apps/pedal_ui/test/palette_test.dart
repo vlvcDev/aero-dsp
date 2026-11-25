@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
@@ -16,6 +18,17 @@ void main() {
   test('light palettes get a metal sheen; dark ones keep their glow', () {
     expect(AeroPalette.liquidChrome.metalSheen, isNotNull);
     expect(AeroPalette.deepBlue.metalSheen, isNull);
+  });
+
+  test('text on the strongest fill reads in every palette', () {
+    double luminance(Color c) => c.computeLuminance();
+    for (final p in AeroPalette.all) {
+      final fill = luminance(p.pop.last), text = luminance(p.onPop);
+      final ratio = (math.max(fill, text) + .05) / (math.min(fill, text) + .05);
+      expect(ratio, greaterThan(3), reason: p.name);
+      // Light palettes never use a near-black pill.
+      if (p.isLight) expect(fill, greaterThan(.1), reason: p.name);
+    }
   });
 
   testWidgets('switching the palette repaints the app in the new colours',

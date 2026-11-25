@@ -629,7 +629,12 @@ class _SquarePedal extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [face, Color.lerp(face, Aero.c.surface, .55)!],
+                colors: Aero.c.isLight
+                    ? [
+                        Color.lerp(face, Aero.c.surface, .55)!,
+                        Color.lerp(face, Aero.c.surface, .85)!,
+                      ]
+                    : [face, Color.lerp(face, Aero.c.surface, .55)!],
               ),
               border: Border.all(
                   color: selected ? Aero.c.highlight : Aero.c.inkSoft,
@@ -690,18 +695,22 @@ class _SquarePedal extends StatelessWidget {
                 SizedBox(
                   height: small ? 22 : 28,
                   child: Material(
-                    color: Aero.c.ink,
+                    color: Aero.c.pop.first,
                     borderRadius: BorderRadius.circular(8),
-                    child: InkWell(
+                    clipBehavior: Clip.antiAlias,
+                    child: Ink(
+                      decoration: BoxDecoration(gradient: Aero.c.popSheen),
+                      child: InkWell(
                       borderRadius: BorderRadius.circular(8),
                       onTap: disabled ? null : onFootswitch,
                       child: Center(
                         child: Text(active ? 'ON' : 'OFF',
                             style: TextStyle(
-                                color: Aero.c.surfaceHigh,
+                                color: Aero.c.onPop,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w900)),
                       ),
+                    ),
                     ),
                   ),
                 ),

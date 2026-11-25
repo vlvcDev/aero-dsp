@@ -545,13 +545,17 @@ class _DeckChoice extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: selected == _whites[w]
                         ? Aero.c.highlight
-                        : Aero.c.ink,
+                        : Aero.c.isLight
+                            ? const Color(0xffffffff)
+                            : Aero.c.ink,
                     borderRadius:
                         const BorderRadius.vertical(bottom: Radius.circular(4)),
                   ),
                   child: Text(labels[_whites[w]],
                       style: TextStyle(
-                        color: Aero.c.surface,
+                        color: Aero.c.isLight && selected != _whites[w]
+                            ? Aero.c.inkMuted
+                            : Aero.c.surface,
                         fontSize: 9,
                         fontWeight: FontWeight.w900,
                       )),
@@ -571,7 +575,11 @@ class _DeckChoice extends StatelessWidget {
                 child: Container(
                   decoration: BoxDecoration(
                     color:
-                        selected == e.key ? Aero.c.highlight : Aero.c.surface,
+                        selected == e.key
+                            ? Aero.c.highlight
+                            : Aero.c.isLight
+                                ? Aero.c.ink
+                                : Aero.c.surface,
                     border: Border.all(color: Aero.c.canvas),
                     borderRadius:
                         const BorderRadius.vertical(bottom: Radius.circular(3)),
