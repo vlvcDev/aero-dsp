@@ -694,7 +694,10 @@ class _SquarePedal extends StatelessWidget {
                   ),
                 SizedBox(
                   height: small ? 22 : 28,
-                  child: Material(
+                  child: DecoratedBox(
+                    position: DecorationPosition.foreground,
+                    decoration: Aero.c.popGloss(BorderRadius.circular(8)),
+                    child: Material(
                     color: Aero.c.pop.first,
                     borderRadius: BorderRadius.circular(8),
                     clipBehavior: Clip.antiAlias,
@@ -710,6 +713,7 @@ class _SquarePedal extends StatelessWidget {
                                 fontSize: 10,
                                 fontWeight: FontWeight.w900)),
                       ),
+                    ),
                     ),
                     ),
                   ),

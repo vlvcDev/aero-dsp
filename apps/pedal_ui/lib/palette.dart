@@ -117,6 +117,24 @@ class AeroPalette {
   /// glowing outline the dark look uses.
   final List<Color> logo;
 
+  /// The gloss over a [pop] fill, like a candy Aqua button: a bright upper
+  /// half that ends in a soft edge. Lay it over the fill, under the label.
+  BoxDecoration popGloss(BorderRadius radius) => BoxDecoration(
+        borderRadius: radius,
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x99ffffff),
+            Color(0x26ffffff),
+            Color(0x00ffffff),
+            Color(0x00ffffff),
+            Color(0x1affffff),
+          ],
+          stops: [0, .46, .52, .85, 1],
+        ),
+      );
+
   /// [pop] as a top-to-bottom gradient.
   LinearGradient get popSheen => LinearGradient(
       begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: pop);

@@ -575,6 +575,14 @@ class PedalApp extends StatelessWidget {
                 const TextStyle(fontWeight: FontWeight.w900, letterSpacing: .5),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+            backgroundBuilder: (context, states, child) => Stack(children: [
+              Positioned.fill(
+                  child: DecoratedBox(
+                      decoration: states.contains(WidgetState.disabled)
+                          ? const BoxDecoration()
+                          : Aero.c.popGloss(BorderRadius.circular(13)))),
+              if (child != null) child,
+            ]),
           ),
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
@@ -848,6 +856,9 @@ class _WorkspaceTabButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(compact ? 9 : 11),
           onTap: onTap,
           child: AnimatedContainer(
+            foregroundDecoration: selected
+                ? Aero.c.popGloss(BorderRadius.circular(compact ? 9 : 11))
+                : null,
             duration: const Duration(milliseconds: 150),
             width: compact ? 31 : 79,
             alignment: Alignment.center,
@@ -14357,14 +14368,10 @@ class _ReductionMeter extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: LinearProgressIndicator(
-                value: value,
-                minHeight: 5,
-                color: color,
-                backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
-              ),
+            child: SizedBox(
+              height: 6,
+              child: CustomPaint(
+                  painter: _LedMeterPainter(value: value, color: (_) => color)),
             ),
           ),
         ],
@@ -14387,29 +14394,78 @@ class _LevelMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final level = ((db.clamp(-60, 0) + 60) / 60).toDouble();
-    final color = clipped
-        ? Theme.of(context).colorScheme.error
-        : level > 0.85
-            ? Aero.c.highlight
-            : Aero.c.accent;
     return Row(
       children: [
         Text(label, style: Theme.of(context).textTheme.labelSmall),
         const SizedBox(width: 5),
         Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: level,
-              minHeight: 8,
-              color: color,
-              backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
-            ),
+          child: SizedBox(
+            height: 9,
+            // Green-to-hot zones like a hardware meter; all red on a clip.
+            child: CustomPaint(
+                painter: _LedMeterPainter(
+                    value: level,
+                    color: (at) => clipped
+                        ? Aero.c.danger
+                        : at > .95
+                            ? Aero.c.danger
+                            : at > .8
+                                ? Aero.c.highlight
+                                : Aero.c.accent)),
           ),
         ),
       ],
     );
   }
+}
+
+/// A hardware-style LED bar: lit segments glow in their zone's colour
+/// ([color] gets the segment's position, 0-1); unlit ones stay as dim cells.
+class _LedMeterPainter extends CustomPainter {
+  _LedMeterPainter({required this.value, required this.color})
+      : palette = Aero.c;
+
+  final double value;
+  final Color Function(double at) color;
+  final AeroPalette palette;
+
+  static const _cell = 4.0, _gap = 1.5;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final count = math.max(4, ((size.width + _gap) / (_cell + _gap)).floor());
+    final width = (size.width - _gap * (count - 1)) / count;
+    final lit = (value.clamp(0.0, 1.0) * count).round();
+    final radius = Radius.circular(math.min(1.5, size.height / 3));
+    final off = Paint()
+      ..color = palette.isLight
+          ? palette.inkFaint.withValues(alpha: .22)
+          : palette.well.withValues(alpha: .9);
+    for (var i = 0; i < count; i++) {
+      final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(i * (width + _gap), 0, width, size.height), radius);
+      if (i >= lit) {
+        canvas.drawRRect(rect, off);
+        continue;
+      }
+      final c = color((i + .5) / count);
+      canvas.drawRRect(
+          rect.inflate(1),
+          Paint()
+            ..color = c.withValues(alpha: .35)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
+      canvas.drawRRect(rect, Paint()..color = c);
+      // A lighter top edge, like a lit lens.
+      canvas.drawRect(Rect.fromLTWH(rect.left, 0, width, size.height * .35),
+          Paint()..color = const Color(0x40ffffff));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LedMeterPainter old) =>
+      old.value != value ||
+      old.palette != palette ||
+      old.color(1) != color(1);
 }
 
 class MeterSnapshot {
