@@ -8,11 +8,13 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 part 'capture_carousel.dart';
 part 'palette.dart';
 part 'backdrops.dart';
+part 'motion.dart';
 part 'practice_tabs.dart';
 part 'chords.dart';
 part 'phrase_tab.dart';
@@ -689,7 +691,7 @@ class _AeroDspBrand extends StatelessWidget {
 
 /// The two primary workspaces intentionally live in the chrome rather than a
 /// modal: switching views must not interrupt the live audio engine.
-class _WorkspaceTabs extends StatelessWidget {
+class _WorkspaceTabs extends StatefulWidget {
   const _WorkspaceTabs({
     required this.compact,
     required this.tracksSelected,
@@ -707,46 +709,136 @@ class _WorkspaceTabs extends StatelessWidget {
   final VoidCallback onTracks;
 
   @override
-  Widget build(BuildContext context) => Container(
-        height: compact ? 34 : 40,
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: Aero.c.surface.withValues(alpha: .9),
-          borderRadius: BorderRadius.circular(compact ? 12 : 15),
-          border: Border.all(
-              color: Aero.c.chrome
-                  ? Aero.c.edge
-                  : Aero.c.accent.withValues(alpha: .35)),
-          boxShadow: Aero.c.chrome
-              ? Aero.c.raise
-              : [
-                  BoxShadow(
-                      color: Aero.c.accent.withAlpha(0x22), blurRadius: 9)
-                ],
+  State<_WorkspaceTabs> createState() => _WorkspaceTabsState();
+}
+
+/// One pill slides under the selected tab. Its leading edge springs ahead
+/// and its trailing edge follows more lazily, so it stretches in flight,
+/// thins a little while stretched, and gathers up when it lands.
+class _WorkspaceTabsState extends State<_WorkspaceTabs>
+    with TickerProviderStateMixin {
+  late final _left = AnimationController.unbounded(vsync: this);
+  late final _right = AnimationController.unbounded(vsync: this);
+  late int _index = _selected;
+
+  int get _selected =>
+      widget.tracksSelected ? 1 : widget.chordsSelected ? 2 : 0;
+  double get _tab => widget.compact ? 31 : 79;
+
+  @override
+  void initState() {
+    super.initState();
+    _left.value = _index * _tab;
+    _right.value = _left.value + _tab;
+  }
+
+  @override
+  void didUpdateWidget(_WorkspaceTabs old) {
+    super.didUpdateWidget(old);
+    final next = _selected;
+    final left = next * _tab, right = left + _tab;
+    if (old.compact != widget.compact || AeroSprings.reduced(context)) {
+      _left.value = left;
+      _right.value = right;
+    } else if (next != _index) {
+      final forward = next > _index;
+      _springTo(_right, right, forward ? AeroSprings.lead : AeroSprings.trail);
+      _springTo(_left, left, forward ? AeroSprings.trail : AeroSprings.lead);
+    }
+    _index = next;
+  }
+
+  @override
+  void dispose() {
+    _left.dispose();
+    _right.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = widget.compact;
+    final radius = BorderRadius.circular(compact ? 9 : 11);
+    return Container(
+      height: compact ? 34 : 40,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Aero.c.surface.withValues(alpha: .9),
+        borderRadius: BorderRadius.circular(compact ? 12 : 15),
+        border: Border.all(
+            color: Aero.c.chrome
+                ? Aero.c.edge
+                : Aero.c.accent.withValues(alpha: .35)),
+        boxShadow: Aero.c.chrome
+            ? Aero.c.raise
+            : [BoxShadow(color: Aero.c.accent.withAlpha(0x22), blurRadius: 9)],
+      ),
+      child: Stack(children: [
+        AnimatedBuilder(
+          animation: Listenable.merge([_left, _right]),
+          builder: (context, _) {
+            final width = math.max(8.0, _right.value - _left.value);
+            final stretch = ((width / _tab) - 1).clamp(0.0, 1.0);
+            final squash = stretch * 3;
+            return Positioned(
+              left: _left.value,
+              width: width,
+              top: squash,
+              bottom: squash,
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: Aero.c.popGloss(radius),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: Aero.c.popSheen,
+                    boxShadow: [
+                      BoxShadow(
+                          color: Aero.c.accent.withAlpha(0x66), blurRadius: 8)
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
+        // A label is lit while the pill is under it, so the colour sweeps
+        // across with the pill instead of jumping ahead of it.
+        AnimatedBuilder(
+          animation: Listenable.merge([_left, _right]),
+          builder: (context, _) {
+            bool under(int tab) {
+              final centre = (tab + .5) * _tab;
+              return _left.value <= centre && centre <= _right.value;
+            }
+
+            return Row(mainAxisSize: MainAxisSize.min, children: [
           _WorkspaceTabButton(
-            selected: !tracksSelected && !chordsSelected,
+            selected: under(0),
             compact: compact,
             icon: Icons.electric_bolt_rounded,
             label: 'PEDALS',
-            onTap: onPedalboard,
+            onTap: widget.onPedalboard,
           ),
           _WorkspaceTabButton(
-            selected: tracksSelected,
+            selected: under(1),
             compact: compact,
             icon: Icons.view_timeline_outlined,
             label: 'STUDIO',
-            onTap: onTracks,
+            onTap: widget.onTracks,
           ),
           _WorkspaceTabButton(
-              selected: chordsSelected,
+              selected: under(2),
               compact: compact,
               icon: Icons.music_note_outlined,
               label: 'PRACTICE',
-              onTap: onChords),
-        ]),
-      );
+              onTap: widget.onChords),
+        ]);
+          },
+        ),
+      ]),
+    );
+  }
 }
 
 class _HeaderMenuItem {
@@ -819,7 +911,8 @@ class _HeaderMenu extends StatelessWidget {
             ),
           ],
         ],
-        child: Container(
+        child: AeroPress(
+          child: Container(
           height: compact ? 30 : 34,
           padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
           decoration: BoxDecoration(
@@ -845,6 +938,7 @@ class _HeaderMenu extends StatelessWidget {
             Icon(Icons.arrow_drop_down, size: 18, color: Aero.c.inkSoft),
           ]),
         ),
+        ),
       );
 }
 
@@ -864,31 +958,20 @@ class _WorkspaceTabButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
+  Widget build(BuildContext context) => AeroPress(
+      depth: .94,
+      child: Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(compact ? 9 : 11),
+          // The press and the sliding pill are the feedback; a ripple
+          // would only cloud the pill.
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
           onTap: onTap,
-          child: AnimatedContainer(
-            foregroundDecoration: selected
-                ? Aero.c.popGloss(BorderRadius.circular(compact ? 9 : 11))
-                : null,
-            duration: const Duration(milliseconds: 150),
+          child: Container(
             width: compact ? 31 : 79,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(compact ? 9 : 11),
-              gradient: selected
-                  ? Aero.c.popSheen
-                  : null,
-              color: selected ? null : Colors.transparent,
-              boxShadow: selected
-                  ? [
-                      BoxShadow(
-                          color: Aero.c.accent.withAlpha(0x66), blurRadius: 8)
-                    ]
-                  : null,
-            ),
             child: compact
                 ? Icon(icon,
                     size: 17, color: selected ? Aero.c.onPop : Aero.c.inkSoft)
@@ -916,7 +999,7 @@ class _WorkspaceTabButton extends StatelessWidget {
                   ]),
           ),
         ),
-      );
+      ));
 }
 
 class _PresetHeaderButton extends StatelessWidget {
@@ -965,7 +1048,9 @@ class _PresetHeaderButton extends StatelessWidget {
 
     return Tooltip(
       message: 'Presets: $title',
-      child: Material(
+      child: AeroPress(
+        depth: .985,
+        child: Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(compact ? 12 : 15),
@@ -1002,7 +1087,7 @@ class _PresetHeaderButton extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -1012,7 +1097,9 @@ class _WindowCloseButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Tooltip(
         message: 'Close AERO>>DSP',
-        child: Material(
+        child: AeroPress(
+          depth: .92,
+          child: Material(
           color: Colors.transparent,
           child: InkWell(
             borderRadius: BorderRadius.circular(12),
@@ -1040,7 +1127,7 @@ class _WindowCloseButton extends StatelessWidget {
             ),
           ),
         ),
-      );
+      ));
 }
 
 /// Borderless-window resizing: generous edge and corner grab zones that
@@ -3657,7 +3744,9 @@ class _ChromeKnob extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onVerticalDragUpdate: (details) => onDelta(-details.delta.dy),
               onVerticalDragEnd: (_) => onCommit(),
-              child: SizedBox(
+              child: AeroKnob(
+                position: position.clamp(0, 1).toDouble(),
+                builder: (context, position, lift) => SizedBox(
                 width: size,
                 height: size,
                 child: Center(
@@ -3674,21 +3763,10 @@ class _ChromeKnob extends StatelessWidget {
                         center: Alignment(-.3, -.45),
                         colors: Aero.c.knob,
                       ),
-                      boxShadow: Aero.c.isLight
-                          ? [
-                              BoxShadow(
-                                  color: Aero.c.inkSoft.withAlpha(0x40),
-                                  blurRadius: 6,
-                                  offset: const Offset(0, 2)),
-                            ]
-                          : [
-                              BoxShadow(
-                                  color: Aero.c.accent.withAlpha(0x88),
-                                  blurRadius: 5),
-                            ],
+                      boxShadow: _knobShadow(lift),
                     ),
                     child: Transform.rotate(
-                      angle: -2.25 + position.clamp(0, 1) * 4.5,
+                      angle: -2.25 + position * 4.5,
                       child: Align(
                         alignment: Alignment.topCenter,
                         child: SizedBox(
@@ -3700,6 +3778,7 @@ class _ChromeKnob extends StatelessWidget {
                     ),
                   ),
                 ),
+              ),
               ),
             ),
           ),

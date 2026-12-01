@@ -669,7 +669,9 @@ class _KnobFace extends StatelessWidget {
   final double position;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => AeroKnob(
+      position: position,
+      builder: (context, position, lift) => Container(
         width: size,
         height: size,
         decoration: BoxDecoration(
@@ -679,6 +681,7 @@ class _KnobFace extends StatelessWidget {
             center: Alignment(-.3, -.45),
             colors: Aero.c.knob,
           ),
+          boxShadow: _knobShadow(lift),
         ),
         child: Transform.rotate(
           angle: -2.25 + position * 4.5,
@@ -695,5 +698,5 @@ class _KnobFace extends StatelessWidget {
             ),
           ),
         ),
-      );
+      ));
 }

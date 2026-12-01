@@ -708,13 +708,11 @@ class _SquarePedal extends StatelessWidget {
                             fontWeight: FontWeight.w900,
                             letterSpacing: .8)),
                   ),
-                  Container(
-                    width: 9,
-                    height: 9,
-                    decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color:
-                            active ? Aero.c.highlight : Aero.c.line),
+                  AeroLed(
+                    on: active,
+                    color: Aero.c.highlight,
+                    offColor: Aero.c.line,
+                    size: 9,
                   ),
                 ]),
                 Expanded(
@@ -777,12 +775,14 @@ class _SquarePedal extends StatelessWidget {
         ),
       ),
     );
+    // The whole pedal sinks under a tap or a stomp on its switch.
+    final pressed = AeroPress(depth: .96, enabled: !disabled, child: face0);
     return SizedBox.square(
       dimension: size,
       child: badge == null
-          ? face0
+          ? pressed
           : Stack(clipBehavior: Clip.none, children: [
-              Positioned.fill(child: face0),
+              Positioned.fill(child: pressed),
               // On the top edge, left of the on/off light.
               Positioned(
                 top: -7,
@@ -930,7 +930,9 @@ class _DashedButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
+  Widget build(BuildContext context) => AeroPress(
+      enabled: !disabled,
+      child: DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: const _DashedOutline(16),
       child: Opacity(
@@ -962,7 +964,7 @@ class _DashedButton extends StatelessWidget {
             ),
           ),
         ),
-      ));
+      )));
 }
 
 /// What a capture's file name shows on a rack unit's display: dashes as
@@ -1034,17 +1036,12 @@ class _NamSlab extends StatelessWidget {
             width: 28,
             height: 28,
             child: Center(
-              child: Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: active ? Aero.c.highlight : Aero.c.line,
-                  border: Border.all(color: Aero.c.ink.withAlpha(0x66)),
-                  boxShadow: active
-                      ? [BoxShadow(color: Aero.c.highlight, blurRadius: 8)]
-                      : null,
-                ),
+              child: AeroLed(
+                on: active,
+                color: Aero.c.highlight,
+                offColor: Aero.c.line,
+                ring: Aero.c.ink.withAlpha(0x66),
+                size: 12,
               ),
             ),
           ),
