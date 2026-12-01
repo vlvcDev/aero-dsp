@@ -578,7 +578,11 @@ class PedalApp extends StatelessWidget {
                 const TextStyle(fontWeight: FontWeight.w900, letterSpacing: .5),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-            backgroundBuilder: (context, states, child) => Stack(children: [
+            // Passthrough hands the content the pill's own size, so the
+            // button's alignment centres the label in a pill taller than it
+            // (a loose Stack would shrink it and pin it to the top).
+            backgroundBuilder: (context, states, child) =>
+                Stack(fit: StackFit.passthrough, children: [
               Positioned.fill(
                   child: DecoratedBox(
                       decoration: states.contains(WidgetState.disabled)
