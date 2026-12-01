@@ -460,8 +460,9 @@ class _AeroControlBay extends StatelessWidget {
                               color: Aero.c.isLight
                                   ? Aero.c.onPop
                                   : Aero.c.canvas,
+                              fontFamily: AeroType.display, fontVariations: AeroType.black, 
                               fontWeight: FontWeight.w900,
-                              fontSize: 17,
+                              fontSize: 15,
                               letterSpacing: 1.1)),
                     ),
                     Material(
@@ -635,10 +636,11 @@ class _AeroDspBrand extends StatelessWidget {
             'AERO>>DSP',
             style: TextStyle(
               color: Aero.c.inkSoft,
-              fontSize: compact ? 14 : 17,
+              fontFamily: AeroType.display, fontVariations: AeroType.black, 
+              fontSize: compact ? 13 : 16,
               fontWeight: FontWeight.w900,
               fontStyle: FontStyle.italic,
-              letterSpacing: -0.9,
+              letterSpacing: .4,
               shadows: [
                 Shadow(color: Aero.c.accent, blurRadius: 9),
                 Shadow(color: Aero.c.accentDeep, offset: Offset(2, 2)),
@@ -658,10 +660,11 @@ class _AeroDspBrand extends StatelessWidget {
             child: Text(
               'AERO>>DSP',
               style: TextStyle(
-                fontSize: compact ? 14 : 17,
+                fontFamily: AeroType.display, fontVariations: AeroType.black, 
+                fontSize: compact ? 13 : 16,
                 fontWeight: FontWeight.w900,
                 fontStyle: FontStyle.italic,
-                letterSpacing: -0.9,
+                letterSpacing: .4,
                 shadows: const [
                   Shadow(color: Color(0xffffffff), offset: Offset(1, 1)),
                 ],
@@ -672,6 +675,7 @@ class _AeroDspBrand extends StatelessWidget {
           Text(
             'PEDALBOARD // V0',
             style: TextStyle(
+              fontFamily: AeroType.display, fontVariations: AeroType.black, 
               color: Aero.c.highlight,
               fontSize: 8,
               fontWeight: FontWeight.w900,
@@ -890,9 +894,10 @@ class _WorkspaceTabButton extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         child: Text(label,
                             style: TextStyle(
-                                fontSize: 9,
+                                fontFamily: AeroType.display, fontVariations: AeroType.black, 
+                                fontSize: 8,
                                 fontWeight: FontWeight.w900,
-                                letterSpacing: .45,
+                                letterSpacing: .3,
                                 color: selected
                                     ? Aero.c.onPop
                                     : Aero.c.inkSoft)),
@@ -973,9 +978,10 @@ class _PresetHeaderButton extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 18,
+                            fontFamily: AeroType.display, fontVariations: AeroType.black, 
+                            fontSize: 15,
                             fontWeight: FontWeight.w900,
-                            letterSpacing: -.5,
+                            letterSpacing: .2,
                           ),
                         ),
                       ),
@@ -9888,6 +9894,7 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
                 children: [
                   const Text('STUDIO // TRACKS',
                       style: TextStyle(
+                          fontFamily: AeroType.display, fontVariations: AeroType.black, 
                           fontWeight: FontWeight.w900, letterSpacing: 1.1)),
                   Text(
                     _nativeCountInSeconds > 0
@@ -14065,6 +14072,7 @@ class _ChromeUtilityPanel extends StatelessWidget {
                 const SizedBox(width: 5),
                 Text(title,
                     style: TextStyle(
+                      fontFamily: AeroType.display, fontVariations: AeroType.black, 
                       fontSize: 10,
                       letterSpacing: 1.1,
                       fontWeight: FontWeight.w900,

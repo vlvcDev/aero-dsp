@@ -180,6 +180,7 @@ class SplitPedalboard extends StatelessWidget {
                   const SizedBox(width: 5),
                   Text('SIGNAL PATH',
                       style: TextStyle(
+                          fontFamily: AeroType.display, fontVariations: AeroType.black, 
                           color: Aero.c.inkSoft,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 1.4,
@@ -352,6 +353,7 @@ class SplitPedalboard extends StatelessWidget {
       children: [
         Text('NAM RIG',
             style: TextStyle(
+                fontFamily: AeroType.display, fontVariations: AeroType.black, 
                 color: Aero.c.inkSoft,
                 fontSize: 10,
                 fontWeight: FontWeight.w900,
@@ -423,6 +425,7 @@ class SplitPedalboard extends StatelessWidget {
       children: [
         Text('NAM RIG',
             style: TextStyle(
+                fontFamily: AeroType.display, fontVariations: AeroType.black, 
                 color: Aero.c.inkSoft,
                 fontSize: 10,
                 fontWeight: FontWeight.w900,
@@ -674,7 +677,8 @@ class _SquarePedal extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         child: Text(label,
                             style: TextStyle(
-                                fontSize: small ? 14 : 18,
+                                fontFamily: AeroType.display, fontVariations: AeroType.black, 
+                                fontSize: small ? 12 : 15,
                                 fontWeight: FontWeight.w900)),
                       ),
                     ],

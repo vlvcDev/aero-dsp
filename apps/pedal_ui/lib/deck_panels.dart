@@ -51,7 +51,8 @@ class DeckRailLayout extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                              fontSize: 13,
+                              fontFamily: AeroType.display, fontVariations: AeroType.black, 
+                              fontSize: 12,
                               fontWeight: FontWeight.w900,
                               letterSpacing: .6)),
                     ),

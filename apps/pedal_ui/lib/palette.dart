@@ -340,6 +340,18 @@ class AeroPalette {
       all.firstWhere((p) => p.id == id, orElse: () => deepBlue);
 }
 
+/// The app's lettering. Body text stays plain for reading; [display]
+/// (Orbitron, a wide techno face) is for the logo, panel titles and the
+/// names of pedals and presets.
+abstract final class AeroType {
+  static const display = 'Orbitron';
+
+  /// Orbitron is a variable font: its weight is an axis, so set it here as
+  /// well as `fontWeight`.
+  static const bold = [FontVariation('wght', 700)];
+  static const black = [FontVariation('wght', 900)];
+}
+
 /// The palette in use. Read colours as `Aero.c.accent`; change the look with
 /// [Aero.use], which repaints the whole app and remembers the choice.
 abstract final class Aero {

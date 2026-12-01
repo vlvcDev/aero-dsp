@@ -28,3 +28,9 @@ flutter:
     - family: MaterialDesignIcons
       fonts:
         - asset: assets/fonts/materialdesignicons-webfont.ttf
+    # Orbitron (variable weight 400-900) by The League of Moveable Type,
+    # SIL OFL 1.1: assets/fonts/Orbitron-OFL.txt. The display face: the logo,
+    # panel titles, pedal and preset names (AeroType in lib/palette.dart).
+    - family: Orbitron
+      fonts:
+        - asset: assets/fonts/Orbitron.ttf
