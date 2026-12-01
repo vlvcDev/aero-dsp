@@ -1177,12 +1177,20 @@ class _CaptureLcdState extends State<_CaptureLcd> {
                   maxLines: 1,
                   softWrap: false,
                   style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontFamilyFallback: const ['Courier New', 'Courier'],
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: .4,
-                      color: Aero.c.onScreen)),
+                      fontFamily: AeroType.lcd,
+                      fontFamilyFallback: const ['monospace'],
+                      fontVariations: AeroType.lcdWeight,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: .3,
+                      color: Aero.c.onScreen,
+                      // Backlit: the lit dots bloom a little on a dark screen.
+                      shadows: [
+                        if (!Aero.c.isLight)
+                          Shadow(
+                              color: Aero.c.onScreen.withValues(alpha: .6),
+                              blurRadius: 5),
+                      ])),
             ),
           ),
         ),

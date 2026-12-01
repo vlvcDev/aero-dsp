@@ -346,6 +346,10 @@ class AeroPalette {
 abstract final class AeroType {
   static const display = 'Orbitron';
 
+  /// Dot-matrix lettering for the little capture-name screens.
+  static const lcd = 'Doto';
+  static const lcdWeight = [FontVariation('wght', 900), FontVariation('ROND', 100)];
+
   /// Orbitron is a variable font: its weight is an axis, so set it here as
   /// well as `fontWeight`.
   static const bold = [FontVariation('wght', 700)];

@@ -34,3 +34,8 @@ flutter:
     - family: Orbitron
       fonts:
         - asset: assets/fonts/Orbitron.ttf
+    # Doto (variable) by Oliver Lalan, SIL OFL 1.1: assets/fonts/Doto-OFL.txt.
+    # The dot-matrix lettering of the capture-name screens.
+    - family: Doto
+      fonts:
+        - asset: assets/fonts/Doto.ttf
