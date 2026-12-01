@@ -1122,72 +1122,73 @@ class _PatchEditorState extends State<PatchEditor> {
     }
     await showDialog<void>(
         context: context,
-        builder: (context) => StatefulBuilder(
-            builder: (context, refresh) => AlertDialog(
-                  title: const Text('Save as Custom Node'),
-                  content: SizedBox(
-                      width: 480,
-                      child: SingleChildScrollView(
-                          child:
-                              Column(mainAxisSize: MainAxisSize.min, children: [
-                        TextField(
-                            controller: name,
-                            decoration: InputDecoration(
-                                labelText: 'Name', errorText: error)),
-                        DropdownButton<String>(
-                            value: existing ?? '',
-                            isExpanded: true,
-                            items: [
-                              const DropdownMenuItem(
-                                  value: '', child: Text('Create new node')),
-                              for (final item in latest)
-                                DropdownMenuItem(
-                                    value: item.id,
-                                    child:
-                                        Text('New revision of ${item.name}')),
-                            ],
-                            onChanged: (v) => refresh(() {
-                                  existing = v == '' ? null : v;
-                                  macros = existing == null
-                                      ? []
-                                      : compatibleMacros(
-                                          doc,
-                                          latest
-                                              .firstWhere(
-                                                  (r) => r.id == existing)
-                                              .macros);
-                                  if (existing != null) {
-                                    name.text = latest
-                                        .firstWhere((r) => r.id == existing)
-                                        .name;
-                                  }
-                                })),
-                        MacroPicker(
-                            key: ValueKey(existing),
-                            document: doc,
-                            macros: macros,
-                            onChanged: (value) =>
-                                refresh(() => macros = value)),
-                      ]))),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Cancel')),
-                    FilledButton(
-                        onPressed: () {
-                          try {
-                            library.save(doc, name.text,
-                                id: existing, macros: macros);
-                            Navigator.pop(context);
-                            message('Custom node saved.');
-                          } catch (e) {
-                            refresh(() => error = '$e');
-                          }
-                        },
-                        child: const Text('Save'))
-                  ],
-                )));
-    WidgetsBinding.instance.addPostFrameCallback((_) => name.dispose());
+        builder: (context) => _OwnsControllers(
+            controllers: [name],
+            child: StatefulBuilder(
+                builder: (context, refresh) => AlertDialog(
+                      title: const Text('Save as Custom Node'),
+                      content: SizedBox(
+                          width: 480,
+                          child: SingleChildScrollView(
+                              child:
+                                  Column(mainAxisSize: MainAxisSize.min, children: [
+                            TextField(
+                                controller: name,
+                                decoration: InputDecoration(
+                                    labelText: 'Name', errorText: error)),
+                            DropdownButton<String>(
+                                value: existing ?? '',
+                                isExpanded: true,
+                                items: [
+                                  const DropdownMenuItem(
+                                      value: '', child: Text('Create new node')),
+                                  for (final item in latest)
+                                    DropdownMenuItem(
+                                        value: item.id,
+                                        child:
+                                            Text('New revision of ${item.name}')),
+                                ],
+                                onChanged: (v) => refresh(() {
+                                      existing = v == '' ? null : v;
+                                      macros = existing == null
+                                          ? []
+                                          : compatibleMacros(
+                                              doc,
+                                              latest
+                                                  .firstWhere(
+                                                      (r) => r.id == existing)
+                                                  .macros);
+                                      if (existing != null) {
+                                        name.text = latest
+                                            .firstWhere((r) => r.id == existing)
+                                            .name;
+                                      }
+                                    })),
+                            MacroPicker(
+                                key: ValueKey(existing),
+                                document: doc,
+                                macros: macros,
+                                onChanged: (value) =>
+                                    refresh(() => macros = value)),
+                          ]))),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Cancel')),
+                        FilledButton(
+                            onPressed: () {
+                              try {
+                                library.save(doc, name.text,
+                                    id: existing, macros: macros);
+                                Navigator.pop(context);
+                                message('Custom node saved.');
+                              } catch (e) {
+                                refresh(() => error = '$e');
+                              }
+                            },
+                            child: const Text('Save'))
+                      ],
+                    ))));
   }
 
   Future<void> openWorkbench() async {
@@ -1359,55 +1360,55 @@ class _PatchEditorState extends State<PatchEditor> {
     String? error;
     await showDialog<void>(
         context: context,
-        builder: (context) => StatefulBuilder(
-            builder: (context, refresh) => AlertDialog(
-                  title:
-                      Text(importing ? 'Import rig JSON' : 'Export rig JSON'),
-                  content: SizedBox(
-                      width: 640,
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        const Text(
-                            'Save JSON beside its NAM / IR assets. Asset paths are relative to that folder. The native renderer checks files and model compatibility.'),
-                        const SizedBox(height: 12),
-                        TextField(
-                            controller: controller,
-                            readOnly: !importing,
-                            minLines: 5,
-                            maxLines: 10,
-                            decoration: InputDecoration(
-                                border: const OutlineInputBorder(),
-                                errorText: error)),
-                      ])),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Close')),
-                    FilledButton(
-                        onPressed: () async {
-                          if (importing) {
-                            try {
-                              final candidate = PatchDocument()
-                                ..importJson(controller.text);
-                              edit(() {
-                                doc.data = candidate.data;
-                                doc.positions.clear();
-                                _selected = null;
-                              });
-                              Navigator.pop(context);
-                            } catch (e) {
-                              refresh(() => error = e.toString());
-                            }
-                          } else {
-                            await Clipboard.setData(
-                                ClipboardData(text: controller.text));
-                            if (context.mounted) Navigator.pop(context);
-                          }
-                        },
-                        child: Text(importing ? 'Import' : 'Copy JSON'))
-                  ],
-                )));
-    // Dialog exit animations can still reference its controller for one frame.
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+        builder: (context) => _OwnsControllers(
+            controllers: [controller],
+            child: StatefulBuilder(
+                builder: (context, refresh) => AlertDialog(
+                      title:
+                          Text(importing ? 'Import rig JSON' : 'Export rig JSON'),
+                      content: SizedBox(
+                          width: 640,
+                          child: Column(mainAxisSize: MainAxisSize.min, children: [
+                            const Text(
+                                'Save JSON beside its NAM / IR assets. Asset paths are relative to that folder. The native renderer checks files and model compatibility.'),
+                            const SizedBox(height: 12),
+                            TextField(
+                                controller: controller,
+                                readOnly: !importing,
+                                minLines: 5,
+                                maxLines: 10,
+                                decoration: InputDecoration(
+                                    border: const OutlineInputBorder(),
+                                    errorText: error)),
+                          ])),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Close')),
+                        FilledButton(
+                            onPressed: () async {
+                              if (importing) {
+                                try {
+                                  final candidate = PatchDocument()
+                                    ..importJson(controller.text);
+                                  edit(() {
+                                    doc.data = candidate.data;
+                                    doc.positions.clear();
+                                    _selected = null;
+                                  });
+                                  Navigator.pop(context);
+                                } catch (e) {
+                                  refresh(() => error = e.toString());
+                                }
+                              } else {
+                                await Clipboard.setData(
+                                    ClipboardData(text: controller.text));
+                                if (context.mounted) Navigator.pop(context);
+                              }
+                            },
+                            child: Text(importing ? 'Import' : 'Copy JSON'))
+                      ],
+                    ))));
   }
 
   Widget number(Map target, String key, String title, double min, double max,
