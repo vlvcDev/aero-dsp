@@ -713,10 +713,16 @@ class _WorkspaceTabs extends StatelessWidget {
         decoration: BoxDecoration(
           color: Aero.c.surface.withValues(alpha: .9),
           borderRadius: BorderRadius.circular(compact ? 12 : 15),
-          border: Border.all(color: Aero.c.accent.withValues(alpha: .7)),
-          boxShadow: [
-            BoxShadow(color: Aero.c.accent.withAlpha(0x44), blurRadius: 9)
-          ],
+          border: Border.all(
+              color: Aero.c.chrome
+                  ? Aero.c.edge
+                  : Aero.c.accent.withValues(alpha: .35)),
+          boxShadow: Aero.c.chrome
+              ? Aero.c.raise
+              : [
+                  BoxShadow(
+                      color: Aero.c.accent.withAlpha(0x22), blurRadius: 9)
+                ],
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           _WorkspaceTabButton(
@@ -819,7 +825,11 @@ class _HeaderMenu extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(compact ? 10 : 12),
             color: Aero.c.surface.withValues(alpha: .7),
-            border: Border.all(color: Aero.c.accent.withValues(alpha: .55)),
+            border: Border.all(
+                color: Aero.c.chrome
+                    ? Aero.c.edge
+                    : Aero.c.accent.withValues(alpha: .3)),
+            boxShadow: Aero.c.chrome ? Aero.c.raise : null,
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(icon, size: compact ? 16 : 17, color: Aero.c.ink),
@@ -935,7 +945,7 @@ class _PresetHeaderButton extends StatelessWidget {
               ],
             ),
             borderRadius: BorderRadius.circular(compact ? 12 : 15),
-            border: Border.all(color: Aero.c.accent.withValues(alpha: .55)),
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .3)),
             boxShadow: Aero.c.metalShadow,
           )
         : BoxDecoration(
@@ -947,9 +957,9 @@ class _PresetHeaderButton extends StatelessWidget {
               ],
             ),
             borderRadius: BorderRadius.circular(compact ? 12 : 15),
-            border: Border.all(color: Aero.c.inkSoft),
+            border: Border.all(color: Aero.c.accent.withValues(alpha: .4)),
             boxShadow: [
-              BoxShadow(color: Aero.c.accent.withAlpha(0x66), blurRadius: 12),
+              BoxShadow(color: Aero.c.accent.withAlpha(0x44), blurRadius: 12),
             ],
           );
 
@@ -1017,11 +1027,14 @@ class _WindowCloseButton extends StatelessWidget {
                   colors: [Aero.c.lineStrong, Aero.c.surfaceHigh],
                 ),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Aero.c.inkSoft),
-                boxShadow: [
-                  BoxShadow(
-                      color: Aero.c.accent.withAlpha(0x55), blurRadius: 10),
-                ],
+                border: Border.all(color: Aero.c.edge),
+                boxShadow: Aero.c.chrome
+                    ? Aero.c.raise
+                    : [
+                        BoxShadow(
+                            color: Aero.c.accent.withAlpha(0x33),
+                            blurRadius: 10),
+                      ],
               ),
               child: Icon(Icons.close_rounded, size: 23, color: Aero.c.ink),
             ),
@@ -14055,8 +14068,8 @@ class _ChromeUtilityPanel extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
             color: Aero.c.chrome
-                ? Aero.c.lineStrong
-                : Aero.c.inkSoft.withValues(alpha: .8)),
+                ? Aero.c.lineStrong.withValues(alpha: .55)
+                : Aero.c.inkSoft.withValues(alpha: .35)),
         boxShadow: Aero.c.chrome
             ? Aero.c.metalShadow
             : [BoxShadow(color: accent.withValues(alpha: .3), blurRadius: 13)],

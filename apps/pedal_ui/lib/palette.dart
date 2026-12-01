@@ -135,6 +135,23 @@ class AeroPalette {
         ),
       );
 
+  /// The barely-there edge of a raised part (a pedal, a rack unit, a
+  /// panel). Depth comes from [raise], not from an outline.
+  Color get edge => ink.withValues(alpha: isLight ? .10 : .13);
+
+  /// The soft shadow that lifts a part off what it sits on.
+  List<BoxShadow> get raise => isLight
+      ? [
+          BoxShadow(
+              color: inkSoft.withValues(alpha: .20),
+              blurRadius: 10,
+              offset: const Offset(0, 3)),
+        ]
+      : const [
+          BoxShadow(
+              color: Color(0x73000000), blurRadius: 12, offset: Offset(0, 4)),
+        ];
+
   /// [pop] as a top-to-bottom gradient.
   LinearGradient get popSheen => LinearGradient(
       begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: pop);

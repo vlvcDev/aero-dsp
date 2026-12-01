@@ -161,8 +161,9 @@ class SplitPedalboard extends StatelessWidget {
                 ),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-                color: Aero.c.chrome ? Aero.c.lineStrong : Aero.c.inkSoft,
-                width: 1.4),
+                color: Aero.c.chrome
+                    ? Aero.c.lineStrong.withValues(alpha: .55)
+                    : Aero.c.inkSoft.withValues(alpha: .35)),
             boxShadow: Aero.c.chrome
                 ? Aero.c.metalShadow
                 : [
@@ -258,8 +259,7 @@ class SplitPedalboard extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: pedalSize == size ? Aero.c.highlight : null,
                   borderRadius: BorderRadius.circular(6),
-                  border:
-                      Border.all(color: Aero.c.inkSoft.withValues(alpha: .6)),
+                  border: Border.all(color: Aero.c.edge),
                 ),
                 child: Text(label,
                     style: TextStyle(
@@ -516,10 +516,7 @@ class _EmptyBoard extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget zone(String title, String hint) => Expanded(
           child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Aero.c.lineStrong),
-            ),
+            foregroundDecoration: const _DashedOutline(16),
             alignment: Alignment.center,
             padding: const EdgeInsets.all(8),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -639,12 +636,18 @@ class _SquarePedal extends StatelessWidget {
                       ]
                     : [face, Color.lerp(face, Aero.c.surface, .55)!],
               ),
+              // Raised by a shadow, not an outline; the selected one rings.
               border: Border.all(
-                  color: selected ? Aero.c.highlight : Aero.c.inkSoft,
-                  width: selected ? 3 : 1.4),
+                  color: selected ? Aero.c.highlight : Aero.c.edge,
+                  width: selected ? 2.5 : 1),
               boxShadow: selected
-                  ? [BoxShadow(color: Aero.c.highlight.withAlpha(0x88), blurRadius: 16)]
-                  : null,
+                  ? [
+                      ...Aero.c.raise,
+                      BoxShadow(
+                          color: Aero.c.highlight.withAlpha(0x88),
+                          blurRadius: 16)
+                    ]
+                  : Aero.c.raise,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -881,14 +884,15 @@ class _DashedButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Opacity(
+  Widget build(BuildContext context) => DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: const _DashedOutline(16),
+      child: Opacity(
         opacity: disabled ? .5 : 1,
         child: Material(
           color: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Aero.c.inkSoft.withValues(alpha: .7)),
-          ),
+              borderRadius: BorderRadius.circular(16)),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: disabled ? null : onTap,
@@ -911,7 +915,7 @@ class _DashedButton extends StatelessWidget {
             ),
           ),
         ),
-      );
+      ));
 }
 
 /// What a capture's file name shows on a rack unit's display: dashes as
@@ -1045,11 +1049,16 @@ class _NamSlab extends StatelessWidget {
                     : [Aero.c.surfaceAlt, Aero.c.surface],
               ),
               border: Border.all(
-                  color: selected ? Aero.c.highlight : Aero.c.inkSoft,
-                  width: selected ? 3 : 1.4),
+                  color: selected ? Aero.c.highlight : Aero.c.edge,
+                  width: selected ? 2.5 : 1),
               boxShadow: selected
-                  ? [BoxShadow(color: Aero.c.highlight.withAlpha(0x88), blurRadius: 14)]
-                  : null,
+                  ? [
+                      ...Aero.c.raise,
+                      BoxShadow(
+                          color: Aero.c.highlight.withAlpha(0x88),
+                          blurRadius: 14)
+                    ]
+                  : Aero.c.raise,
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1394,4 +1403,40 @@ class _SlabKnobsState extends State<_SlabKnobs> {
             ),
         ],
       );
+}
+
+/// A dashed rounded outline: an empty slot waiting to be filled.
+class _DashedOutline extends Decoration {
+  const _DashedOutline(this.radius);
+
+  final double radius;
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
+      _DashedOutlinePainter(radius);
+}
+
+class _DashedOutlinePainter extends BoxPainter {
+  _DashedOutlinePainter(this.radius);
+
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final size = configuration.size;
+    if (size == null) return;
+    final rect = (offset & size).deflate(.75);
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3
+      ..strokeCap = StrokeCap.round
+      ..color = Aero.c.inkMuted.withValues(alpha: .55);
+    for (final metric in path.computeMetrics()) {
+      for (var d = 0.0; d < metric.length; d += 9) {
+        canvas.drawPath(metric.extractPath(d, math.min(d + 4.5, metric.length)), paint);
+      }
+    }
+  }
 }
