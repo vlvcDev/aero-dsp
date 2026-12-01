@@ -1895,16 +1895,20 @@ class _RigScreenState extends State<RigScreen> {
   // Board layout: what is selected, and the sizes set with the grab bars,
   // remembered between sessions.
   BoardItem? _selectedItem;
-  double _boardFraction = .6;
+  /// The board's share of the pedals screen, once someone drags the bar;
+  /// null fits the board to two rows of pedals ([_fitTwoRows]).
+  double? _boardFraction;
 
-  double _pedalSize = pedalSizes[1];
+  double _pedalSize = pedalSizes[2];
   bool _deckShown = true;
 
   void _restoreLayout() {
     final m = PracticeMemory.instance;
     setState(() {
-      _boardFraction = (m.get<num>('layout:board') ?? .6).toDouble();
-      _pedalSize = (m.get<num>('layout:pedal') ?? pedalSizes[1]).toDouble();
+      // 'layout:board' held the old fixed 60% default; the two-row fit
+      // replaces it, so only a split dragged since then is kept.
+      _boardFraction = m.get<num>('layout:board-split')?.toDouble();
+      _pedalSize = (m.get<num>('layout:pedal') ?? pedalSizes[2]).toDouble();
       _advanced = m.get<bool>('pedals:advanced') ?? false;
     });
   }
@@ -2278,6 +2282,17 @@ class _RigScreenState extends State<RigScreen> {
             Icons.palette_outlined, () => Aero.use(palette),
             aliases: const ['theme', 'colours', 'color scheme', 'look'],
             needsEngine: false),
+      act('WINDOW', 'window.reset', 'Reset window size', Icons.fit_screen,
+          () => unawaited(
+              _windowChromeChannel.invokeMethod<void>('resetWindow')),
+          aliases: const [
+            'window',
+            'window size',
+            'fix window',
+            'center window',
+            'off screen',
+          ],
+          needsEngine: false),
       for (final backdrop in AeroBackdrop.values)
         act('LOOK', 'backdrop.${backdrop.name}', 'Background: ${backdrop.label}',
             Icons.wallpaper_outlined, () => Aero.useBackdrop(backdrop),
@@ -2454,21 +2469,30 @@ class _RigScreenState extends State<RigScreen> {
     return true;
   }
 
+  /// The board height that shows exactly two rows of [pedal]-sized pedals:
+  /// the rows and their gap, plus the panel's title row and padding.
+  static double _fitTwoRows(double pedal) => 2 * pedal + 10 + 56;
+
   Widget _buildPedalboardWorkspace() => LayoutBuilder(
         builder: (context, constraints) {
           const minDeck = 150.0;
           const bar = 14.0;
           final height = constraints.maxHeight;
+          final maxFraction = 1 - (minDeck + bar) / height;
+          final fraction = _boardFraction ??
+              (_fitTwoRows(_pedalSize) / height)
+                  .clamp(.3, math.max(.3, maxFraction))
+                  .toDouble();
           // Too short for a deck: the board takes it all and pedals open in
           // windows as before.
           final deck =
-              height * (1 - _boardFraction) - bar >= minDeck && height >= 420;
+              height * (1 - fraction) - bar >= minDeck && height >= 420;
           if (deck != _deckShown) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) setState(() => _deckShown = deck);
             });
           }
-          final boardHeight = deck ? height * _boardFraction : height;
+          final boardHeight = deck ? height * fraction : height;
           final board = SplitPedalboard(
             // The rig document; before it first arrives the board is drawn
             // from the snapshot.
@@ -2505,16 +2529,17 @@ class _RigScreenState extends State<RigScreen> {
               GrabBar(
                 key: const ValueKey('board-grab'),
                 vertical: false,
-                fraction: _boardFraction,
+                fraction: fraction,
                 extent: height,
-                max: 1 - (minDeck + bar) / height,
+                max: maxFraction,
                 onChanged: (fraction) =>
                     setState(() => _boardFraction = fraction),
-                onEnd: () =>
-                    PracticeMemory.instance.set('layout:board', _boardFraction),
+                onEnd: () => PracticeMemory.instance
+                    .set('layout:board-split', _boardFraction),
+                // Double-click: back to fitting two rows of pedals.
                 onReset: () {
-                  setState(() => _boardFraction = .6);
-                  PracticeMemory.instance.set('layout:board', .6);
+                  setState(() => _boardFraction = null);
+                  PracticeMemory.instance.set('layout:board-split', null);
                 },
               ),
               Expanded(

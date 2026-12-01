@@ -53,6 +53,12 @@ latency, `AERO_AUDIO=0` starts without audio. Player files live in
 bundled with the app (python-build-standalone 3.12, trimmed to about
 42 MB), so players never install one.
 
+The window reopens at the size it was closed at (and, on X11, the same
+spot), kept in `~/.config/aero-dsp/window.ini` and always shrunk to fit
+the screen. If it ends up somewhere awkward: type "reset window" in the
+`/` command bar, or start it with `aero-dsp --reset-window` (in
+development, `AERO_RESET_WINDOW=1 tools/dev.sh`).
+
 
 
 ## Desktop control-plane demo

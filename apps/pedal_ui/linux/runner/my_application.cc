@@ -2,6 +2,10 @@
 
 #include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
+#include <glib/gstdio.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/gdkx.h>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -10,6 +14,17 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   GtkWindow* window;
   FlMethodChannel* window_chrome_channel;
+
+  // The window's size (and, on X11, position) as last seen, saved to
+  // ~/.config/aero-dsp/window.ini shortly after it changes.
+  gboolean reset_window;
+  guint save_source;
+  gint width;
+  gint height;
+  gboolean have_position;
+  gint x;
+  gint y;
+  gboolean maximized;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -41,6 +56,185 @@ static GdkWindowEdge resize_edge_from_name(const gchar* name) {
   return GDK_WINDOW_EDGE_SOUTH_EAST;
 }
 
+// ---- Remembering the window --------------------------------------------
+//
+// The size (and maximized state) is restored at launch, always shrunk to
+// fit the screen. Wayland compositors place windows themselves, so the
+// position is only remembered on X11, and only restored while enough of
+// the window would be on screen to grab. `--reset-window` (or
+// AERO_RESET_WINDOW=1) at launch, or "Reset window size" in the app,
+// forgets it all.
+
+static const gint kDefaultWidth = 1310;
+static const gint kDefaultHeight = 750;
+static const gint kMinWidth = 480;
+static const gint kMinHeight = 320;
+
+static gchar* window_state_path() {
+  return g_build_filename(g_get_user_config_dir(), "aero-dsp", "window.ini",
+                          nullptr);
+}
+
+static gboolean on_x11(GtkWindow* window) {
+#ifdef GDK_WINDOWING_X11
+  return GDK_IS_X11_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)));
+#else
+  return FALSE;
+#endif
+}
+
+// The usable area of the screen the window is (or will be) on.
+static GdkRectangle work_area(GtkWindow* window) {
+  GdkRectangle area = {0, 0, kDefaultWidth, kDefaultHeight};
+  GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
+  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
+  GdkMonitor* monitor =
+      gdk_window != nullptr
+          ? gdk_display_get_monitor_at_window(display, gdk_window)
+          : gdk_display_get_primary_monitor(display);
+  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
+    monitor = gdk_display_get_monitor(display, 0);
+  }
+  if (monitor != nullptr) gdk_monitor_get_workarea(monitor, &area);
+  return area;
+}
+
+// The default size, shrunk to fit [area].
+static void default_size(GdkRectangle area, gint* width, gint* height) {
+  *width = MAX(kMinWidth, MIN(kDefaultWidth, area.width));
+  *height = MAX(kMinHeight, MIN(kDefaultHeight, area.height));
+}
+
+static void save_window(MyApplication* self) {
+  g_autoptr(GKeyFile) file = g_key_file_new();
+  g_key_file_set_integer(file, "window", "width", self->width);
+  g_key_file_set_integer(file, "window", "height", self->height);
+  g_key_file_set_boolean(file, "window", "maximized", self->maximized);
+  if (self->have_position) {
+    g_key_file_set_integer(file, "window", "x", self->x);
+    g_key_file_set_integer(file, "window", "y", self->y);
+  }
+  g_autofree gchar* path = window_state_path();
+  g_autofree gchar* folder = g_path_get_dirname(path);
+  g_mkdir_with_parents(folder, 0700);
+  g_autoptr(GError) error = nullptr;
+  if (!g_key_file_save_to_file(file, path, &error)) {
+    g_warning("Could not remember the window size: %s", error->message);
+  }
+}
+
+static gboolean save_window_later_cb(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->save_source = 0;
+  save_window(self);
+  return G_SOURCE_REMOVE;
+}
+
+static void save_window_later(MyApplication* self) {
+  if (self->save_source != 0) g_source_remove(self->save_source);
+  self->save_source = g_timeout_add(600, save_window_later_cb, self);
+}
+
+static gboolean on_configure(GtkWidget* widget, GdkEventConfigure* event,
+                             gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  // A maximized window's size isn't the one to come back to.
+  if (gdk_window != nullptr &&
+      (gdk_window_get_state(gdk_window) & GDK_WINDOW_STATE_MAXIMIZED)) {
+    return FALSE;
+  }
+  gtk_window_get_size(self->window, &self->width, &self->height);
+  if (on_x11(self->window)) {
+    gtk_window_get_position(self->window, &self->x, &self->y);
+    self->have_position = TRUE;
+  }
+  save_window_later(self);
+  return FALSE;
+}
+
+static gboolean on_window_state(GtkWidget* widget,
+                                GdkEventWindowState* event,
+                                gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  gboolean maximized =
+      (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  if (maximized != self->maximized) {
+    self->maximized = maximized;
+    save_window_later(self);
+  }
+  return FALSE;
+}
+
+// Sizes (and on X11 places) the window as it was last time, before it is
+// first shown.
+static void restore_window(MyApplication* self) {
+  GtkWindow* window = self->window;
+  GdkRectangle area = work_area(window);
+  default_size(area, &self->width, &self->height);
+  g_autofree gchar* path = window_state_path();
+  g_autoptr(GKeyFile) file = g_key_file_new();
+  if (self->reset_window) {
+    g_remove(path);
+  } else if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, nullptr)) {
+    gint width = g_key_file_get_integer(file, "window", "width", nullptr);
+    gint height = g_key_file_get_integer(file, "window", "height", nullptr);
+    if (width > 0 && height > 0) {
+      // Never bigger than this screen (it may be a smaller one than last
+      // time), never too small to use.
+      self->width = CLAMP(width, kMinWidth, MAX(kMinWidth, area.width));
+      self->height = CLAMP(height, kMinHeight, MAX(kMinHeight, area.height));
+    }
+    self->maximized =
+        g_key_file_get_boolean(file, "window", "maximized", nullptr);
+    if (g_key_file_has_key(file, "window", "x", nullptr) &&
+        g_key_file_has_key(file, "window", "y", nullptr)) {
+      self->x = g_key_file_get_integer(file, "window", "x", nullptr);
+      self->y = g_key_file_get_integer(file, "window", "y", nullptr);
+      self->have_position = TRUE;
+    }
+  }
+  gtk_window_set_default_size(window, self->width, self->height);
+  // Only go back to a remembered spot while the header can still be
+  // grabbed there; otherwise start centred.
+  const gint grab = 120;
+  gboolean reachable =
+      self->have_position && self->x + self->width - grab >= area.x &&
+      self->x + grab <= area.x + area.width && self->y >= area.y - 8 &&
+      self->y + grab <= area.y + area.height;
+  if (reachable && on_x11(window)) {
+    gtk_window_move(window, self->x, self->y);
+  } else {
+    gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+  }
+  if (self->maximized) gtk_window_maximize(window);
+}
+
+// "Reset window size": back to the default size, centred, and forgotten.
+static void reset_window(MyApplication* self) {
+  GtkWindow* window = self->window;
+  gtk_window_unmaximize(window);
+  GdkRectangle area = work_area(window);
+  gint width = 0;
+  gint height = 0;
+  default_size(area, &width, &height);
+  gtk_window_resize(window, width, height);
+  if (on_x11(window)) {
+    gtk_window_move(window, area.x + (area.width - width) / 2,
+                    area.y + (area.height - height) / 2);
+  }
+  self->width = width;
+  self->height = height;
+  self->maximized = FALSE;
+  self->have_position = FALSE;
+  if (self->save_source != 0) {
+    g_source_remove(self->save_source);
+    self->save_source = 0;
+  }
+  g_autofree gchar* path = window_state_path();
+  g_remove(path);
+}
+
 // Handles the borderless window gestures requested by Flutter's custom
 // chrome: drag the header to move, or drag any outer edge/corner to resize.
 static void window_chrome_method_call_cb(FlMethodChannel* channel,
@@ -62,6 +256,8 @@ static void window_chrome_method_call_cb(FlMethodChannel* channel,
                                    resize_edge_from_name(fl_value_get_string(args)),
                                    1, x, y, GDK_CURRENT_TIME);
     }
+  } else if (g_strcmp0(method, "resetWindow") == 0) {
+    reset_window(self);
   } else if (g_strcmp0(method, "beginMove") != 0 &&
              g_strcmp0(method, "beginResize") != 0) {
     g_autoptr(FlMethodResponse) response =
@@ -135,7 +331,10 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_decorated(window, FALSE);
   gtk_window_set_title(window, "AERO>>DSP");
 
-  gtk_window_set_default_size(window, 1280, 720);
+  restore_window(self);
+  g_signal_connect(window, "configure-event", G_CALLBACK(on_configure), self);
+  g_signal_connect(window, "window-state-event", G_CALLBACK(on_window_state),
+                   self);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   configure_renderer(project);
@@ -176,8 +375,22 @@ static gboolean my_application_local_command_line(GApplication* application,
                                                   gchar*** arguments,
                                                   int* exit_status) {
   MyApplication* self = MY_APPLICATION(application);
-  // Strip out the first argument as it is the binary name.
-  self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  // Strip out the first argument as it is the binary name, and take
+  // --reset-window for ourselves.
+  g_autoptr(GPtrArray) args = g_ptr_array_new();
+  for (gchar** arg = *arguments + 1; *arg != nullptr; arg++) {
+    if (g_strcmp0(*arg, "--reset-window") == 0) {
+      self->reset_window = TRUE;
+    } else {
+      g_ptr_array_add(args, g_strdup(*arg));
+    }
+  }
+  g_ptr_array_add(args, nullptr);
+  self->dart_entrypoint_arguments =
+      reinterpret_cast<gchar**>(g_ptr_array_free(g_steal_pointer(&args), FALSE));
+  if (g_strcmp0(g_getenv("AERO_RESET_WINDOW"), "1") == 0) {
+    self->reset_window = TRUE;
+  }
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
@@ -203,9 +416,13 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application shutdown.
+  MyApplication* self = MY_APPLICATION(application);
+  // A resize just before quitting is still waiting to be saved.
+  if (self->save_source != 0) {
+    g_source_remove(self->save_source);
+    self->save_source = 0;
+    save_window(self);
+  }
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }

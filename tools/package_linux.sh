@@ -159,6 +159,8 @@ AERO>>DSP for Linux
 Your captures, IRs, presets and riffs are kept in ~/.local/share/aero-dsp,
 so updating or removing the app never touches them. Logs are in
 ~/.local/state/aero-dsp.
+
+Window off screen or the wrong size? Run:  bin/aero-dsp --reset-window
 EOF
 tar -C "$(dirname "$STAGE")" -czf "$DIST/$NAME.tar.gz" "$NAME"
 
