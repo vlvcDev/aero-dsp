@@ -83,7 +83,9 @@ static gboolean on_x11(GtkWindow* window) {
 #endif
 }
 
-// The usable area of the screen the window is (or will be) on.
+// The usable area of the screen the window is on. Before it is shown
+// nobody knows which screen that will be (Wayland names no primary one),
+// so use the largest: the first screen may well be a small touch strip.
 static GdkRectangle work_area(GtkWindow* window) {
   GdkRectangle area = {0, 0, kDefaultWidth, kDefaultHeight};
   GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
@@ -91,11 +93,20 @@ static GdkRectangle work_area(GtkWindow* window) {
   GdkMonitor* monitor =
       gdk_window != nullptr
           ? gdk_display_get_monitor_at_window(display, gdk_window)
-          : gdk_display_get_primary_monitor(display);
-  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
-    monitor = gdk_display_get_monitor(display, 0);
+          : nullptr;
+  if (monitor != nullptr) {
+    gdk_monitor_get_workarea(monitor, &area);
+    return area;
   }
-  if (monitor != nullptr) gdk_monitor_get_workarea(monitor, &area);
+  gint largest = 0;
+  for (gint i = 0; i < gdk_display_get_n_monitors(display); i++) {
+    GdkRectangle candidate;
+    gdk_monitor_get_workarea(gdk_display_get_monitor(display, i), &candidate);
+    if (candidate.width * candidate.height > largest) {
+      largest = candidate.width * candidate.height;
+      area = candidate;
+    }
+  }
   return area;
 }
 
@@ -180,10 +191,13 @@ static void restore_window(MyApplication* self) {
     gint width = g_key_file_get_integer(file, "window", "width", nullptr);
     gint height = g_key_file_get_integer(file, "window", "height", nullptr);
     if (width > 0 && height > 0) {
-      // Never bigger than this screen (it may be a smaller one than last
-      // time), never too small to use.
-      self->width = CLAMP(width, kMinWidth, MAX(kMinWidth, area.width));
-      self->height = CLAMP(height, kMinHeight, MAX(kMinHeight, area.height));
+      // Too big for this screen (saved on a larger one): three quarters of
+      // it, so it sits inside with room to grab. (GNOME maximizes any new
+      // window over about 80% of the screen.) Never too small to use.
+      if (width > area.width) width = area.width * 3 / 4;
+      if (height > area.height) height = area.height * 3 / 4;
+      self->width = MAX(kMinWidth, width);
+      self->height = MAX(kMinHeight, height);
     }
     self->maximized =
         g_key_file_get_boolean(file, "window", "maximized", nullptr);
