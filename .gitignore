@@ -19,3 +19,4 @@ data/irs/*.wav
 data/sense/*.onnx
 data/sense/tokenizer.json
 /dist/
+.tacet/local/
