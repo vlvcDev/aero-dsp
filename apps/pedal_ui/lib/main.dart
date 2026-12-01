@@ -4132,6 +4132,36 @@ class _PresetLibrarySheetState extends State<PresetLibrarySheet> {
   }
 }
 
+/// Root of a dialog's builder that owns the dialog's text controllers and
+/// disposes them only when the route's widgets are torn down.
+///
+/// `showDialog` returns as soon as the route is popped, but the exit
+/// animation keeps building the dialog for a few more frames; disposing the
+/// controllers right after `await showDialog` (or one frame later) makes those
+/// frames use a disposed controller.
+class _OwnsControllers extends StatefulWidget {
+  const _OwnsControllers({required this.controllers, required this.child});
+
+  final List<ChangeNotifier> controllers;
+  final Widget child;
+
+  @override
+  State<_OwnsControllers> createState() => _OwnsControllersState();
+}
+
+class _OwnsControllersState extends State<_OwnsControllers> {
+  @override
+  void dispose() {
+    for (final controller in widget.controllers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// A name prompt that owns its text controller, so closing it (including by
 /// tapping outside) never touches a disposed controller.
 class _NameDialog extends StatefulWidget {
@@ -8658,7 +8688,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
     final controller = TextEditingController(text: initial);
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => _OwnsControllers(
+          controllers: [controller], child: AlertDialog(
         title: Text(title),
         content: TextField(
           controller: controller,
@@ -8675,9 +8706,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
               onPressed: () => Navigator.pop(context, controller.text.trim()),
               child: const Text('CREATE')),
         ],
-      ),
+      )),
     );
-    controller.dispose();
     return name?.isNotEmpty == true ? name : null;
   }
 
@@ -8971,7 +9001,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
         text: (clip.sourceEndMilliseconds / 1000).toStringAsFixed(3));
     final values = await showDialog<_ClipTiming>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => _OwnsControllers(
+          controllers: [position, sourceIn, sourceOut], child: AlertDialog(
         title: const Text('CLIP TIMING'),
         content: SizedBox(
           width: 320,
@@ -9022,11 +9053,8 @@ class _TrackManagerSheetState extends State<TrackManagerSheet> {
             child: const Text('APPLY'),
           ),
         ],
-      ),
+      )),
     );
-    position.dispose();
-    sourceIn.dispose();
-    sourceOut.dispose();
     if (values == null) return;
     _replaceTimelineClip(
         track,
