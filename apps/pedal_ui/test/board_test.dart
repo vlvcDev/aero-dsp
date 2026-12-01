@@ -210,4 +210,28 @@ void main() {
     expect(tester.getTopLeft(find.byKey(const ValueKey('board-effect:gate'))).dx,
         greaterThan(barLeft + 10));
   });
+
+  testWidgets('pedals in several rows keep the cable and slats, row by row',
+      (tester) async {
+    await pumpBoard(
+        tester,
+        {
+          for (final p in ['gate', 'compressor', 'dehiss', 'demud', 'eq',
+            'chorus', 'flanger', 'tremolo', 'octaver', 'delay', 'reverb'])
+            '${p}_visible': true,
+        },
+        size: const Size(1280, 640));
+    final bed = tester.widget<CustomPaint>(find.byWidgetPredicate((w) =>
+        w is CustomPaint &&
+        w.painter.runtimeType.toString() == '_BoardBedPainter'));
+    final rows = (bed.painter as dynamic).rowCentres as List<double>;
+    expect(rows.length, greaterThan(1));
+    // Rows run top to bottom, and pedals are left to right within a row.
+    expect(rows, orderedEquals([...rows]..sort()));
+    final gate = tester.getTopLeft(find.byKey(const ValueKey('board-effect:gate')));
+    final comp =
+        tester.getTopLeft(find.byKey(const ValueKey('board-effect:compressor')));
+    expect(comp.dy, gate.dy);
+    expect(comp.dx, greaterThan(gate.dx));
+  });
 }

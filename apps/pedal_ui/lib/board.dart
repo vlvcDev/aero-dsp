@@ -282,7 +282,7 @@ class SplitPedalboard extends StatelessWidget {
 
   Widget _effectsAt(double size, bool disabled, BoxConstraints box,
       {bool fitting = true}) {
-        final pedals = _pedals;
+    final pedals = _pedals;
         final items = <Widget>[
             for (final pedal in pedals) _pedalSquare(pedal, size, disabled),
             if (!patchMode && snapshot.looperVisible)
@@ -316,48 +316,77 @@ class SplitPedalboard extends StatelessWidget {
               onTap: onAdd,
             ),
           ];
-        // When they fit in one row they sit on a patch cable, in signal
-        // order, from the input jack to the NAM rig.
-        // Pedals shrink a little (not below 70%, nor 76 px) before they
-        // give up the cable and wrap.
-        const jack = 30.0, gap = 18.0;
-        final room = box.maxWidth - jack - 18 - (items.length - 1) * gap;
-        final fitted = math.min(size, room / items.length);
-        final cabled = fitted >= math.max(76.0, size * .7) &&
-            fitted <= box.maxHeight;
-        if (fitting && cabled && fitted < size) {
-          return _effectsAt(fitted, disabled, box, fitting: false);
-        }
-        return Stack(children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: _BoardBedPainter(
-                  palette: Aero.c,
-                  cableY: cabled ? box.maxHeight / 2 : null,
-                  jackX: jack * .42,
-                ),
+    // Pedals sit on a patch cable in signal order, from the input jack to
+    // the NAM rig, over pedalboard slats. They run left to right in rows;
+    // at the end of a row the cable turns down and back to the start of
+    // the next, as it would on a real multi-row board.
+    const jack = 30.0, gap = 18.0, runGap = 28.0, endRoom = 22.0, pad = 8.0;
+
+    // When they nearly fit in one row, pedals shrink a little (not below
+    // 70%, nor 76 px) rather than wrap.
+    final room = box.maxWidth - jack - endRoom - (items.length - 1) * gap;
+    final fitted = math.min(size, room / items.length);
+    if (fitting &&
+        fitted < size &&
+        fitted >= math.max(76.0, size * .7) &&
+        fitted <= box.maxHeight) {
+      return _effectsAt(fitted, disabled, box, fitting: false);
+    }
+
+    (int, int, double) layout(double width) {
+      final perRow =
+          math.max(1, ((width - jack - endRoom + gap) / (size + gap)).floor());
+      final rows = (items.length / perRow).ceil();
+      return (perRow, rows, rows * size + (rows - 1) * runGap);
+    }
+
+    var width = box.maxWidth;
+    var (perRow, rows, block) = layout(width);
+    final scrolls = block + 2 * pad > box.maxHeight;
+    if (scrolls) {
+      // The scrollbar takes a strip on the left.
+      width -= _LeftScrollArea.inset;
+      (perRow, rows, block) = layout(width);
+    }
+    final height = math.max(block + 2 * pad, box.maxHeight);
+    final top = (height - block) / 2;
+    final centres = [
+      for (var r = 0; r < rows; r++) top + r * (size + runGap) + size / 2
+    ];
+    final ends = [
+      for (var r = 0; r < rows; r++)
+        () {
+          final n = math.min(perRow, items.length - r * perRow);
+          return jack + n * size + (n - 1) * gap;
+        }()
+    ];
+    final board = SizedBox(
+      width: width,
+      height: height,
+      child: Stack(children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _BoardBedPainter(
+                palette: Aero.c,
+                rowCentres: centres,
+                rowEnds: ends,
+                pedal: size,
+                runGap: runGap,
+                jackX: jack * .42,
               ),
             ),
           ),
-          if (cabled)
-            Padding(
-              padding: const EdgeInsets.only(left: jack),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  for (final (i, item) in items.indexed) ...[
-                    if (i > 0) const SizedBox(width: gap),
-                    item,
-                  ],
-                ]),
-              ),
-            )
-          else
-            _LeftScrollArea(
-              child: Wrap(spacing: 10, runSpacing: 10, children: items),
-            ),
-        ]);
+        ),
+        for (final (i, item) in items.indexed)
+          Positioned(
+            left: jack + (i % perRow) * (size + gap),
+            top: top + (i ~/ perRow) * (size + runGap),
+            child: item,
+          ),
+      ]),
+    );
+    return scrolls ? _LeftScrollArea(child: board) : board;
   }
 
   Widget _pedalSquare(BoardPedalView pedal, double size, bool disabled) {
@@ -1486,28 +1515,41 @@ class _DashedOutlinePainter extends BoxPainter {
 }
 
 /// The pedalboard itself, behind the pedals: faint slats like a real
-/// board's rails and, when the pedals fit in one row, the patch cable they
-/// sit on, from an input jack on the left to the NAM rig on the right.
+/// board's rails, and the patch cable the pedals sit on, from an input
+/// jack on the left, along each row, down and back to the start of the
+/// next, and out to the NAM rig on the right.
 class _BoardBedPainter extends CustomPainter {
-  const _BoardBedPainter(
-      {required this.palette, required this.cableY, required this.jackX});
+  const _BoardBedPainter({
+    required this.palette,
+    required this.rowCentres,
+    required this.rowEnds,
+    required this.pedal,
+    required this.runGap,
+    required this.jackX,
+  });
 
   final AeroPalette palette;
-  final double? cableY;
+
+  /// The middle of each row of pedals, top to bottom.
+  final List<double> rowCentres;
+
+  /// Where each row's last pedal ends.
+  final List<double> rowEnds;
+  final double pedal;
+  final double runGap;
   final double jackX;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final y = cableY;
-    if (y == null) return;
-    // Slats, centred on the row of pedals.
+    if (rowCentres.isEmpty) return;
+    // Slats, lined up with the first row.
     const pitch = 58.0, slat = 26.0;
     final face = Paint()
       ..color = palette.ink.withValues(alpha: palette.isLight ? .022 : .018);
     final shade = Paint()
       ..color = const Color(0xff000000)
           .withValues(alpha: palette.isLight ? .025 : .12);
-    var top = y - slat / 2;
+    var top = rowCentres.first - slat / 2;
     while (top - pitch > 0) {
       top -= pitch;
     }
@@ -1519,44 +1561,65 @@ class _BoardBedPainter extends CustomPainter {
       canvas.drawRect(Rect.fromLTWH(4, t + slat, size.width - 8, 1.5), shade);
     }
 
-    // The cable: a dark core with a soft sheen along its top.
-    final from = Offset(jackX, y), to = Offset(size.width - 6, y);
-    canvas.drawLine(
-        from + const Offset(0, 2),
-        to + const Offset(0, 2),
+    // The cable's route, with rounded bends.
+    final r = math.min(10.0, runGap / 2 - 1);
+    final end = Offset(size.width - 6, rowCentres.last);
+    final route = Path()..moveTo(jackX, rowCentres.first);
+    for (var i = 0; i < rowCentres.length - 1; i++) {
+      final y = rowCentres[i];
+      final turn = rowEnds[i] + 11;
+      final under = y + pedal / 2 + runGap / 2;
+      final next = rowCentres[i + 1];
+      route
+        ..lineTo(turn - r, y)
+        ..quadraticBezierTo(turn, y, turn, y + r)
+        ..lineTo(turn, under - r)
+        ..quadraticBezierTo(turn, under, turn - r, under)
+        ..lineTo(jackX + r, under)
+        ..quadraticBezierTo(jackX, under, jackX, under + r)
+        ..lineTo(jackX, next - r)
+        ..quadraticBezierTo(jackX, next, jackX + r, next);
+    }
+    route.lineTo(end.dx, end.dy);
+
+    canvas.drawPath(
+        route.shift(const Offset(0, 2)),
         Paint()
+          ..style = PaintingStyle.stroke
           ..strokeWidth = 5
           ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
           ..color = const Color(0xff000000)
               .withValues(alpha: palette.isLight ? .10 : .35)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
-    canvas.drawLine(
-        from,
-        to,
+    canvas.drawPath(
+        route,
         Paint()
+          ..style = PaintingStyle.stroke
           ..strokeWidth = 4
           ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
           ..color = palette.isLight ? palette.inkSoft : palette.surfaceHigh);
-    canvas.drawLine(
-        from + const Offset(0, -1),
-        to + const Offset(0, -1),
+    canvas.drawPath(
+        route.shift(const Offset(0, -1)),
         Paint()
+          ..style = PaintingStyle.stroke
           ..strokeWidth = 1
           ..color = palette.ink.withValues(alpha: palette.isLight ? .25 : .3));
-    // Signal arrows along the gaps, pointing to the NAM rig.
-    final arrow = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = palette.accent.withValues(alpha: .8);
+    // The arrow into the NAM rig.
     canvas.drawPath(
         Path()
-          ..moveTo(to.dx - 7, y - 5)
-          ..lineTo(to.dx, y)
-          ..lineTo(to.dx - 7, y + 5),
-        arrow);
+          ..moveTo(end.dx - 7, end.dy - 5)
+          ..lineTo(end.dx, end.dy)
+          ..lineTo(end.dx - 7, end.dy + 5),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..color = palette.accent.withValues(alpha: .8));
     // The input jack: a chrome socket with its label.
+    final from = Offset(jackX, rowCentres.first);
     canvas.drawCircle(
         from,
         7,
@@ -1582,7 +1645,12 @@ class _BoardBedPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BoardBedPainter old) =>
-      old.palette != palette || old.cableY != cableY || old.jackX != jackX;
+      old.palette != palette ||
+      !listEquals(old.rowCentres, rowCentres) ||
+      !listEquals(old.rowEnds, rowEnds) ||
+      old.pedal != pedal ||
+      old.runGap != runGap ||
+      old.jackX != jackX;
 }
 
 /// A vertical scroll area whose scrollbar is always shown, on the left,
@@ -1593,6 +1661,9 @@ class _LeftScrollArea extends StatefulWidget {
   const _LeftScrollArea({required this.child});
 
   final Widget child;
+
+  /// The strip the scrollbar takes on the left.
+  static const inset = _LeftScrollAreaState._thickness + 8;
 
   @override
   State<_LeftScrollArea> createState() => _LeftScrollAreaState();
@@ -1634,7 +1705,7 @@ class _LeftScrollAreaState extends State<_LeftScrollArea> {
                   ScrollConfiguration.of(context).copyWith(scrollbars: false),
               child: SingleChildScrollView(
                 controller: _controller,
-                padding: const EdgeInsets.only(left: _thickness + 8),
+                padding: const EdgeInsets.only(left: _LeftScrollArea.inset),
                 child: widget.child,
               ),
             ),
