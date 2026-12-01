@@ -354,7 +354,7 @@ class SplitPedalboard extends StatelessWidget {
               ),
             )
           else
-            SingleChildScrollView(
+            _LeftScrollArea(
               child: Wrap(spacing: 10, runSpacing: 10, children: items),
             ),
         ]);
@@ -1583,4 +1583,62 @@ class _BoardBedPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _BoardBedPainter old) =>
       old.palette != palette || old.cableY != cableY || old.jackX != jackX;
+}
+
+/// A vertical scroll area whose scrollbar is always shown, on the left,
+/// where the eye starts reading the board: when pedals run past the bottom
+/// there is a visible track and thumb saying so (not a bar that appears
+/// only on hover). The thumb can be dragged.
+class _LeftScrollArea extends StatefulWidget {
+  const _LeftScrollArea({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_LeftScrollArea> createState() => _LeftScrollAreaState();
+}
+
+class _LeftScrollAreaState extends State<_LeftScrollArea> {
+  final _controller = ScrollController();
+
+  static const _thickness = 10.0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Directionality(
+        // A scrollbar sits on the trailing edge, so lay this one out
+        // right-to-left to put it on the left, and the content back
+        // left-to-right inside.
+        textDirection: TextDirection.rtl,
+        child: RawScrollbar(
+          controller: _controller,
+          thumbVisibility: true,
+          trackVisibility: true,
+          interactive: true,
+          thickness: _thickness,
+          radius: const Radius.circular(_thickness / 2),
+          trackRadius: const Radius.circular(_thickness / 2),
+          thumbColor: Aero.c.accent.withValues(alpha: .8),
+          trackColor: Aero.c.ink.withValues(alpha: Aero.c.isLight ? .08 : .1),
+          trackBorderColor: Colors.transparent,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: ScrollConfiguration(
+              // No second, hover-only bar from the platform.
+              behavior:
+                  ScrollConfiguration.of(context).copyWith(scrollbars: false),
+              child: SingleChildScrollView(
+                controller: _controller,
+                padding: const EdgeInsets.only(left: _thickness + 8),
+                child: widget.child,
+              ),
+            ),
+          ),
+        ),
+      );
 }

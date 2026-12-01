@@ -182,4 +182,32 @@ void main() {
     expect(snapFraction(.74), .75);
     expect(snapFraction(.6), .6);
   });
+
+  testWidgets('a board too tall to show at once has a scrollbar on the left',
+      (tester) async {
+    await pumpBoard(
+        tester,
+        {
+          for (final p in ['gate', 'compressor', 'dehiss', 'demud', 'eq',
+            'chorus', 'flanger', 'tremolo', 'octaver', 'delay', 'reverb'])
+            '${p}_visible': true,
+        },
+        size: const Size(1280, 300));
+    final bar = tester.widget<RawScrollbar>(find.byType(RawScrollbar));
+    // Always shown, track and all, not only on hover.
+    expect(bar.thumbVisibility, isTrue);
+    expect(bar.trackVisibility, isTrue);
+    // Laid out right-to-left, which puts the bar on the left edge...
+    expect(
+        Directionality.of(tester.element(find.byType(RawScrollbar))),
+        TextDirection.rtl);
+    // ...and there is something to scroll.
+    final scrollable =
+        tester.state<ScrollableState>(find.byType(Scrollable).first);
+    expect(scrollable.position.maxScrollExtent, greaterThan(0));
+    // Pedals start clear of the bar.
+    final barLeft = tester.getTopLeft(find.byType(RawScrollbar)).dx;
+    expect(tester.getTopLeft(find.byKey(const ValueKey('board-effect:gate'))).dx,
+        greaterThan(barLeft + 10));
+  });
 }
