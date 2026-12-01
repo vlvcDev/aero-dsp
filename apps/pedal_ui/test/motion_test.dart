@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
@@ -38,6 +40,24 @@ void main() {
     expect(taps, 1);
   });
 
+  testWidgets('a quick click still shows the whole press', (tester) async {
+    await tester.pumpWidget(_app(const AeroPress(
+        key: ValueKey('p'), child: SizedBox.square(dimension: 40))));
+    final press = find.byKey(const ValueKey('p'));
+    // Down and up inside one frame, like a fast mouse click.
+    final gesture = await tester.startGesture(tester.getCenter(press));
+    await gesture.up();
+    await tester.pump();
+    var deepest = 1.0;
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      deepest = math.min(deepest, _scaleOf(tester, press));
+    }
+    expect(deepest, closeTo(.97, .003));
+    await tester.pumpAndSettle();
+    expect(_scaleOf(tester, press), 1);
+  });
+
   testWidgets('with reduce motion a press does not move', (tester) async {
     await tester.pumpWidget(_app(
         const AeroPress(key: ValueKey('p'), child: SizedBox.square(dimension: 40)),
@@ -49,14 +69,14 @@ void main() {
     await gesture.up();
   });
 
-  testWidgets('a knob tracks a held drag exactly and glides otherwise',
-      (tester) async {
+  testWidgets('a held control tracks drag steps exactly, chases jumps, '
+      'and glides when untouched', (tester) async {
     var position = .2;
     late StateSetter set;
     double drawn = -1;
     await tester.pumpWidget(_app(StatefulBuilder(builder: (context, setter) {
       set = setter;
-      return AeroKnob(
+      return AeroGrip(
           key: const ValueKey('k'),
           position: position,
           builder: (context, p, lift) {
@@ -64,19 +84,29 @@ void main() {
             return const SizedBox.square(dimension: 60);
           });
     })));
-    // Held: every change shows at once.
-    final gesture =
-        await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('k'))));
-    set(() => position = .7);
+    final gesture = await tester
+        .startGesture(tester.getCenter(find.byKey(const ValueKey('k'))));
+    // Small drag steps: shown at once.
+    set(() => position = .23);
     await tester.pump();
-    expect(drawn, .7);
+    expect(drawn, .23);
+    set(() => position = .25);
+    await tester.pump();
+    expect(drawn, .25);
+    // A jump (a click along a track): chases it quickly, then lands.
+    set(() => position = .8);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(drawn, inExclusiveRange(.25, .8));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(drawn, closeTo(.8, .001));
     await gesture.up();
     await tester.pumpAndSettle();
-    // Not held (a preset loads): it glides there.
+    // Untouched (a preset loads): glides there.
     set(() => position = .1);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
-    expect(drawn, inExclusiveRange(.1, .7));
+    expect(drawn, inExclusiveRange(.1, .8));
     await tester.pumpAndSettle();
     expect(drawn, closeTo(.1, .001));
   });

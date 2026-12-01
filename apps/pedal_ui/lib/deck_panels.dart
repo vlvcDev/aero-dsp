@@ -669,7 +669,7 @@ class _KnobFace extends StatelessWidget {
   final double position;
 
   @override
-  Widget build(BuildContext context) => AeroKnob(
+  Widget build(BuildContext context) => AeroGrip(
       position: position,
       builder: (context, position, lift) => Container(
         width: size,

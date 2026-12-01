@@ -3744,7 +3744,7 @@ class _ChromeKnob extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onVerticalDragUpdate: (details) => onDelta(-details.delta.dy),
               onVerticalDragEnd: (_) => onCommit(),
-              child: AeroKnob(
+              child: AeroGrip(
                 position: position.clamp(0, 1).toDouble(),
                 builder: (context, position, lift) => SizedBox(
                 width: size,
@@ -5035,13 +5035,13 @@ class _CabinetControlsSheetState extends State<CabinetControlsSheet> {
 
   static const _controls = [
     _ControlDefinition('cabinet_gain_db', 'LEVEL', -24, 12, 72, 'dB'),
-    _ControlDefinition('cabinet_low_cut_hz', 'LOW CUT', 20, 500, 48, 'Hz'),
+    _ControlDefinition('cabinet_low_cut_hz', 'LOW CUT', 20, 500, 480, 'Hz'),
     _ControlDefinition(
       'cabinet_high_cut_hz',
       'HIGH CUT',
       1000,
       20000,
-      52,
+      19000,
       'Hz',
     ),
   ];
@@ -16970,8 +16970,8 @@ List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
           // How far a ringing note may fade below THRESHOLD before closing.
           _ControlDefinition(
               'gate_hysteresis_db', 'HYSTERESIS', 0, 30, 30, 'dB'),
-          _ControlDefinition('gate_hold_ms', 'HOLD', 0, 500, 100, 'ms'),
-          _ControlDefinition('gate_release_ms', 'RELEASE', 5, 1000, 199, 'ms'),
+          _ControlDefinition('gate_hold_ms', 'HOLD', 0, 500, 500, 'ms'),
+          _ControlDefinition('gate_release_ms', 'RELEASE', 5, 1000, 995, 'ms'),
           _ControlDefinition('gate_range_db', 'REDUCTION', 0, 90, 90, 'dB'),
         ],
       EffectKind.dehiss => const [
@@ -16998,7 +16998,7 @@ List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
           _ControlDefinition(
               'compressor_release_ms', 'RELEASE', 30, 500, 94, 'ms',
               logarithmic: true),
-          _ControlDefinition('compressor_mix', 'MIX', 0, 1, 20, '%',
+          _ControlDefinition('compressor_mix', 'MIX', 0, 1, 100, '%',
               percent: true),
           _ControlDefinition('compressor_level_db', 'LEVEL', -12, 24, 36, 'dB'),
         ],
@@ -17009,40 +17009,40 @@ List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
         ],
       EffectKind.chorus => const [
           _ControlDefinition('chorus_rate_hz', 'RATE', 0.05, 8, 40, 'Hz'),
-          _ControlDefinition('chorus_depth', 'DEPTH', 0, 1, 20, '%',
+          _ControlDefinition('chorus_depth', 'DEPTH', 0, 1, 100, '%',
               percent: true),
-          _ControlDefinition('chorus_mix', 'MIX', 0, 1, 20, '%', percent: true),
+          _ControlDefinition('chorus_mix', 'MIX', 0, 1, 100, '%', percent: true),
         ],
       EffectKind.flanger => const [
           _ControlDefinition('flanger_rate_hz', 'RATE', .05, 5, 40, 'Hz'),
-          _ControlDefinition('flanger_depth', 'DEPTH', 0, 1, 20, '%',
+          _ControlDefinition('flanger_depth', 'DEPTH', 0, 1, 100, '%',
               percent: true),
-          _ControlDefinition('flanger_feedback', 'FEEDBACK', -.85, .85, 34, '%',
+          _ControlDefinition('flanger_feedback', 'FEEDBACK', -.85, .85, 170, '%',
               percent: true),
-          _ControlDefinition('flanger_mix', 'MIX', 0, 1, 20, '%',
+          _ControlDefinition('flanger_mix', 'MIX', 0, 1, 100, '%',
               percent: true),
         ],
       EffectKind.tremolo => const [
           _ControlDefinition('tremolo_rate_hz', 'RATE', .1, 18, 55, 'Hz'),
-          _ControlDefinition('tremolo_depth', 'DEPTH', 0, 1, 20, '%',
+          _ControlDefinition('tremolo_depth', 'DEPTH', 0, 1, 100, '%',
               percent: true),
         ],
       EffectKind.octaver => const [
-          _ControlDefinition('octaver_mix', 'OCTAVE MIX', 0, 1, 20, '%',
+          _ControlDefinition('octaver_mix', 'OCTAVE MIX', 0, 1, 100, '%',
               percent: true),
         ],
       EffectKind.delay => const [
-          _ControlDefinition('delay_time_ms', 'TIME', 20, 1800, 89, 'ms'),
-          _ControlDefinition('delay_feedback', 'FEEDBACK', 0, .92, 23, '%',
+          _ControlDefinition('delay_time_ms', 'TIME', 20, 1800, 1780, 'ms'),
+          _ControlDefinition('delay_feedback', 'FEEDBACK', 0, .92, 92, '%',
               percent: true),
-          _ControlDefinition('delay_mix', 'MIX', 0, 1, 20, '%', percent: true),
-          _ControlDefinition('delay_duck', 'DUCK', 0, 1, 20, '%',
+          _ControlDefinition('delay_mix', 'MIX', 0, 1, 100, '%', percent: true),
+          _ControlDefinition('delay_duck', 'DUCK', 0, 1, 100, '%',
               percent: true),
         ],
       EffectKind.reverb => const [
           _ControlDefinition('reverb_decay_seconds', 'DECAY', .3, 12, 47, 's'),
-          _ControlDefinition('reverb_mix', 'MIX', 0, 1, 20, '%', percent: true),
-          _ControlDefinition('reverb_duck', 'DUCK', 0, 1, 20, '%',
+          _ControlDefinition('reverb_mix', 'MIX', 0, 1, 100, '%', percent: true),
+          _ControlDefinition('reverb_duck', 'DUCK', 0, 1, 100, '%',
               percent: true),
         ],
       EffectKind.harmonizer => const [
@@ -17052,7 +17052,7 @@ List<_ControlDefinition> _effectControlDefinitions(EffectKind effect) =>
               labels: harmonizerScaleNames),
           _ControlDefinition('harmonizer_interval', 'INTERVAL', -7, 7, 14, '',
               labels: harmonizerIntervalNames),
-          _ControlDefinition('harmonizer_mix', 'HARMONY', 0, 1, 20, '%',
+          _ControlDefinition('harmonizer_mix', 'HARMONY', 0, 1, 100, '%',
               percent: true),
         ],
     };
@@ -17062,7 +17062,7 @@ List<_ControlDefinition> _slotControlDefinitions(ModelSlot slot) => slot ==
         ModelSlot.pre
     ? const [
         _ControlDefinition('pedal_drive_db', 'DRIVE', -24, 24, 96, 'dB'),
-        _ControlDefinition('pedal_mix', 'MIX', 0, 1, 20, '%', percent: true),
+        _ControlDefinition('pedal_mix', 'MIX', 0, 1, 100, '%', percent: true),
         _ControlDefinition('pedal_level_db', 'LEVEL', -24, 24, 96, 'dB'),
       ]
     : const [
@@ -17070,5 +17070,5 @@ List<_ControlDefinition> _slotControlDefinitions(ModelSlot slot) => slot ==
         _ControlDefinition('amp_mid_db', 'MID', -12, 12, 48, 'dB'),
         _ControlDefinition('amp_treble_db', 'TREBLE', -12, 12, 48, 'dB'),
         _ControlDefinition('amp_volume_db', 'VOLUME', -24, 24, 96, 'dB'),
-        _ControlDefinition('amp_tight_hz', 'TIGHT', 20, 300, 28, 'Hz'),
+        _ControlDefinition('amp_tight_hz', 'TIGHT', 20, 300, 280, 'Hz'),
       ];

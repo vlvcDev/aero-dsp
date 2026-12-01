@@ -88,7 +88,19 @@ class _AeroPressState extends State<AeroPress>
 
   void _up([PointerEvent? _]) {
     if (_scale.value == 1 && !_scale.isAnimating) return;
-    _springTo(_scale, 1, AeroSprings.release);
+    final travel = 1 - widget.depth;
+    if (_scale.value > widget.depth + travel * .25) {
+      // A quick click lifts before the press has shown. Finish sinking
+      // first (as iOS buttons do), so every tap visibly lands; a new touch
+      // still interrupts this.
+      _scale
+          .animateTo(widget.depth,
+              duration: const Duration(milliseconds: 70),
+              curve: Curves.easeOut)
+          .then((_) => _springTo(_scale, 1, AeroSprings.release));
+    } else {
+      _springTo(_scale, 1, AeroSprings.release);
+    }
   }
 
   @override
@@ -216,40 +228,53 @@ class _LedPainter extends CustomPainter {
       old.color != color || old.offColor != offColor || old.ring != ring;
 }
 
-/// Knob motion. While a finger is on the knob its cap lifts a little and
-/// the pointer follows the drag exactly (no smoothing: a knob that lags
-/// the hand feels broken). When the value changes by itself, say a preset
-/// loads, the pointer glides there instead of jumping.
-class AeroKnob extends StatefulWidget {
-  const AeroKnob(
-      {required this.position, required this.builder, super.key});
+/// Motion for things you grab and move: knobs, faders, blend sliders.
+///
+/// While a finger is down the part lifts a little, and it follows small
+/// drag steps exactly (no smoothing: a control that lags the hand feels
+/// broken). A big jump, such as a click partway along a track, glides
+/// there quickly instead of teleporting, and keeps chasing the finger
+/// until it catches up. Changes nobody is touching (a preset loading, a
+/// double-click reset, the scroll wheel) glide smoothly.
+class AeroGrip extends StatefulWidget {
+  const AeroGrip(
+      {required this.position,
+      required this.builder,
+      this.liftScale = .045,
+      super.key});
 
   /// 0–1.
   final double position;
 
-  /// Draws the knob with its pointer at `position` and lifted by `lift`
-  /// (0 resting, 1 held).
+  /// How much the whole part grows when lifted; 0 when [builder] lifts
+  /// only a piece of it (a slider's cap).
+  final double liftScale;
+
+  /// Draws the part at `position` and lifted by `lift` (0 resting, 1 held).
   final Widget Function(BuildContext context, double position, double lift)
       builder;
 
   @override
-  State<AeroKnob> createState() => _AeroKnobState();
+  State<AeroGrip> createState() => _AeroGripState();
 }
 
-class _AeroKnobState extends State<AeroKnob> with TickerProviderStateMixin {
+class _AeroGripState extends State<AeroGrip> with TickerProviderStateMixin {
   late final _position =
       AnimationController.unbounded(vsync: this, value: widget.position);
   late final _lift = AnimationController.unbounded(vsync: this);
   var _held = false;
 
   @override
-  void didUpdateWidget(AeroKnob old) {
+  void didUpdateWidget(AeroGrip old) {
     super.didUpdateWidget(old);
-    if (old.position == widget.position) return;
-    if (_held || AeroSprings.reduced(context)) {
-      _position.value = widget.position;
+    final target = widget.position;
+    if (old.position == target) return;
+    final jump = (target - _position.value).abs() > .04;
+    if (AeroSprings.reduced(context) ||
+        (_held && !jump && !_position.isAnimating)) {
+      _position.value = target;
     } else {
-      _springTo(_position, widget.position, AeroSprings.glide);
+      _springTo(_position, target, _held ? AeroSprings.lead : AeroSprings.glide);
     }
   }
 
@@ -262,7 +287,6 @@ class _AeroKnobState extends State<AeroKnob> with TickerProviderStateMixin {
 
   void _grab(PointerDownEvent _) {
     _held = true;
-    _position.value = widget.position;
     if (!AeroSprings.reduced(context)) {
       _springTo(_lift, 1, AeroSprings.lead);
     }
@@ -283,8 +307,10 @@ class _AeroKnobState extends State<AeroKnob> with TickerProviderStateMixin {
           animation: Listenable.merge([_position, _lift]),
           builder: (context, _) {
             final lift = _lift.value.clamp(0.0, 1.2);
-            final knob = widget.builder(context, _position.value, lift);
-            return Transform.scale(scale: 1 + .045 * lift, child: knob);
+            // Always a Transform, so the tree never changes shape mid-drag.
+            return Transform.scale(
+                scale: 1 + widget.liftScale * lift,
+                child: widget.builder(context, _position.value, lift));
           },
         ),
       );
@@ -307,3 +333,12 @@ List<BoxShadow> _knobShadow(double lift) => Aero.c.isLight
               blurRadius: 10,
               offset: Offset(0, 4 * lift)),
       ];
+
+/// The shadow under a slider cap, deeper as it lifts.
+List<BoxShadow> _capShadow(double lift) => [
+      BoxShadow(
+          color: const Color(0xff000000)
+              .withValues(alpha: (Aero.c.isLight ? .12 : .3) + .2 * lift),
+          blurRadius: 3 + 6 * lift,
+          offset: Offset(0, 1 + 2 * lift)),
+    ];

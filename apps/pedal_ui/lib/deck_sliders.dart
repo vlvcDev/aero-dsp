@@ -154,7 +154,6 @@ class _DeckFaderState extends State<_DeckFader> {
             child: LayoutBuilder(builder: (context, box) {
               final h = box.maxHeight;
               final travel = math.max(0.0, h - _capH);
-              final capTop = (1 - f) * travel;
               return Tooltip(
                 message: '${_d.label}: drag up or down, double-click for 0 dB',
                 waitDuration: const Duration(milliseconds: 800),
@@ -165,7 +164,10 @@ class _DeckFaderState extends State<_DeckFader> {
                     child: GestureDetector(
                       key: ValueKey('deck-fader-${_d.keyName}'),
                       behavior: HitTestBehavior.opaque,
-                      onTapDown: (t) => _setFromDy(t.localPosition.dy, h),
+                      // React the instant the pointer lands; a tap only
+                      // reports after it has ruled out a drag (~100 ms).
+                      onVerticalDragDown: (t) =>
+                          _setFromDy(t.localPosition.dy, h),
                       onTapUp: (_) => _end(),
                       onTapCancel: _end,
                       onDoubleTap: _reset,
@@ -175,7 +177,10 @@ class _DeckFaderState extends State<_DeckFader> {
                           _setFromDy(t.localPosition.dy, h),
                       onVerticalDragEnd: (_) => _end(),
                       onVerticalDragCancel: _end,
-                      child: SizedBox(
+                      child: AeroGrip(
+                        position: f,
+                        liftScale: 0,
+                        builder: (context, f, lift) => SizedBox(
                         width: double.infinity,
                         height: h,
                         child: Stack(
@@ -204,11 +209,14 @@ class _DeckFaderState extends State<_DeckFader> {
                                 ),
                               ),
                             Positioned(
-                              top: capTop,
-                              child: Container(
+                              top: (1 - f) * travel,
+                              child: Transform.scale(
+                                scale: 1 + .1 * lift,
+                                child: Container(
                                 width: _capW,
                                 height: _capH,
                                 decoration: BoxDecoration(
+                                  boxShadow: _capShadow(lift),
                                   borderRadius: BorderRadius.circular(3),
                                   border: Border.all(
                                       color: Aero.c.inkSoft),
@@ -226,9 +234,11 @@ class _DeckFaderState extends State<_DeckFader> {
                                       color: Aero.c.surfaceAlt),
                                 ),
                               ),
+                              ),
                             ),
                           ],
                         ),
+                      ),
                       ),
                     ),
                   ),
@@ -349,7 +359,8 @@ class _DeckBlendState extends State<_DeckBlend> {
             child: GestureDetector(
               key: ValueKey('deck-blend-${_d.keyName}'),
               behavior: HitTestBehavior.opaque,
-              onTapDown: (t) => _setFromDx(t.localPosition.dx, w),
+              // React the instant the pointer lands (see the fader).
+              onHorizontalDragDown: (t) => _setFromDx(t.localPosition.dx, w),
               onTapUp: (_) => _end(),
               onTapCancel: _end,
               onDoubleTap: _reset,
@@ -357,7 +368,10 @@ class _DeckBlendState extends State<_DeckBlend> {
               onHorizontalDragUpdate: (t) => _setFromDx(t.localPosition.dx, w),
               onHorizontalDragEnd: (_) => _end(),
               onHorizontalDragCancel: _end,
-              child: SizedBox(
+              child: AeroGrip(
+                position: f,
+                liftScale: 0,
+                builder: (context, f, lift) => SizedBox(
                 height: _capH,
                 width: double.infinity,
                 child: Stack(
@@ -383,18 +397,24 @@ class _DeckBlendState extends State<_DeckBlend> {
                     ),
                     Positioned(
                       left: f * travel,
-                      child: Container(
-                        width: _capW,
-                        height: _capH,
-                        decoration: BoxDecoration(
-                          color: Aero.c.highlight,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: Colors.white, width: 1.5),
+                      child: Transform.scale(
+                        scale: 1 + .12 * lift,
+                        child: Container(
+                          width: _capW,
+                          height: _capH,
+                          decoration: BoxDecoration(
+                            color: Aero.c.highlight,
+                            borderRadius: BorderRadius.circular(4),
+                            border:
+                                Border.all(color: Colors.white, width: 1.5),
+                            boxShadow: _capShadow(lift),
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           );
