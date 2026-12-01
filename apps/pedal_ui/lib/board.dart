@@ -273,12 +273,17 @@ class SplitPedalboard extends StatelessWidget {
           ),
       ]);
 
-  Widget _effects(bool disabled) => LayoutBuilder(builder: (context, box) {
-        // Square pedals that wrap into rows; never taller than the board.
-        final size = math.min(pedalSize, math.max(72.0, box.maxHeight - 4));
+  Widget _effects(bool disabled) => LayoutBuilder(
+      builder: (context, box) => _effectsAt(
+          // Square pedals; never taller than the board.
+          math.min(pedalSize, math.max(72.0, box.maxHeight - 4)),
+          disabled,
+          box));
+
+  Widget _effectsAt(double size, bool disabled, BoxConstraints box,
+      {bool fitting = true}) {
         final pedals = _pedals;
-        return SingleChildScrollView(
-          child: Wrap(spacing: 10, runSpacing: 10, children: [
+        final items = <Widget>[
             for (final pedal in pedals) _pedalSquare(pedal, size, disabled),
             if (!patchMode && snapshot.looperVisible)
               _SquarePedal(
@@ -310,9 +315,50 @@ class SplitPedalboard extends StatelessWidget {
               disabled: disabled,
               onTap: onAdd,
             ),
-          ]),
-        );
-      });
+          ];
+        // When they fit in one row they sit on a patch cable, in signal
+        // order, from the input jack to the NAM rig.
+        // Pedals shrink a little (not below 70%, nor 76 px) before they
+        // give up the cable and wrap.
+        const jack = 30.0, gap = 18.0;
+        final room = box.maxWidth - jack - 18 - (items.length - 1) * gap;
+        final fitted = math.min(size, room / items.length);
+        final cabled = fitted >= math.max(76.0, size * .7) &&
+            fitted <= box.maxHeight;
+        if (fitting && cabled && fitted < size) {
+          return _effectsAt(fitted, disabled, box, fitting: false);
+        }
+        return Stack(children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _BoardBedPainter(
+                  palette: Aero.c,
+                  cableY: cabled ? box.maxHeight / 2 : null,
+                  jackX: jack * .42,
+                ),
+              ),
+            ),
+          ),
+          if (cabled)
+            Padding(
+              padding: const EdgeInsets.only(left: jack),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  for (final (i, item) in items.indexed) ...[
+                    if (i > 0) const SizedBox(width: gap),
+                    item,
+                  ],
+                ]),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              child: Wrap(spacing: 10, runSpacing: 10, children: items),
+            ),
+        ]);
+  }
 
   Widget _pedalSquare(BoardPedalView pedal, double size, bool disabled) {
     final effect = pedal.effect;
@@ -889,8 +935,9 @@ class _DashedButton extends StatelessWidget {
       decoration: const _DashedOutline(16),
       child: Opacity(
         opacity: disabled ? .5 : 1,
+        // Filled, so the patch cable passes behind it rather than through.
         child: Material(
-          color: Colors.transparent,
+          color: Aero.c.surface.withValues(alpha: .92),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16)),
           child: InkWell(
@@ -1439,4 +1486,104 @@ class _DashedOutlinePainter extends BoxPainter {
       }
     }
   }
+}
+
+/// The pedalboard itself, behind the pedals: faint slats like a real
+/// board's rails and, when the pedals fit in one row, the patch cable they
+/// sit on, from an input jack on the left to the NAM rig on the right.
+class _BoardBedPainter extends CustomPainter {
+  const _BoardBedPainter(
+      {required this.palette, required this.cableY, required this.jackX});
+
+  final AeroPalette palette;
+  final double? cableY;
+  final double jackX;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = cableY;
+    if (y == null) return;
+    // Slats, centred on the row of pedals.
+    const pitch = 58.0, slat = 26.0;
+    final face = Paint()
+      ..color = palette.ink.withValues(alpha: palette.isLight ? .022 : .018);
+    final shade = Paint()
+      ..color = const Color(0xff000000)
+          .withValues(alpha: palette.isLight ? .025 : .12);
+    var top = y - slat / 2;
+    while (top - pitch > 0) {
+      top -= pitch;
+    }
+    for (var t = top; t + slat < size.height; t += pitch) {
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromLTWH(0, t, size.width, slat),
+              const Radius.circular(4)),
+          face);
+      canvas.drawRect(Rect.fromLTWH(4, t + slat, size.width - 8, 1.5), shade);
+    }
+
+    // The cable: a dark core with a soft sheen along its top.
+    final from = Offset(jackX, y), to = Offset(size.width - 6, y);
+    canvas.drawLine(
+        from + const Offset(0, 2),
+        to + const Offset(0, 2),
+        Paint()
+          ..strokeWidth = 5
+          ..strokeCap = StrokeCap.round
+          ..color = const Color(0xff000000)
+              .withValues(alpha: palette.isLight ? .10 : .35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
+    canvas.drawLine(
+        from,
+        to,
+        Paint()
+          ..strokeWidth = 4
+          ..strokeCap = StrokeCap.round
+          ..color = palette.isLight ? palette.inkSoft : palette.surfaceHigh);
+    canvas.drawLine(
+        from + const Offset(0, -1),
+        to + const Offset(0, -1),
+        Paint()
+          ..strokeWidth = 1
+          ..color = palette.ink.withValues(alpha: palette.isLight ? .25 : .3));
+    // Signal arrows along the gaps, pointing to the NAM rig.
+    final arrow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..color = palette.accent.withValues(alpha: .8);
+    canvas.drawPath(
+        Path()
+          ..moveTo(to.dx - 7, y - 5)
+          ..lineTo(to.dx, y)
+          ..lineTo(to.dx - 7, y + 5),
+        arrow);
+    // The input jack: a chrome socket with its label.
+    canvas.drawCircle(
+        from,
+        7,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-.3, -.4),
+            colors: palette.knob,
+          ).createShader(Rect.fromCircle(center: from, radius: 7)));
+    canvas.drawCircle(from, 2.6, Paint()..color = palette.well);
+    final label = TextPainter(
+      text: TextSpan(
+          text: 'IN',
+          style: TextStyle(
+              fontFamily: AeroType.display,
+              fontVariations: AeroType.black,
+              fontSize: 8,
+              letterSpacing: .8,
+              color: palette.inkMuted)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    label.paint(canvas, from + Offset(-label.width / 2, -19));
+  }
+
+  @override
+  bool shouldRepaint(covariant _BoardBedPainter old) =>
+      old.palette != palette || old.cableY != cableY || old.jackX != jackX;
 }
