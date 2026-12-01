@@ -14015,19 +14015,28 @@ class _UtilityDeckState extends State<_UtilityDeck> {
         padding: EdgeInsets.zero,
         icon: const Icon(Icons.bookmark_added_outlined, size: 16),
       ),
-      child: RepaintBoundary(
-        child: VisualValueListenableBuilder(
-          valueListenable: widget.meters,
-          builder: (context, meters, _) => CustomPaint(
-            painter: _AudioScopePainter(
-              inputHistory: _inputHistory,
-              outputHistory: _outputHistory,
-              clipped: meters.clipped,
-              revision: _historyRevision,
-            ),
-            child: const SizedBox.expand(),
+      // The screen is painted once and cached; only the traces redraw.
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Stack(fit: StackFit.expand, children: [
+          RepaintBoundary(
+            child: CustomPaint(painter: _ScopeScreenPainter(Aero.c)),
           ),
-        ),
+          RepaintBoundary(
+            child: VisualValueListenableBuilder(
+              valueListenable: widget.meters,
+              builder: (context, meters, _) => CustomPaint(
+                painter: _AudioScopePainter(
+                  inputHistory: _inputHistory,
+                  outputHistory: _outputHistory,
+                  clipped: meters.clipped,
+                  revision: _historyRevision,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ]),
       ),
     );
   }
@@ -14121,6 +14130,78 @@ class _ChromeUtilityPanel extends StatelessWidget {
   }
 }
 
+/// The scope's phosphor screen: the palette's screen colour, darker at
+/// the edges, faint scanlines and a dotted graticule. It never changes
+/// while playing, so it is cached under the moving traces.
+class _ScopeScreenPainter extends CustomPainter {
+  const _ScopeScreenPainter(this.palette);
+
+  final AeroPalette palette;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = palette;
+    final bounds = Offset.zero & size;
+    final screen = RRect.fromRectAndRadius(bounds, const Radius.circular(8));
+    canvas.save();
+    canvas.clipRRect(screen);
+
+    // A recessed phosphor screen: the palette's screen colour, darker at
+    // the edges, with faint scanlines.
+    canvas.drawRRect(screen, Paint()..color = p.screen);
+    canvas.drawRect(
+        bounds,
+        Paint()
+          ..shader = RadialGradient(
+            radius: .95,
+            colors: [
+              const Color(0x00000000),
+              const Color(0xff000000).withValues(alpha: p.isLight ? .07 : .4),
+            ],
+          ).createShader(bounds));
+    final scan = Paint()
+      ..color = (p.isLight ? p.inkSoft : const Color(0xff000000))
+          .withValues(alpha: p.isLight ? .035 : .22);
+    for (var y = 0.0; y < size.height; y += 3) {
+      canvas.drawRect(Rect.fromLTWH(0, y, size.width, 1), scan);
+    }
+
+    // The graticule: dotted divisions and ticks along each lane's centre.
+    final ink = p.isLight ? p.onScreen : p.onScreen;
+    final dots = Paint()
+      ..color = ink.withValues(alpha: p.isLight ? .22 : .16)
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round;
+    for (var column = 1; column < 8; column++) {
+      final x = size.width * column / 8;
+      canvas.drawPoints(ui.PointMode.points,
+          [for (var y = 3.0; y < size.height; y += 6) Offset(x, y)], dots);
+    }
+    for (final f in [.5]) {
+      final y = size.height * f;
+      canvas.drawPoints(ui.PointMode.points,
+          [for (var x = 3.0; x < size.width; x += 6) Offset(x, y)], dots);
+    }
+    final tick = Paint()
+      ..color = ink.withValues(alpha: p.isLight ? .3 : .24)
+      ..strokeWidth = 1;
+    for (final f in [.27, .73]) {
+      final y = size.height * f;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y),
+          Paint()..color = ink.withValues(alpha: p.isLight ? .12 : .1));
+      for (var x = 0.0; x < size.width; x += size.width / 40) {
+        canvas.drawLine(Offset(x, y - 2.5), Offset(x, y + 2.5), tick);
+      }
+    }
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScopeScreenPainter old) =>
+      old.palette != palette;
+}
+
 class _AudioScopePainter extends CustomPainter {
   const _AudioScopePainter({
     required this.inputHistory,
@@ -14136,59 +14217,15 @@ class _AudioScopePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bounds = Offset.zero & size;
+    final p = Aero.c;
     canvas.save();
-    canvas.clipRect(bounds);
-
-    final laneFill = Paint()..color = Aero.c.accent.withValues(alpha: .035);
-    canvas.drawRect(
-      Rect.fromLTWH(0, size.height * .08, size.width, size.height * .34),
-      laneFill,
-    );
-    laneFill.color = Aero.c.highlight.withValues(alpha: .025);
-    canvas.drawRect(
-      Rect.fromLTWH(0, size.height * .58, size.width, size.height * .34),
-      laneFill,
-    );
-    final grid = Paint()
-      ..color = Aero.c.inkSoft.withValues(alpha: .13)
-      ..strokeWidth = 1;
-    for (var column = 1; column < 6; column++) {
-      final x = size.width * column / 6;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
-    }
-    for (var row = 1; row < 3; row++) {
-      final y = size.height * row / 3;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    final centerLine = Paint()
-      ..color = Aero.c.inkSoft.withValues(alpha: .22)
-      ..strokeWidth = 1;
-    canvas.drawLine(Offset(0, size.height * .27),
-        Offset(size.width, size.height * .27), centerLine);
-    canvas.drawLine(Offset(0, size.height * .73),
-        Offset(size.width, size.height * .73), centerLine);
-
+    canvas.clipRect(Offset.zero & size);
     // New samples arrive on the right and travel left through a fixed frame.
     // The fixed lane height makes the scope legible even when a strong signal
     // arrives; energy changes glow and the trace position, never panel height.
-    _trace(
-      canvas,
-      size,
-      inputHistory,
-      size.height * .27,
-      Aero.c.accent,
-      0,
-    );
-    _trace(
-      canvas,
-      size,
-      outputHistory,
-      size.height * .73,
-      clipped ? Aero.c.danger : Aero.c.highlight,
-      1,
-    );
-    _scanMarker(canvas, size);
+    _trace(canvas, size, inputHistory, size.height * .27, p.accent, 0);
+    _trace(canvas, size, outputHistory, size.height * .73,
+        clipped ? p.danger : p.highlight, 1);
     canvas.restore();
   }
 
@@ -14200,14 +14237,15 @@ class _AudioScopePainter extends CustomPainter {
     Color color,
     int lane,
   ) {
-    if (history.isEmpty) return;
+    if (history.length < 2) return;
     final path = Path();
     final availableHeight = size.height * .17;
+    late Offset head;
     var peak = 0.0;
-    Offset? peakPoint;
     for (var index = 0; index < history.length; index++) {
       final progress = index / (history.length - 1);
-      final x = size.width * progress;
+      // Inset so the beam's glow at the newest sample isn't cut off.
+      final x = 2 + (size.width - 12) * progress;
       final level = history[index].clamp(0.0, 1.0);
       // A restrained carrier gives the level history the recognizable motion of
       // a scope without inventing an audio waveform we do not receive.
@@ -14219,43 +14257,43 @@ class _AudioScopePainter extends CustomPainter {
       } else {
         path.lineTo(x, y);
       }
-      if (level >= peak) {
-        peak = level;
-        peakPoint = Offset(x, y);
-      }
+      head = Offset(x, y);
+      peak = math.max(peak, level);
     }
-    final glow = Paint()
-      ..color = color.withValues(alpha: .18 + peak * .28)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4.5
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
-    canvas.drawPath(path, glow);
-    final line = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.55;
-    canvas.drawPath(path, line);
-    if (peakPoint != null && peak > .22) {
-      final bloom = Paint()
-        ..color = color.withValues(alpha: .20 + peak * .3)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-      canvas.drawCircle(peakPoint, 5 + peak * 3, bloom);
-      canvas.drawCircle(peakPoint, 1.9, Paint()..color = color);
-    }
-  }
-
-  void _scanMarker(Canvas canvas, Size size) {
-    final x = size.width - 3;
-    final sweep = Paint()
-      ..shader = LinearGradient(
-        colors: [
-          Aero.c.accent.withValues(alpha: 0),
-          Aero.c.accent.withValues(alpha: .6),
-          Aero.c.inkSoft.withValues(alpha: .9),
-        ],
-      ).createShader(Rect.fromLTWH(size.width - 24, 0, 24, size.height))
-      ..strokeWidth = 1.2;
-    canvas.drawLine(Offset(x, 0), Offset(x, size.height), sweep);
+    // Phosphor persistence: the oldest trace (left) has faded, the newest
+    // (right) is still lit.
+    Shader fade(double alpha) => LinearGradient(colors: [
+          color.withValues(alpha: 0),
+          color.withValues(alpha: alpha * .35),
+          color.withValues(alpha: alpha),
+        ], stops: const [
+          0,
+          .45,
+          1
+        ]).createShader(Offset.zero & size);
+    canvas.drawPath(
+        path,
+        Paint()
+          ..shader = fade(.35 + peak * .3)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+    canvas.drawPath(
+        path,
+        Paint()
+          ..shader = fade(1)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6);
+    // The beam itself, where the newest sample lands.
+    canvas.drawCircle(
+        head,
+        7 + peak * 4,
+        Paint()
+          ..color = color.withValues(alpha: .45)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7));
+    canvas.drawCircle(head, 2.2, Paint()..color = color);
+    canvas.drawCircle(
+        head, 1, Paint()..color = const Color(0xffffffff).withValues(alpha: .8));
   }
 
   @override
