@@ -401,11 +401,38 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
 
+    testWidgets('reverting a held edit clears the inspector LCD readout',
+        (tester) async {
+      final (doc, client) = await pumpLab(tester);
+      await tester.tap(find.byKey(const ValueKey('patch-handle-45')));
+      await tester.pump();
+      await tester.drag(find.byType(Slider).first, const Offset(40, 0));
+      await tester.pump();
+      List<String?> lcd() => tester.widgetList<Text>(find.descendant(
+          of: find.byKey(const Key('node-lcd')), matching: find.byType(Text)))
+          .map((t) => t.data).toList();
+      expect(lcd().first, 'DECAY');
+      client.refuse = 'Test refusal';
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(find.byKey(const Key('rig-revert')), findsOneWidget);
+      // The engine returns a different value under the same node ID.
+      client.rig = board();
+      client.rig['processors']['45']['decay_seconds'] = 1.2;
+      await tester.tap(find.byKey(const Key('rig-revert')));
+      await tester.pumpAndSettle();
+      expect(doc.processors['45']['decay_seconds'], 1.2);
+      expect(lcd().first, '45 · REVERB');
+      expect(lcd().last, contains('1.2'));
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    });
+
     testWidgets('no apply, no LIVE switch: the board rig is just live',
         (tester) async {
       await pumpLab(tester);
       expect(find.text('SIMPLE PEDALS'), findsOneWidget);
-      expect(find.text('DISCARD CUSTOM PATCH'), findsNothing);
+      expect(find.byKey(const Key('back-to-board')), findsNothing);
       expect(find.text('LIVE'), findsNothing);
       expect(find.text('Apply to guitar'), findsNothing);
       expect(find.byKey(const Key('rig-status')), findsOneWidget);
@@ -425,7 +452,7 @@ void main() {
       expect(client.requests, contains('deactivate_patch'));
       expect(doc.data, board());
       expect(find.text('SIMPLE PEDALS'), findsOneWidget);
-      expect(find.text('DISCARD CUSTOM PATCH'), findsNothing);
+      expect(find.byKey(const Key('back-to-board')), findsNothing);
       expect(client.sent, isEmpty);
       await finish(tester);
     });

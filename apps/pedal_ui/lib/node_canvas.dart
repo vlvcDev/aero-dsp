@@ -106,7 +106,7 @@ class PatchCanvas extends StatefulWidget {
 }
 
 /// Drives a [PatchCanvas] from outside: zoom, fit, the cable being
-/// connected, and the view for a mini-map.
+/// connected, and the view for a mini-map. Notifies on node position changes.
 class PatchCanvasController extends ChangeNotifier {
   final view = TransformationController();
   _PatchCanvasState? _canvas;
@@ -268,6 +268,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
           ..clear()
           ..addAll(arranged);
       });
+      widget.controller?._changed();
     }
     final positions =
         widget.document.nodes.map((n) => widget.document.positions[n['id']]!);
@@ -532,6 +533,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
                     position.dx.clamp(16, canvasWidth - _width - 16),
                     position.dy.clamp(16, canvasHeight - _height - 16));
               });
+              widget.controller?._changed();
             },
             child: MouseRegion(
               cursor: SystemMouseCursors.grab,

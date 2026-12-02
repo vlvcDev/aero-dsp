@@ -992,7 +992,9 @@ class _PatchMiniMap extends StatelessWidget {
   final int? selected;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => LayoutBuilder(
         builder: (context, constraints) {
           final size = constraints.biggest;
           final nodes = <(Rect, Color, bool)>[];
@@ -1035,7 +1037,8 @@ class _PatchMiniMap extends StatelessWidget {
             ),
           );
         },
-      );
+      ),
+    );
 }
 
 class _MiniMapPainter extends CustomPainter {

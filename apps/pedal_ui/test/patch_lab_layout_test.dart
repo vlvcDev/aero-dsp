@@ -123,6 +123,120 @@ void main() {
     expect(inspector, findsNothing);
   });
 
+
+  testWidgets('LCD resets after undo, redo, reload and document replacement',
+      (tester) async {
+    final doc = reverbRig();
+    await pumpLab(tester, doc);
+    await tester.tap(find.byKey(const ValueKey('patch-handle-3')));
+    await tester.pump();
+    List<String?> lcd() => tester.widgetList<Text>(find.descendant(
+        of: find.byKey(const Key('node-lcd')), matching: find.byType(Text)))
+        .map((t) => t.data).toList();
+    Future<void> turn() async {
+      await tester.drag(find.byType(Slider).first, const Offset(40, 0));
+      await tester.pump();
+      expect(lcd().first, 'DECAY');
+    }
+    await turn();
+    final moved = doc.processors['3']['decay_seconds'];
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pump();
+    expect(doc.processors['3']['decay_seconds'], isNot(moved));
+    expect(lcd().first, '3 · REVERB');
+    expect(lcd().last, nodeFace(doc, doc.nodes.last as Map).summary.toUpperCase());
+    await tester.tap(find.byTooltip('Redo'));
+    await tester.pump();
+    expect(doc.processors['3']['decay_seconds'], moved);
+    expect(lcd().last, nodeFace(doc, doc.nodes.last as Map).summary.toUpperCase());
+    await turn();
+    final replacement = reverbRig();
+    replacement.processors['3']['decay_seconds'] = 1.2;
+    doc.loadRig(replacement.data, '/');
+    await tester.pump();
+    expect(lcd().first, '3 · REVERB');
+    expect(lcd().last, contains('1.2'));
+    await turn();
+    final newDocument = reverbRig();
+    newDocument.processors['3']['decay_seconds'] = 4.1;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: PatchEditor(document: newDocument))));
+    await tester.pump();
+    expect(lcd().first, '3 · REVERB');
+    expect(lcd().last, contains('4.1'));
+    // The old document no longer invalidates this editor's active readout.
+    await turn();
+    final current = lcd();
+    doc.changed();
+    await tester.pump();
+    expect(lcd(), current);
+    await tester.pumpWidget(const SizedBox());
+    newDocument.changed(); // Its listener is also removed on disposal.
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('offline drag updates minimap geometry and navigation immediately',
+      (tester) async {
+    final doc = reverbRig();
+    await pumpLab(tester, doc);
+    final map = find.byKey(const Key('patch-minimap'));
+    dynamic painter() => tester.widget<CustomPaint>(find.descendant(
+        of: map, matching: find.byType(CustomPaint))).painter;
+    final initial = doc.positions[3]!;
+    final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('patch-handle-3'))));
+    await gesture.moveBy(const Offset(20, 0));
+    await tester.pump(); // Let the drag-start history rebuild finish.
+    final before = painter();
+    await gesture.moveBy(const Offset(80, 180));
+    await tester.pump();
+    final moved = doc.positions[3]!;
+    expect(moved, isNot(initial));
+    final during = painter();
+    expect(identical(during, before), isFalse);
+    final rects = (during.nodes as List).map((n) => n.$1 as Rect).toList();
+    expect(rects, contains(moved & const Size(patchNodeWidth, patchNodeHeight)));
+    // Bounds must follow the moved node too, keeping the content centered.
+    final bounds = rects.reduce((a, b) => a.expandToInclude(b)).inflate(60);
+    final mapSize = tester.getSize(map);
+    final projectedCenter = (during.origin as Offset) +
+        bounds.center * (during.scale as double);
+    expect(projectedCenter.dx, closeTo(mapSize.width / 2, .001));
+    expect(projectedCenter.dy, closeTo(mapSize.height / 2, .001));
+    expect(during.origin, isNot(before.origin));
+    final edges = during.edges as List;
+    expect(edges, contains((doc.positions[1]! + patchOutputAnchor,
+        moved + patchInputAnchor)));
+    expect(edges, contains((moved + patchOutputAnchor,
+        doc.positions[2]! + patchInputAnchor)));
+    await gesture.up();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Zoom out'));
+    await tester.pump();
+    final current = painter();
+    expect((current.nodes as List).map((n) => n.$1), contains(
+        moved & const Size(patchNodeWidth, patchNodeHeight)));
+    final center = moved + const Offset(patchNodeWidth / 2, patchNodeHeight / 2);
+    final local = (current.origin as Offset) + center * (current.scale as double);
+    await tester.tapAt(tester.getTopLeft(map) + local);
+    await tester.pump();
+    final controller = tester.widget<PatchCanvas>(find.byType(PatchCanvas)).controller!;
+    final area = controller.fitPadding.deflateRect(
+        Offset.zero & tester.getSize(find.byType(InteractiveViewer)));
+    final scene = controller.view.toScene(area.center);
+    expect(scene.dx, closeTo(center.dx, .001));
+    expect(scene.dy, closeTo(center.dy, .001));
+    // Fit rearranges moved nodes and refreshes the map too.
+    await tester.tap(find.byTooltip('Fit patch'));
+    await tester.pump();
+    final arranged = arrangePatchNodes(doc.nodes)[3]!;
+    expect(doc.positions[3], arranged);
+    expect((painter().nodes as List).map((n) => n.$1), contains(
+        arranged & const Size(patchNodeWidth, patchNodeHeight)));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('inspector: fed-by chips, bypass and remove', (tester) async {
     final doc = reverbRig();
     await pumpLab(tester, doc);
@@ -231,11 +345,19 @@ void main() {
   ]) {
     testWidgets('no overflow at ${size.width.round()}×${size.height.round()}',
         (tester) async {
+      final previous = WidgetController.hitTestWarningShouldBeFatal;
+      WidgetController.hitTestWarningShouldBeFatal = true;
+      addTearDown(() => WidgetController.hitTestWarningShouldBeFatal = previous);
       final doc = reverbRig();
       await pumpLab(tester, doc, size: size);
       expect(tester.takeException(), isNull);
+      // Fit into the free area before selecting: the initial reverb can be
+      // outside a narrow viewport or covered by the open library.
+      await tester.tap(find.byTooltip('Fit patch'));
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('patch-handle-3')));
       await tester.pump();
+      expect(find.byKey(const Key('node-inspector')), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.tap(find.byTooltip('Show connection cards'));
       await tester.pump();

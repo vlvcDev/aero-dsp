@@ -818,6 +818,8 @@ class _PatchEditorState extends State<PatchEditor> {
   /// The node library drawer: open or a rail; null follows the width.
   bool? _drawerOpen;
   int _libraryTab = 0;
+  (List<CustomNodeRevision>, String?) _customNodeCache =
+      (const <CustomNodeRevision>[], null);
   String? _category;
 
   /// The control last moved, for the inspector's screen: (node, name,
@@ -828,9 +830,14 @@ class _PatchEditorState extends State<PatchEditor> {
   void initState() {
     super.initState();
     _search.addListener(_searchChanged);
+    doc.addListener(_documentChanged);
   }
 
   void _searchChanged() => setState(() {});
+
+  // History, engine reloads/revert and replacement documents invalidate the
+  // last control readout; node IDs alone do not identify its current settings.
+  void _documentChanged() => setState(() => _lcd = null);
   late final RigSync? _sync = widget.sync ??
       (widget.client == null ? null : RigSync(widget.document, widget.client!));
   late LegacyPatchDraft? _legacy = widget.legacyDraft;
@@ -839,11 +846,17 @@ class _PatchEditorState extends State<PatchEditor> {
   @override
   void didUpdateWidget(PatchEditor old) {
     super.didUpdateWidget(old);
+    if (old.document != doc) {
+      old.document.removeListener(_documentChanged);
+      doc.addListener(_documentChanged);
+      _lcd = null;
+    }
     if (widget.legacyDraft != old.legacyDraft) _legacy = widget.legacyDraft;
   }
 
   @override
   void dispose() {
+    doc.removeListener(_documentChanged);
     if (widget.sync == null) _sync?.dispose();
     _toolbarScroll.dispose();
     _canvas.dispose();
@@ -1162,6 +1175,7 @@ class _PatchEditorState extends State<PatchEditor> {
       .showSnackBar(SnackBar(content: Text(value)));
 
   Future<void> saveCustom() async {
+    var saved = false;
     var macros = <NodeMacro>[];
     final name = TextEditingController();
     String? existing;
@@ -1233,6 +1247,7 @@ class _PatchEditorState extends State<PatchEditor> {
                               try {
                                 library.save(doc, name.text,
                                     id: existing, macros: macros);
+                                saved = true;
                                 Navigator.pop(context);
                                 message('Custom node saved.');
                               } catch (e) {
@@ -1243,7 +1258,7 @@ class _PatchEditorState extends State<PatchEditor> {
                       ],
                     ))));
     // MY NODES lists the new one.
-    if (mounted) setState(() {});
+    if (mounted && saved) setState(_refreshCustomNodes);
   }
 
   Future<void> openWorkbench() async {
@@ -1277,12 +1292,13 @@ class _PatchEditorState extends State<PatchEditor> {
     }
   }
 
-  /// Your saved nodes for MY NODES, or why they can't be read.
-  (List<CustomNodeRevision>, String?) _customNodes() {
+  /// Read only on tab selection or save, never on rebuilds or control frames.
+  /// Cache errors too; choosing MY NODES again retries the library.
+  void _refreshCustomNodes() {
     try {
-      return (library.latest(), null);
+      _customNodeCache = (library.latest(), null);
     } catch (e) {
-      return (const <CustomNodeRevision>[], '$e');
+      _customNodeCache = (const <CustomNodeRevision>[], '$e');
     }
   }
 
@@ -1486,8 +1502,9 @@ class _PatchEditorState extends State<PatchEditor> {
                 },
                 onChanged: (v) => setState(() {
                       target[key] = integer ? v.round() : v;
-                      _lcd = (_selected ?? -1, title, shown(v));
                       doc.changed();
+                      // This edit supplies the current readout after invalidation.
+                      _lcd = (_selected ?? -1, title, shown(v));
                     })),
           ),
         ),
@@ -2085,12 +2102,13 @@ class _PatchEditorState extends State<PatchEditor> {
                 tab: _libraryTab,
                 category: _category,
                 search: _search,
-                custom: _libraryTab == 1
-                    ? _customNodes()
-                    : (const <CustomNodeRevision>[], null),
+                custom: _customNodeCache,
                 target: _libraryTarget(),
                 onOpen: (open) => setState(() => _drawerOpen = open),
-                onTab: (tab) => setState(() => _libraryTab = tab),
+                onTab: (tab) => setState(() {
+                  _libraryTab = tab;
+                  if (tab == 1) _refreshCustomNodes();
+                }),
                 onCategory: (name) => setState(() => _category = name),
                 onAdd: (type) {
                   add(type);
