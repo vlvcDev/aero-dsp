@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
+import 'patch_lab_helpers.dart';
+
 PatchDocument fuzzDocument() {
   final doc = PatchDocument();
   doc.nodes[1]['inputs'] = [3];
@@ -75,10 +77,7 @@ void main() {
     final doc = PatchDocument();
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: PatchEditor(document: doc))));
-    await tester.tap(find.text('+ ADD NODE'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('FUZZ'));
-    await tester.pumpAndSettle();
+    await addPatchNode(tester, 'fuzz');
     expect(doc.processors['3'], {
       'type': 'fuzz',
       'drive_db': 18.0,
@@ -98,7 +97,7 @@ void main() {
         tester.getCenter(find.byType(Slider).first) + const Offset(40, 0));
     await tester.pump();
     expect(doc.processors['3']['drive_db'], isNot(18.0));
-    await tester.tap(find.text('Export JSON'));
+    await tester.tap(find.byTooltip('Export JSON'));
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byType(TextField).last);
     final exported = jsonDecode(field.controller!.text) as Map;

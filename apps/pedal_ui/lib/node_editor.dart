@@ -782,8 +782,16 @@ class PatchEditor extends StatefulWidget {
       this.library,
       this.sync,
       this.legacyDraft,
-      this.onSimple});
+      this.onSimple,
+      this.title,
+      this.meters});
   final PatchDocument document;
+
+  /// The preset's name for the command pill; PATCH LAB without one.
+  final String? title;
+
+  /// The live input and output levels for the status pill.
+  final ValueListenable<MeterSnapshot>? meters;
 
   /// Shows the ADVANCED toggle (on here); back to the simple pedalboard.
   final VoidCallback? onSimple;
@@ -804,6 +812,32 @@ class _PatchEditorState extends State<PatchEditor> {
   late final CustomNodeLibrary library =
       widget.library ?? CustomNodeLibrary.defaultLibrary();
   final _toolbarScroll = ScrollController();
+  final _canvas = PatchCanvasController();
+  final _search = TextEditingController();
+
+  /// The node library drawer: open or a rail; null follows the width.
+  bool? _drawerOpen;
+  int _libraryTab = 0;
+  (List<CustomNodeRevision>, String?) _customNodeCache =
+      (const <CustomNodeRevision>[], null);
+  String? _category;
+
+  /// The control last moved, for the inspector's screen: (node, name,
+  /// value).
+  (int, String, String)? _lcd;
+
+  @override
+  void initState() {
+    super.initState();
+    _search.addListener(_searchChanged);
+    doc.addListener(_documentChanged);
+  }
+
+  void _searchChanged() => setState(() {});
+
+  // History, engine reloads/revert and replacement documents invalidate the
+  // last control readout; node IDs alone do not identify its current settings.
+  void _documentChanged() => setState(() => _lcd = null);
   late final RigSync? _sync = widget.sync ??
       (widget.client == null ? null : RigSync(widget.document, widget.client!));
   late LegacyPatchDraft? _legacy = widget.legacyDraft;
@@ -812,13 +846,23 @@ class _PatchEditorState extends State<PatchEditor> {
   @override
   void didUpdateWidget(PatchEditor old) {
     super.didUpdateWidget(old);
+    if (old.document != doc) {
+      old.document.removeListener(_documentChanged);
+      doc.addListener(_documentChanged);
+      _lcd = null;
+    }
     if (widget.legacyDraft != old.legacyDraft) _legacy = widget.legacyDraft;
   }
 
   @override
   void dispose() {
+    doc.removeListener(_documentChanged);
     if (widget.sync == null) _sync?.dispose();
     _toolbarScroll.dispose();
+    _canvas.dispose();
+    _search
+      ..removeListener(_searchChanged)
+      ..dispose();
     super.dispose();
   }
 
@@ -882,55 +926,100 @@ class _PatchEditorState extends State<PatchEditor> {
     await legacy.retire();
   }
 
-  Widget _legacyBanner(LegacyPatchDraft legacy) => MaterialBanner(
+  Widget _legacyBanner(LegacyPatchDraft legacy) => _LabPanel(
         key: const Key('legacy-draft-banner'),
-        backgroundColor: Aero.c.surfaceHigh,
-        content: Text(
-            'Your advanced-mode draft from before is saved. Open it to play it, then save it as a preset to keep it.',
-            style: TextStyle(color: Aero.c.ink)),
-        actions: [
+        padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+        child: Row(children: [
+          Icon(Icons.history, size: 18, color: Aero.c.accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+                'Your advanced-mode draft from before is saved. Open it to play it, then save it as a preset to keep it.',
+                style: TextStyle(fontSize: 12, color: Aero.c.ink)),
+          ),
           TextButton(
               onPressed: _openingLegacy ? null : _openLegacy,
               child: const Text('OPEN IT')),
           TextButton(
               onPressed: _openingLegacy ? null : _dismissLegacy,
               child: const Text('DISMISS')),
-        ],
+        ]),
       );
 
-  /// CUSTOM PATCH / PEDALBOARD, the live status, and BACK TO PEDALBOARD.
+  /// CUSTOM PATCH / SIMPLE PEDALS (its × discards a custom patch), the
+  /// live status, and REVERT while a change is held.
   Widget _rigStatus(RigSync sync) => ListenableBuilder(
       listenable: sync,
-      builder: (context, _) => Row(mainAxisSize: MainAxisSize.min, children: [
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Chip(
-                    key: const Key('rig-kind-chip'),
-                    visualDensity: VisualDensity.compact,
-                    label:
-                        Text(sync.custom ? 'CUSTOM PATCH' : 'SIMPLE PEDALS'))),
-            if (sync.custom)
-              TextButton.icon(
-                  key: const Key('back-to-board'),
-                  onPressed: _backToBoard,
-                  icon: const Icon(Icons.dashboard_outlined),
-                  label: const Text('DISCARD CUSTOM PATCH')),
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(sync.status,
-                    key: const Key('rig-status'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: sync.error == null && sync.online != false
-                            ? Aero.c.highlight
-                            : Aero.c.ink))),
-            if (sync.held)
-              TextButton(
-                  key: const Key('rig-revert'),
-                  onPressed: sync.revert,
-                  child: const Text('REVERT')),
-          ]));
+      builder: (context, _) {
+        final c = Aero.c;
+        final ok = sync.error == null && sync.online != false;
+        final live = c.isLight ? c.accentDeep : c.highlight;
+        return Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            key: const Key('rig-kind-chip'),
+            height: 26,
+            padding: EdgeInsets.fromLTRB(10, 0, sync.custom ? 4 : 10, 0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(13),
+              color: sync.custom
+                  ? live.withValues(alpha: .1)
+                  : c.surfaceHigh.withValues(alpha: .4),
+              border: Border.all(
+                  color: sync.custom ? live.withValues(alpha: .5) : c.edge),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(sync.custom ? 'CUSTOM PATCH' : 'SIMPLE PEDALS',
+                  style: _labTitle(7.5,
+                      color: sync.custom ? live : c.inkSoft, spacing: 1)),
+              if (sync.custom) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: 'Discard custom patch',
+                  child: InkWell(
+                    key: const Key('back-to-board'),
+                    customBorder: const CircleBorder(),
+                    onTap: _backToBoard,
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: c.canvas.withValues(alpha: .4)),
+                      child: Icon(Icons.close, size: 11, color: c.inkSoft),
+                    ),
+                  ),
+                ),
+              ],
+            ]),
+          ),
+          const SizedBox(width: 10),
+          SizedBox.square(
+            dimension: 9,
+            child: AeroLed(
+                on: true,
+                color: ok ? live : c.warning,
+                offColor: c.inkFaint,
+                size: 9),
+          ),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 190),
+            child: Text(sync.status,
+                key: const Key('rig-status'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: ok ? live : c.ink)),
+          ),
+          if (sync.held) ...[
+            const SizedBox(width: 6),
+            _LabButton(
+                key: const Key('rig-revert'),
+                label: 'REVERT',
+                size: 26,
+                onPressed: sync.revert),
+          ],
+        ]);
+      });
 
   bool _canvasMode = true;
   int? _selected;
@@ -1067,30 +1156,7 @@ class _PatchEditorState extends State<PatchEditor> {
   void add(String type) => edit(() {
         final id =
             doc.nodes.fold<int>(0, (v, n) => math.max(v, n['id'] as int)) + 1;
-        final external = [
-          'nam',
-          'cabinet',
-          'reverb',
-          'fuzz',
-          'overdrive',
-          'edge_amp',
-          'chorus',
-          'flanger',
-          'tremolo',
-          'octaver',
-          'transpose',
-          'envelope_filter',
-          'ring_mod',
-          'slicer',
-          'bitcrusher',
-          'compressor',
-          'eq',
-          'gate',
-          'echo',
-          'dehiss',
-          'demud',
-          'harmony'
-        ].contains(type);
+        final external = patchExternalNodeTypes.contains(type);
         _spliceIn(id, {
           'id': id,
           'inputs': <int>[],
@@ -1109,6 +1175,7 @@ class _PatchEditorState extends State<PatchEditor> {
       .showSnackBar(SnackBar(content: Text(value)));
 
   Future<void> saveCustom() async {
+    var saved = false;
     var macros = <NodeMacro>[];
     final name = TextEditingController();
     String? existing;
@@ -1180,6 +1247,7 @@ class _PatchEditorState extends State<PatchEditor> {
                               try {
                                 library.save(doc, name.text,
                                     id: existing, macros: macros);
+                                saved = true;
                                 Navigator.pop(context);
                                 message('Custom node saved.');
                               } catch (e) {
@@ -1189,6 +1257,8 @@ class _PatchEditorState extends State<PatchEditor> {
                             child: const Text('Save'))
                       ],
                     ))));
+    // MY NODES lists the new one.
+    if (mounted && saved) setState(_refreshCustomNodes);
   }
 
   Future<void> openWorkbench() async {
@@ -1222,39 +1292,18 @@ class _PatchEditorState extends State<PatchEditor> {
     }
   }
 
-  Future<void> browseCustom() async {
-    List<CustomNodeRevision> latest;
+  /// Read only on tab selection or save, never on rebuilds or control frames.
+  /// Cache errors too; choosing MY NODES again retries the library.
+  void _refreshCustomNodes() {
     try {
-      latest = library.latest();
+      _customNodeCache = (library.latest(), null);
     } catch (e) {
-      message('$e');
-      return;
+      _customNodeCache = (const <CustomNodeRevision>[], '$e');
     }
-    final chosen = await showDialog<CustomNodeRevision>(
-        context: context,
-        builder: (context) => AlertDialog(
-              title: const Text('My Nodes'),
-              content: SizedBox(
-                  width: 400,
-                  child: latest.isEmpty
-                      ? const Text('No saved nodes yet.')
-                      : SingleChildScrollView(
-                          child:
-                              Column(mainAxisSize: MainAxisSize.min, children: [
-                          for (final r in latest)
-                            ListTile(
-                                title: Text(r.name),
-                                subtitle: Text('Revision ${r.revision}'),
-                                trailing: const Icon(Icons.add),
-                                onTap: () => Navigator.pop(context, r)),
-                        ]))),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('Close'))
-              ],
-            ));
-    if (chosen == null || !mounted) return;
+  }
+
+  /// Adds a saved custom node, wired in like any other.
+  void insertCustom(CustomNodeRevision chosen) {
     if (chosen.document['sample_rate'] != doc.data['sample_rate']) {
       message('Custom node has a different sample rate.');
       return;
@@ -1414,83 +1463,149 @@ class _PatchEditorState extends State<PatchEditor> {
   Widget number(Map target, String key, String title, double min, double max,
       {bool integer = false, bool percent = false, double? fallback}) {
     final value = ((target[key] ?? fallback) as num).toDouble();
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(
-          '$title: ${percent ? '${(value * 100).round()}%' : integer ? value.round() : value.toStringAsFixed(1)}'),
-      Slider(
-          value: value.clamp(min, max),
-          min: min,
-          max: max,
-          onChangeStart: (_) {
-            _undo.add(snapshot());
-            if (_undo.length > 50) _undo.removeAt(0);
-            _redo.clear();
-          },
-          onChanged: (v) => setState(() {
-                target[key] = integer ? v.round() : v;
-                doc.changed();
-              })),
-    ]);
+    String shown(double v) => percent
+        ? '${(v * 100).round()}%'
+        : integer
+            ? '${v.round()}'
+            : v.toStringAsFixed(1);
+    final focused = _lcd != null && _lcd!.$1 == _selected && _lcd!.$2 == title;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text.rich(TextSpan(children: [
+          TextSpan(
+              text: '$title: ',
+              style: TextStyle(
+                  fontSize: 11,
+                  letterSpacing: .3,
+                  color: focused ? Aero.c.accent : Aero.c.inkSoft)),
+          TextSpan(
+              text: shown(value),
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Aero.c.ink,
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+        ])),
+        SliderTheme(
+          data: _labSliderTheme(SliderTheme.of(context)),
+          child: SizedBox(
+            height: 30,
+            child: Slider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                onChangeStart: (_) {
+                  _undo.add(snapshot());
+                  if (_undo.length > 50) _undo.removeAt(0);
+                  _redo.clear();
+                },
+                onChanged: (v) => setState(() {
+                      target[key] = integer ? v.round() : v;
+                      doc.changed();
+                      // This edit supplies the current readout after invalidation.
+                      _lcd = (_selected ?? -1, title, shown(v));
+                    })),
+          ),
+        ),
+        // A mix reads as a blend: dry on the left, wet on the right.
+        if (percent && key == 'mix')
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(children: [
+              Text('DRY', style: _labCaption(size: 8.5)),
+              const Spacer(),
+              Text('WET', style: _labCaption(size: 8.5)),
+            ]),
+          ),
+      ]),
+    );
   }
 
-  Widget nodeCard(Map node) {
+  void _removeNode(Map node) {
     final id = node['id'];
-    final p = node['processor'] as Map;
-    final type = p['type'];
-    final native = doc.processors['$id'] as Map?;
-    final inputs = node['inputs'] as List;
-    return Container(
-        width: 280,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Aero.c.inkSoft),
-          gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Aero.c.surfaceHigh, Aero.c.surface]),
-        ),
+    edit(() {
+      doc.nodes.remove(node);
+      doc.processors.remove('$id');
+      for (final n in doc.nodes) {
+        (n['inputs'] as List).remove(id);
+        if (n['key'] == id) n.remove('key');
+      }
+      if (_selected == id) _selected = null;
+    });
+  }
+
+  /// A node's whole card, for the connection-cards view.
+  Widget nodeCard(Map node) {
+    final type = node['processor']['type'];
+    return SizedBox(
+      width: 280,
+      child: _LabPanel(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 14),
         child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(children: [
+                Text('${node['id']}  ', style: _labCaption(size: 10)),
                 Expanded(
-                    child: Text(label(node),
-                        style: TextStyle(
-                            color: Aero.c.ink,
-                            fontWeight: FontWeight.bold))),
+                    child: Text(nodeFace(doc, node).title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _labTitle(10.5, spacing: 1))),
                 if (type != 'input' && type != 'output')
                   IconButton(
                       tooltip: 'Remove node',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => edit(() {
-                            doc.nodes.remove(node);
-                            doc.processors.remove('$id');
-                            for (final n in doc.nodes) {
-                              (n['inputs'] as List).remove(id);
-                              if (n['key'] == id) n.remove('key');
-                            }
-                          })),
+                      icon: Icon(Icons.close, color: Aero.c.inkSoft),
+                      onPressed: () => _removeNode(node)),
               ]),
+              ..._styledControls(node),
+            ]),
+      ),
+    );
+  }
+
+  /// [nodeControls] in the chrome's quieter body text.
+  List<Widget> _styledControls(Map node) => [
+        DefaultTextStyle.merge(
+          style: TextStyle(fontSize: 11.5, color: Aero.c.inkSoft),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: nodeControls(node)),
+        ),
+      ];
+
+  /// A node's controls, in the inspector or on its card: what feeds it,
+  /// then its settings.
+  List<Widget> nodeControls(Map node) {
+    final id = node['id'];
+    final p = node['processor'] as Map;
+    final type = p['type'];
+    final native = doc.processors['$id'] as Map?;
+    final inputs = node['inputs'] as List;
+    final view = BoardView.fromDocument(doc.data);
+    return [
               if (type != 'input') ...[
-                Text('INPUT CONNECTIONS',
-                    style: TextStyle(color: Aero.c.inkSoft)),
-                Wrap(spacing: 4, children: [
+                const _LabSection('Fed by'),
+                Wrap(spacing: 5, runSpacing: 5, children: [
                   for (final source in doc.nodes)
                     if (source['id'] != id &&
                         source['processor']['type'] != 'output')
-                      FilterChip(
-                          label: Text(label(source as Map)),
+                      _LabChip(
+                          key: ValueKey('fed-by-$id-${source['id']}'),
+                          label: label(source as Map),
+                          color: nodeFace(doc, source, view: view).color,
                           selected: inputs.contains(source['id']),
-                          onSelected: (selected) {
-                            if (selected) {
+                          onTap: () {
+                            if (!inputs.contains(source['id'])) {
                               connect(source['id'] as int, id as int);
                             } else {
                               edit(() => inputs.remove(source['id']));
                             }
                           }),
                 ]),
+                const SizedBox(height: 4),
               ],
               if (type == 'gain') number(p, 'db', 'Gain · dB', -80, 24),
               if (type == 'delay')
@@ -1868,7 +1983,7 @@ class _PatchEditorState extends State<PatchEditor> {
                 const Text('Stereo source • native sample rate'),
               if (type == 'mixer')
                 const Text('Sums 2–8 inputs. Use gain nodes for headroom.'),
-            ]));
+    ];
   }
 
   @override
@@ -1881,215 +1996,609 @@ class _PatchEditorState extends State<PatchEditor> {
     final error = doc.validate();
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxHeight < 350;
-      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (_legacy != null && _sync != null) _legacyBanner(_legacy!),
-        if (!compact || widget.onSimple != null)
-          Padding(
-              padding: EdgeInsets.fromLTRB(
-                  12, compact ? 4 : 10, 12, compact ? 4 : 10),
-              child: Row(children: [
-                Expanded(
-                  child: compact
-                      ? const SizedBox.shrink()
-                      : Text(
-                          widget.client == null
-                              ? 'OFFLINE — export JSON to keep your draft.'
-                              : 'Every node of your rig: every edit plays on the guitar. Save a preset to keep it.',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: Aero.c.inkSoft)),
-                ),
-                if (widget.onSimple != null)
-                  AdvancedToggle(
-                      value: true, onChanged: (_) => widget.onSimple!()),
-              ])),
-        Scrollbar(
-            controller: _toolbarScroll,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
-                controller: _toolbarScroll,
-                scrollDirection: Axis.horizontal,
-                child: Row(children: [
-                  PopupMenuButton<String>(
-                      tooltip: 'Add node',
-                      onSelected: (value) =>
-                          value == 'my_nodes' ? browseCustom() : add(value),
-                      itemBuilder: (_) => [
-                            for (final category in <String, List<String>>{
-                              'Mixing': ['gain', 'mixer', 'delay'],
-                              'Dynamics & EQ': [
-                                'compressor',
-                                'gate',
-                                'eq',
-                                'dehiss',
-                                'demud'
-                              ],
-                              'Drive': ['overdrive', 'fuzz'],
-                              'Modulation': [
-                                'chorus',
-                                'flanger',
-                                'tremolo',
-                                'ring_mod',
-                                'slicer'
-                              ],
-                              'Filter & texture': [
-                                'envelope_filter',
-                                'bitcrusher'
-                              ],
-                              'Pitch': ['transpose', 'octaver', 'harmony'],
-                              'Amp & cabinet': ['edge_amp', 'nam', 'cabinet'],
-                              'Space': ['reverb', 'echo'],
-                              'Library': ['my_nodes'],
-                            }.entries) ...[
-                              PopupMenuItem<String>(
-                                  enabled: false, child: Text(category.key)),
-                              for (final type in category.value)
-                                PopupMenuItem(
-                                    value: type,
-                                    child: Text(type == 'my_nodes'
-                                        ? 'My Nodes'
-                                        : type == 'demud'
-                                            ? 'DE-MUD'
-                                            : type == 'slicer'
-                                                ? 'RHYTHMIC SLICER'
-                                                : type == 'ring_mod'
-                                                    ? 'RING MODULATOR'
-                                                    : type == 'echo'
-                                                        ? 'DELAY'
-                                                        : type == 'delay'
-                                                            ? 'DELAY LINE'
-                                                            : type
-                                                                .replaceAll(
-                                                                    '_', ' ')
-                                                                .toUpperCase())),
-                            ],
-                          ],
-                      child: const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: Text('+ ADD NODE'))),
-                  // The two things you reach for most come first, so a
-                  // narrow Patch Lab doesn't hide them past the edge.
-                  if (widget.client != null)
-                    TextButton.icon(
-                        onPressed: openWorkbench,
-                        icon: const Icon(Icons.compare_arrows),
-                        label: const Text('Compare rigs')),
-                  if (widget.client != null)
-                    TextButton.icon(
-                      icon: const Icon(Icons.play_circle_outline),
-                      label: const Text('Preview'),
-                      onPressed: () => showAeroControlBay<void>(context,
-                          title: 'PREVIEW',
-                          icon: Icons.graphic_eq,
-                          child: SingleChildScrollView(
-                              child: PatchAudioControls(
-                                  document: doc, client: widget.client!))),
-                    ),
-                  if (_sync != null) _rigStatus(_sync),
-                  IconButton(
-                      tooltip: 'Undo',
-                      onPressed:
-                          _undo.isEmpty ? null : () => history(_undo, _redo),
-                      icon: const Icon(Icons.undo)),
-                  IconButton(
-                      tooltip: 'Redo',
-                      onPressed:
-                          _redo.isEmpty ? null : () => history(_redo, _undo),
-                      icon: const Icon(Icons.redo)),
-                  IconButton(
-                      tooltip: _canvasMode
-                          ? 'Show connection cards'
-                          : 'Show node canvas',
-                      onPressed: () =>
-                          setState(() => _canvasMode = !_canvasMode),
-                      icon: Icon(_canvasMode
-                          ? Icons.view_agenda_outlined
-                          : Icons.account_tree_outlined)),
-                  TextButton(
-                      onPressed: error == null ? saveCustom : null,
-                      child: const Text('Save as Custom Node')),
-                  TextButton(
-                      onPressed: browseCustom, child: const Text('My Nodes')),
-                  PopupMenuButton<String>(
-                      tooltip: 'Load starter rig',
-                      onSelected: loadStarter,
-                      itemBuilder: (_) => const [
-                            PopupMenuItem(
-                                value: 'glass_arpeggios',
-                                child: Text(
-                                    'Glass Arpeggios · clean chorus and room')),
-                            PopupMenuItem(
-                                value: 'split_drive',
-                                child: Text('Split Drive · parallel crunch')),
-                            PopupMenuItem(
-                                value: 'octave_motion',
-                                child:
-                                    Text('Octave Motion · fuzz and tremolo')),
-                          ],
-                      icon: const Icon(Icons.library_music_outlined)),
-                  TextButton(
-                      onPressed: () => jsonDialog(true),
-                      child: const Text('Import JSON')),
-                  TextButton(
-                      onPressed: error == null ? () => jsonDialog(false) : null,
-                      child: const Text('Export JSON')),
-                  Text('${doc.data['sample_rate']} Hz'),
-                ]))),
-        Padding(
-            padding: EdgeInsets.symmetric(
-                horizontal: 12, vertical: compact ? 2 : 12),
-            child: Text(error ?? 'Routing valid',
-                maxLines: compact ? 1 : null,
-                overflow: compact ? TextOverflow.ellipsis : null,
-                style: TextStyle(
-                    color:
-                        error == null ? Aero.c.highlight : Aero.c.ink))),
-        Expanded(
-            child: _canvasMode
-                ? LayoutBuilder(builder: (context, constraints) {
-                    final selected = doc.nodes
-                        .where((n) => n['id'] == _selected)
-                        .firstOrNull;
-                    final canvas = PatchCanvas(
-                      document: doc,
-                      selected: _selected,
-                      label: label,
-                      onSelect: (id) => setState(() => _selected = id),
-                      onConnect: connect,
-                      onMoveStart: () => edit(() {}),
-                    );
-                    if (selected == null) return canvas;
-                    final inspector = SingleChildScrollView(
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        TextButton.icon(
-                            onPressed: () => setState(() => _selected = null),
-                            icon: const Icon(Icons.close),
-                            label: const Text('Close controls')),
-                        nodeCard(selected as Map),
-                      ]),
-                    );
-                    if (constraints.maxWidth >= 800) {
-                      return Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(child: canvas),
-                            SizedBox(width: 300, child: inspector)
-                          ]);
-                    }
-                    // On short/touch displays, controls replace the canvas until closed.
-                    return Center(child: inspector);
-                  })
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: Wrap(spacing: 16, runSpacing: 16, children: [
-                      for (final node in doc.nodes) nodeCard(node as Map)
-                    ]))),
+      final narrow = constraints.maxWidth < 800;
+      final gap = compact ? 6.0 : 12.0;
+      const bar = 46.0, status = 44.0, map = 124.0, inspectorWidth = 300.0;
+      final top = gap + bar + gap;
+      final drawerOpen = _drawerOpen ?? !narrow;
+      final left = gap + _NodeLibraryDrawer.railWidth + gap;
+      final drawerLeft = drawerOpen ? gap + _NodeLibraryDrawer.width + gap : left;
+      final showMap =
+          _canvasMode && constraints.maxWidth >= 1000 && !compact;
+      final selected =
+          doc.nodes.where((n) => n['id'] == _selected).firstOrNull as Map?;
+      final inspect = selected != null && _canvasMode;
+      final docked = inspect && !narrow;
+      // Narrow, the open drawer floats over the canvas; wide, it has its
+      // own strip.
+      final contentLeft = narrow ? left : drawerLeft;
+      _canvas.fitPadding = EdgeInsets.fromLTRB(contentLeft, top,
+          docked ? inspectorWidth + gap * 2 : gap, gap + status + gap);
+      return Stack(children: [
+        Positioned.fill(
+          child: _canvasMode
+              ? PatchCanvas(
+                  controller: _canvas,
+                  document: doc,
+                  selected: _selected,
+                  label: label,
+                  onSelect: (id) => setState(() => _selected = id),
+                  onConnect: connect,
+                  onMoveStart: () => edit(() {}),
+                )
+              : SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                      contentLeft, top, gap, gap + status + gap * 2),
+                  child: Wrap(spacing: 16, runSpacing: 16, children: [
+                    for (final node in doc.nodes) nodeCard(node as Map)
+                  ])),
+        ),
+        // Status, zoom and the mini-map along the bottom.
+        Positioned(
+          left: contentLeft,
+          right: gap,
+          bottom: gap,
+          height: showMap ? map : status,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Expanded(
+                child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: _statusPill(error, compact))),
+            if (_canvasMode) ...[
+              SizedBox(width: gap),
+              _zoomPill(compact),
+            ],
+            if (showMap) ...[
+              SizedBox(width: gap),
+              SizedBox(width: 196, height: map, child: _miniMap()),
+            ],
+          ]),
+        ),
+        if (_legacy != null && _sync != null)
+          Positioned(
+            left: contentLeft,
+            right: gap,
+            bottom: gap + status + gap,
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: _legacyBanner(_legacy!)),
+            ),
+          ),
+        if (inspect)
+          Positioned(
+            right: gap,
+            top: top,
+            width: docked ? inspectorWidth : null,
+            left: docked ? null : left,
+            bottom: gap + (docked && showMap ? map : 0) + (docked ? gap : 0),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: _inspector(selected)),
+            ),
+          ),
+        Positioned(
+            left: gap,
+            right: gap,
+            top: gap,
+            height: bar,
+            child: _topBar(error, constraints.maxWidth < 1150)),
+        Positioned(
+          left: gap,
+          top: top,
+          bottom: gap,
+          width: drawerOpen
+              ? _NodeLibraryDrawer.width
+              : _NodeLibraryDrawer.railWidth,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              height: drawerOpen ? double.infinity : null,
+              child: _NodeLibraryDrawer(
+                open: drawerOpen,
+                tab: _libraryTab,
+                category: _category,
+                search: _search,
+                custom: _customNodeCache,
+                target: _libraryTarget(),
+                onOpen: (open) => setState(() => _drawerOpen = open),
+                onTab: (tab) => setState(() {
+                  _libraryTab = tab;
+                  if (tab == 1) _refreshCustomNodes();
+                }),
+                onCategory: (name) => setState(() => _category = name),
+                onAdd: (type) {
+                  add(type);
+                  // Narrow, the drawer covers the graph: show the new node.
+                  if (narrow) setState(() => _drawerOpen = false);
+                },
+                onCustom: (revision) {
+                  insertCustom(revision);
+                  if (narrow) setState(() => _drawerOpen = false);
+                },
+                onStarter: loadStarter,
+              ),
+            ),
+          ),
+        ),
       ]);
     });
   }
+
+  /// Where the library puts a new node, as its footer says.
+  String _libraryTarget() {
+    final byId = {for (final n in doc.nodes) n['id'] as int: n as Map};
+    final selected = byId[_selected];
+    if (selected != null && selected['processor']['type'] != 'output') {
+      return 'Adds after ${nodeFace(doc, selected).title}';
+    }
+    return 'Adds before OUTPUT';
+  }
+
+  /// The command pills: the view toggle, the patch's name and status,
+  /// undo; then the view, file and preview actions.
+  Widget _topBar(String? error, bool narrow) {
+    final c = Aero.c;
+    Widget divider() => Container(
+        width: 1,
+        height: 22,
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        color: c.edge);
+    final title = widget.title;
+    final name = Tooltip(
+      message: widget.client == null
+          ? 'OFFLINE — export JSON to keep your draft.'
+          : 'Every node of your rig: every edit plays on the guitar. Save a preset to keep it.',
+      waitDuration: const Duration(milliseconds: 800),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                  title == null
+                      ? '${doc.nodes.length} NODES'
+                      : 'PATCH LAB',
+                  style: _labCaption(size: 8.5)),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: narrow ? 140 : 240),
+                child: Text((title ?? 'Patch Lab').toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _labTitle(14, spacing: 2)),
+              ),
+            ]),
+      ),
+    );
+    final lead = _LabPanel(
+      radius: 23,
+      padding: const EdgeInsets.all(5),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (widget.onSimple != null) ...[
+          _LabSegments(
+              selected: 1,
+              onSelect: (i) {
+                if (i == 0) widget.onSimple!();
+              },
+              segments: const [
+                _LabSegment('SIMPLE',
+                    icon: Icons.view_week_outlined,
+                    key: Key('advanced-toggle')),
+                _LabSegment('ADVANCED', icon: Icons.account_tree_outlined),
+              ]),
+          const SizedBox(width: 4),
+        ],
+        name,
+        if (_sync != null) ...[
+          const SizedBox(width: 4),
+          _rigStatus(_sync),
+        ],
+        const SizedBox(width: 4),
+        divider(),
+        _LabButton(
+            kind: _LabButtonKind.icon,
+            icon: Icons.undo,
+            tooltip: 'Undo',
+            onPressed: _undo.isEmpty ? null : () => history(_undo, _redo)),
+        const SizedBox(width: 4),
+        _LabButton(
+            kind: _LabButtonKind.icon,
+            icon: Icons.redo,
+            tooltip: 'Redo',
+            onPressed: _redo.isEmpty ? null : () => history(_redo, _undo)),
+      ]),
+    );
+    final client = widget.client;
+    final actions = _LabPanel(
+      radius: 23,
+      padding: const EdgeInsets.all(5),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        _LabSegments(
+            selected: _canvasMode ? 0 : 1,
+            onSelect: (i) => setState(() => _canvasMode = i == 0),
+            segments: const [
+              _LabSegment('GRAPH',
+                  icon: Icons.account_tree_outlined,
+                  tooltip: 'Show node canvas'),
+              _LabSegment('CARDS',
+                  icon: Icons.view_agenda_outlined,
+                  tooltip: 'Show connection cards'),
+            ]),
+        divider(),
+        if (client != null) ...[
+          _LabButton(
+              icon: Icons.compare_arrows,
+              label: narrow ? null : 'COMPARE',
+              tooltip: 'Compare rigs',
+              onPressed: openWorkbench),
+          const SizedBox(width: 5),
+        ],
+        _LabButton(
+            icon: Icons.save_alt,
+            label: narrow ? null : 'SAVE AS NODE',
+            tooltip: 'Save as Custom Node',
+            onPressed: error == null ? saveCustom : null),
+        const SizedBox(width: 5),
+        _LabButton(
+            kind: _LabButtonKind.icon,
+            icon: Icons.file_download_outlined,
+            tooltip: 'Import JSON',
+            onPressed: () => jsonDialog(true)),
+        const SizedBox(width: 4),
+        _LabButton(
+            kind: _LabButtonKind.icon,
+            icon: Icons.file_upload_outlined,
+            tooltip: 'Export JSON',
+            onPressed: error == null ? () => jsonDialog(false) : null),
+        if (client != null) ...[
+          const SizedBox(width: 5),
+          _LabButton(
+              kind: _LabButtonKind.pop,
+              icon: Icons.play_arrow,
+              label: narrow ? null : 'PREVIEW',
+              tooltip: 'Preview',
+              onPressed: () => showAeroControlBay<void>(context,
+                  title: 'PREVIEW',
+                  icon: Icons.graphic_eq,
+                  child: SingleChildScrollView(
+                      child:
+                          PatchAudioControls(document: doc, client: client)))),
+        ],
+      ]),
+    );
+    // Too narrow for both: they scroll sideways together.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        controller: _toolbarScroll,
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: constraints.maxWidth),
+          child: IntrinsicWidth(
+            child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [lead, const SizedBox(width: 10), actions]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Routing, the sample rate, the levels and what to do next.
+  Widget _statusPill(String? error, bool compact) {
+    final c = Aero.c;
+    final ok = error == null;
+    final live = c.isLight ? c.accentDeep : c.highlight;
+    final meters = widget.meters;
+    Widget divider() => Container(
+        width: 1,
+        height: 20,
+        margin: const EdgeInsets.symmetric(horizontal: 10),
+        color: c.edge);
+    // It sheds the readout, the levels and the hint as room runs out.
+    return LayoutBuilder(builder: (context, box) {
+      final room = box.maxWidth;
+      return _LabPanel(
+      radius: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: SizedBox(
+        height: 30,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox.square(
+            dimension: 9,
+            child: AeroLed(
+                on: true,
+                color: ok ? live : c.warning,
+                offColor: c.inkFaint,
+                size: 9),
+          ),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Tooltip(
+              message: error ?? 'Routing valid',
+              child: Text(ok ? 'ROUTING VALID' : error,
+                  key: const Key('routing-status'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ok
+                      ? _labTitle(8, color: live, spacing: 1)
+                      : TextStyle(fontSize: 11.5, color: c.ink)),
+            ),
+          ),
+          if (!compact && room >= 260) ...[
+            divider(),
+            _LabScreen(child: _LabLcd('${doc.data['sample_rate']} Hz')),
+          ],
+          if (meters != null && room >= 580) ...[
+            const SizedBox(width: 12),
+            VisualValueListenableBuilder<MeterSnapshot>(
+              valueListenable: meters,
+              builder: (context, m, _) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                        width: 86,
+                        child: _LevelMeter(label: 'IN', db: m.inputDb)),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                        width: 92,
+                        child: _LevelMeter(
+                            label: 'OUT',
+                            db: m.outputDb,
+                            clipped: m.clipped)),
+                  ]),
+            ),
+          ],
+          if (_canvasMode && !compact)
+            ListenableBuilder(
+              listenable: _canvas,
+              builder: (context, _) {
+                final connecting = _canvas.connecting != null;
+                if (room < 440 && !connecting) return const SizedBox.shrink();
+                return Flexible(
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    divider(),
+                    Flexible(
+                      child: Text(
+                          connecting
+                              ? 'Choose an input socket'
+                              : widget.client == null
+                                  ? 'OFFLINE — export JSON to keep your draft.'
+                                  : 'Drag outputs to inputs · tap a node to edit',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: connecting ? c.accent : c.inkMuted)),
+                    ),
+                    if (connecting) ...[
+                      const SizedBox(width: 6),
+                      _LabButton(
+                          kind: _LabButtonKind.icon,
+                          icon: Icons.close,
+                          size: 24,
+                          tooltip: 'Cancel connection',
+                          onPressed: _canvas.cancelConnection),
+                    ],
+                  ]),
+                );
+              },
+            ),
+        ]),
+      ),
+    );
+    });
+  }
+
+  Widget _zoomPill(bool compact) => _LabPanel(
+        radius: 22,
+        padding: const EdgeInsets.all(6),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          _LabButton(
+              kind: _LabButtonKind.icon,
+              icon: Icons.remove,
+              tooltip: 'Zoom out',
+              onPressed: () => _canvas.zoom(1 / 1.2)),
+          if (!compact)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: ListenableBuilder(
+                listenable: _canvas.view,
+                builder: (context, _) => _LabScreen(
+                    child: SizedBox(
+                        width: 40,
+                        child: _LabLcd(
+                            '${(_canvas.scale * 100).round()}%',
+                            align: TextAlign.center))),
+              ),
+            )
+          else
+            const SizedBox(width: 4),
+          _LabButton(
+              kind: _LabButtonKind.icon,
+              icon: Icons.add,
+              tooltip: 'Zoom in',
+              onPressed: () => _canvas.zoom(1.2)),
+          const SizedBox(width: 4),
+          _LabButton(
+              kind: _LabButtonKind.icon,
+              icon: Icons.fit_screen,
+              tooltip: 'Fit patch',
+              onPressed: _canvas.fit),
+        ]),
+      );
+
+  Widget _miniMap() => _LabPanel(
+        radius: 16,
+        padding: const EdgeInsets.all(8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const SizedBox(width: 3),
+            Text('MAP', style: _labTitle(7.5, color: Aero.c.inkSoft)),
+            const Spacer(),
+            Text('${doc.nodes.length} NODES', style: _labCaption(size: 8.5)),
+            const SizedBox(width: 3),
+          ]),
+          const SizedBox(height: 6),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: ColoredBox(
+                color: Aero.c.well.withValues(alpha: .85),
+                child: _PatchMiniMap(
+                    document: doc, controller: _canvas, selected: _selected),
+              ),
+            ),
+          ),
+        ]),
+      );
+
+  /// The selected node's controls, docked top-right (over the canvas on a
+  /// narrow window).
+  Widget _inspector(Map node) {
+    final c = Aero.c;
+    final face = nodeFace(doc, node, view: BoardView.fromDocument(doc.data));
+    final id = node['id'] as int;
+    final type = node['processor']['type'];
+    final settings = type == 'external'
+        ? doc.processors['$id'] as Map?
+        : node['processor'] as Map;
+    final lcd = _lcd != null && _lcd!.$1 == id ? _lcd : null;
+    String screenName;
+    String screenValue;
+    if (lcd != null) {
+      final parts = lcd.$2.split(' · ');
+      screenName = parts.first;
+      final unit = parts.length > 1 && !lcd.$3.endsWith('%') ? parts[1] : '';
+      screenValue = unit.isEmpty || unit.length > 7
+          ? lcd.$3
+          : '${lcd.$3} $unit';
+    } else {
+      screenName = label(node);
+      screenValue = face.summary.isEmpty ? face.title : face.summary;
+    }
+    return _LabPanel(
+      key: const Key('node-inspector'),
+      padding: const EdgeInsets.all(12),
+      child: SingleChildScrollView(
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(children: [
+                _LabSwatch(
+                    color: face.color, icon: face.icon, width: 36, height: 40),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(face.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _labTitle(13)),
+                        const SizedBox(height: 2),
+                        Text(
+                            face.number == null
+                                ? 'Node $id'
+                                : 'Node $id · pedal #${face.number}',
+                            style: TextStyle(fontSize: 10, color: c.inkMuted)),
+                      ]),
+                ),
+                if (face.switchable && settings != null) ...[
+                  _onOff(id, face.on,
+                      () => edit(() => settings['enabled'] = !face.on)),
+                  const SizedBox(width: 6),
+                ],
+                _LabButton(
+                    kind: _LabButtonKind.icon,
+                    icon: Icons.close,
+                    size: 26,
+                    tooltip: 'Close controls',
+                    onPressed: () => setState(() => _selected = null)),
+              ]),
+              const SizedBox(height: 10),
+              _LabScreen(
+                key: const Key('node-lcd'),
+                padding: const EdgeInsets.fromLTRB(12, 7, 12, 8),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _LabLcd(screenName, size: 10),
+                      const SizedBox(height: 3),
+                      _LabLcd(screenValue, size: lcd != null ? 24 : 15),
+                    ]),
+              ),
+              ..._styledControls(node),
+              if (type != 'input' && type != 'output')
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Row(children: [
+                    _LabButton(
+                        kind: _LabButtonKind.danger,
+                        icon: Icons.delete_outline,
+                        label: 'REMOVE NODE',
+                        size: 28,
+                        tooltip: 'Remove node',
+                        onPressed: () => _removeNode(node)),
+                  ]),
+                ),
+            ]),
+      ),
+    );
+  }
+
+  /// The inspector's on/bypass switch, with its light.
+  Widget _onOff(int id, bool on, VoidCallback toggle) {
+    final c = Aero.c;
+    return Tooltip(
+      message: on ? 'Bypass' : 'Turn on',
+      waitDuration: const Duration(milliseconds: 600),
+      child: AeroPress(
+        child: InkWell(
+          key: ValueKey('node-enabled-$id'),
+          borderRadius: BorderRadius.circular(13),
+          onTap: toggle,
+          child: Container(
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(13),
+                color: c.well.withValues(alpha: .6),
+                border: Border.all(color: c.edge)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox.square(
+                dimension: 8,
+                child: AeroLed(
+                    on: on,
+                    color: c.isLight ? c.accent : c.highlight,
+                    offColor: c.inkFaint.withValues(alpha: .5),
+                    size: 8),
+              ),
+              const SizedBox(width: 6),
+              Text(on ? 'ON' : 'OFF',
+                  style: _labTitle(7.5,
+                      color: on ? c.inkSoft : c.inkFaint, spacing: 1)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-/// A new native node's settings, as Patch Lab's + ADD NODE creates it.
+/// Kinds of node that run as native processors (`external` in the graph).
+const patchExternalNodeTypes = {
+  'nam', 'cabinet', 'reverb', 'fuzz', 'overdrive', 'edge_amp', 'chorus', //
+  'flanger', 'tremolo', 'octaver', 'transpose', 'envelope_filter', //
+  'ring_mod', 'slicer', 'bitcrusher', 'compressor', 'eq', 'gate', 'echo', //
+  'dehiss', 'demud', 'harmony',
+};
+
+/// A new native node's settings, as Patch Lab's node library creates it.
 Map<String, dynamic> nativeNodeDefaults(String type) => {
       'type': type,
       if (type == 'nam' || type == 'cabinet') 'path': '',
