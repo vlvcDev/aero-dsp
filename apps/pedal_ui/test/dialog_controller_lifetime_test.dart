@@ -152,7 +152,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: PatchEditor(document: PatchDocument()))));
     await tester.pump();
-    await tester.tap(find.text('Import JSON'));
+    await tester.tap(find.byTooltip('Import JSON'));
     await tester.pumpAndSettle();
     // Guard only: the old one-frame-later disposal did not trip here, but
     // the controller must still outlive the exit animation.

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
+import 'patch_lab_helpers.dart';
+
 void main() {
   test('new effects validate strict types, ranges and serialization', () {
     final effects = <Map<String, dynamic>>[
@@ -125,7 +127,7 @@ void main() {
     expect(doc.positions[1]!.dx, greaterThan(beforeZoomedDrag.dx + 30));
     await tester.tap(find.byKey(const ValueKey('patch-handle-1')));
     await tester.pump();
-    expect(find.text('Close controls'), findsOneWidget);
+    expect(find.byTooltip('Close controls'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // Canvas layout remains separate from the strict native JSON schema.
     expect(doc.encode(), isNot(contains('positions')));
@@ -172,10 +174,7 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: PatchEditor(document: document))));
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('+ ADD NODE'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('GAIN'));
-    await tester.pumpAndSettle();
+    await addPatchNode(tester, 'gain');
     expect(document.nodes.length, 3);
     // The new node is wired in before OUTPUT, so it is heard at once.
     final byId = {for (final n in document.nodes) n['id']: n};
@@ -188,9 +187,9 @@ void main() {
     expect(document.validate(), isNull);
     await tester.tap(find.byKey(const ValueKey('patch-handle-1')));
     await tester.pump();
-    expect(find.text('Close controls'), findsOneWidget);
+    expect(find.byTooltip('Close controls'), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('Close controls'));
+    await tester.tap(find.byTooltip('Close controls'));
     await tester.pump();
     expect(find.byKey(const ValueKey('patch-handle-1')), findsOneWidget);
   });

@@ -96,7 +96,10 @@ void main() {
     ))));
     expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('patch-handle-1')), findsOneWidget);
-    await tester.tap(find.text('Compare rigs'));
+    // The command pill scrolls sideways on a narrow editor.
+    await tester.ensureVisible(find.byTooltip('Compare rigs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Compare rigs'));
     await tester.pumpAndSettle();
     expect(find.text('TONE WORKBENCH'), findsOneWidget);
     expect(find.text('Tone Workbench'), findsNothing);

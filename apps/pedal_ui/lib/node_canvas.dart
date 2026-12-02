@@ -87,15 +87,71 @@ class PatchCanvas extends StatefulWidget {
       required this.onSelect,
       required this.onConnect,
       required this.onMoveStart,
-      this.selected});
+      this.selected,
+      this.controller});
   final PatchDocument document;
   final String Function(Map) label;
   final ValueChanged<int> onSelect;
   final void Function(int, int) onConnect;
   final VoidCallback onMoveStart;
   final int? selected;
+
+  /// Given by Patch Lab's floating layout: the canvas then has no toolbar
+  /// or background of its own (the editor's pills drive it, and the app's
+  /// backdrop shows through), and fits the patch inside
+  /// [PatchCanvasController.fitPadding].
+  final PatchCanvasController? controller;
   @override
   State<PatchCanvas> createState() => _PatchCanvasState();
+}
+
+/// Drives a [PatchCanvas] from outside: zoom, fit, the cable being
+/// connected, and the view for a mini-map. Notifies on node position changes.
+class PatchCanvasController extends ChangeNotifier {
+  final view = TransformationController();
+  _PatchCanvasState? _canvas;
+
+  /// What the editor's floating panels cover, so Fit keeps the patch clear
+  /// of them.
+  EdgeInsets fitPadding = EdgeInsets.zero;
+
+  /// The output being connected, while a cable is in hand.
+  int? get connecting => _canvas?._connecting;
+
+  void zoom(double factor) => _canvas?.zoom(factor);
+  void fit() => _canvas?.fit();
+  void cancelConnection() => _canvas?._cancelConnection();
+
+  /// The part of the patch on screen, in canvas coordinates.
+  Rect? get visible {
+    final box = _canvas?._viewport.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return MatrixUtils.transformRect(
+        Matrix4.inverted(view.value), Offset.zero & box.size);
+  }
+
+  /// Pans so [scene] (a canvas point) sits in the middle of the free area.
+  void centerOn(Offset scene) {
+    final box = _canvas?._viewport.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final area = fitPadding.deflateRect(Offset.zero & box.size);
+    final scale = this.scale;
+    view.value = Matrix4.identity()
+      ..translateByDouble(area.center.dx - scene.dx * scale,
+          area.center.dy - scene.dy * scale, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  /// How far in the view is zoomed (1 = 100%).
+  double get scale => view.value.storage[0];
+
+  void _changed() => notifyListeners();
+
+  @override
+  void dispose() {
+    view.dispose();
+    super.dispose();
+  }
 }
 
 class _PatchCanvasState extends State<PatchCanvas> {
@@ -111,9 +167,43 @@ class _PatchCanvasState extends State<PatchCanvas> {
   static const _bandLeft = 10.0;
   static const _bandWidth = 52.0;
   static const _bandOverhang = 2.0;
-  final _view = TransformationController();
+  final _ownView = TransformationController();
+  TransformationController get _view => widget.controller?.view ?? _ownView;
   final _viewport = GlobalKey();
-  int? _connecting;
+  int? _connectingId;
+  int? get _connecting => _connectingId;
+  set _connecting(int? id) {
+    if (id == _connectingId) return;
+    _connectingId = id;
+    widget.controller?._changed();
+  }
+
+  void _cancelConnection() => setState(() {
+        _connecting = null;
+        _pointer = null;
+      });
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?._canvas = this;
+    // Floating panels cover the edges: start with the patch's corner in
+    // the clear area rather than under them.
+    final pad = widget.controller?.fitPadding;
+    if (pad != null && _view.value.isIdentity()) {
+      _view.value = Matrix4.translationValues(
+          math.max(0, pad.left - 16), math.max(0, pad.top - 16), 0);
+    }
+  }
+
+  @override
+  void didUpdateWidget(PatchCanvas old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      if (old.controller?._canvas == this) old.controller!._canvas = null;
+      widget.controller?._canvas = this;
+    }
+  }
   Offset? _pointer;
   Offset _grab = Offset.zero;
   Map<int, Offset> _routePositions = {};
@@ -143,7 +233,8 @@ class _PatchCanvasState extends State<PatchCanvas> {
 
   @override
   void dispose() {
-    _view.dispose();
+    if (widget.controller?._canvas == this) widget.controller!._canvas = null;
+    _ownView.dispose();
     super.dispose();
   }
 
@@ -156,7 +247,9 @@ class _PatchCanvasState extends State<PatchCanvas> {
     final box = _viewport.currentContext!.findRenderObject()! as RenderBox;
     final center = box.size.center(Offset.zero);
     final scene = _view.toScene(center);
-    final scale = (_view.value.getMaxScaleOnAxis() * factor).clamp(.02, 2.0);
+    // The x scale: the view never scales z, so getMaxScaleOnAxis would
+    // never report less than 1 and zoom out would stop after one step.
+    final scale = (_view.value.storage[0] * factor).clamp(.02, 2.0);
     _view.value = Matrix4.identity()
       ..translateByDouble(
           center.dx - scene.dx * scale, center.dy - scene.dy * scale, 0, 1)
@@ -175,6 +268,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
           ..clear()
           ..addAll(arranged);
       });
+      widget.controller?._changed();
     }
     final positions =
         widget.document.nodes.map((n) => widget.document.positions[n['id']]!);
@@ -190,13 +284,19 @@ class _PatchCanvasState extends State<PatchCanvas> {
     bounds = bounds.inflate(24);
     final left = bounds.left, top = bounds.top;
     final right = bounds.right, bottom = bounds.bottom;
+    // The free area: the whole viewport, less what floating panels cover
+    // (unless they would leave too little to show anything).
+    var area = Offset.zero & box.size;
+    final padded = (widget.controller?.fitPadding ?? EdgeInsets.zero)
+        .deflateRect(area);
+    if (padded.width >= 120 && padded.height >= 80) area = padded;
     final scale = math
-        .min(box.size.width / (right - left), box.size.height / (bottom - top))
+        .min(area.width / (right - left), area.height / (bottom - top))
         .clamp(.02, 1.0);
     _view.value = Matrix4.identity()
       ..translateByDouble(
-          (box.size.width - (right - left) * scale) / 2 - left * scale,
-          (box.size.height - (bottom - top) * scale) / 2 - top * scale,
+          area.left + (area.width - (right - left) * scale) / 2 - left * scale,
+          area.top + (area.height - (bottom - top) * scale) / 2 - top * scale,
           0,
           1)
       ..scaleByDouble(scale, scale, 1, 1);
@@ -433,6 +533,7 @@ class _PatchCanvasState extends State<PatchCanvas> {
                     position.dx.clamp(16, canvasWidth - _width - 16),
                     position.dy.clamp(16, canvasHeight - _height - 16));
               });
+              widget.controller?._changed();
             },
             child: MouseRegion(
               cursor: SystemMouseCursors.grab,
@@ -479,6 +580,37 @@ class _PatchCanvasState extends State<PatchCanvas> {
       canvasWidth = math.max(canvasWidth, bounds.right + 32);
       canvasHeight = math.max(canvasHeight, bounds.bottom + 32);
     }
+    final viewer = InteractiveViewer(
+      key: _viewport,
+      transformationController: _view,
+      constrained: false,
+      minScale: .02,
+      maxScale: 2,
+      boundaryMargin: const EdgeInsets.all(double.infinity),
+      alignment: Alignment.topLeft,
+      child: SizedBox(
+          width: canvasWidth,
+          height: canvasHeight,
+          child: Stack(clipBehavior: Clip.none, children: [
+            Positioned.fill(
+                child: IgnorePointer(
+                    child: CustomPaint(
+                        painter: _PatchCablePainter(
+                            positions, routes, _connecting, _pointer)))),
+            for (final node in doc.nodes)
+              Positioned(
+                  key: ValueKey('patch-node-${node['id']}'),
+                  left: positions[node['id']]!.dx - _reach,
+                  top: positions[node['id']]!.dy,
+                  width: _width + _reach * 2,
+                  height: _height,
+                  child: _node(
+                      node as Map, view, positions, canvasWidth, canvasHeight)),
+          ])),
+    );
+    // Floating layout: edge to edge over the backdrop; the editor's pills
+    // hold the zoom buttons and the hint.
+    if (widget.controller != null) return ClipRect(child: viewer);
     return Column(children: [
       Row(children: [
         IconButton(
@@ -502,46 +634,13 @@ class _PatchCanvasState extends State<PatchCanvas> {
         if (_connecting != null)
           IconButton(
               tooltip: 'Cancel connection',
-              onPressed: () => setState(() {
-                    _connecting = null;
-                    _pointer = null;
-                  }),
+              onPressed: _cancelConnection,
               icon: const Icon(Icons.close)),
       ]),
       Expanded(
           child: ClipRRect(
               borderRadius: BorderRadius.circular(16),
-              child: ColoredBox(
-                color: Aero.c.canvas,
-                child: InteractiveViewer(
-                  key: _viewport,
-                  transformationController: _view,
-                  constrained: false,
-                  minScale: .02,
-                  maxScale: 2,
-                  boundaryMargin: const EdgeInsets.all(double.infinity),
-                  alignment: Alignment.topLeft,
-                  child: SizedBox(
-                      width: canvasWidth,
-                      height: canvasHeight,
-                      child: Stack(clipBehavior: Clip.none, children: [
-                        Positioned.fill(
-                            child: IgnorePointer(
-                                child: CustomPaint(
-                                    painter: _PatchCablePainter(positions,
-                                        routes, _connecting, _pointer)))),
-                        for (final node in doc.nodes)
-                          Positioned(
-                              key: ValueKey('patch-node-${node['id']}'),
-                              left: positions[node['id']]!.dx - _reach,
-                              top: positions[node['id']]!.dy,
-                              width: _width + _reach * 2,
-                              height: _height,
-                              child: _node(node as Map, view, positions,
-                                  canvasWidth, canvasHeight)),
-                      ])),
-                ),
-              ))),
+              child: ColoredBox(color: Aero.c.canvas, child: viewer))),
     ]);
   }
 }

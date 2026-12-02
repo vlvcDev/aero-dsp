@@ -22,6 +22,7 @@ part 'node_editor.dart';
 part 'node_canvas.dart';
 part 'node_cables.dart';
 part 'node_audio.dart';
+part 'patch_lab.dart';
 part 'tone_workbench.dart';
 part 'node_library.dart';
 part 'tone_browser.dart';
@@ -1869,6 +1870,8 @@ class _RigScreenState extends State<RigScreen> {
                                         client: _client,
                                         sync: _rigSync,
                                         legacyDraft: _legacyDraft,
+                                        title: _engine.presetTitle,
+                                        meters: _meters,
                                         onSimple: () => _setAdvanced(false)),
                                   ),
                                 ),

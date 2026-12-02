@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
+import 'patch_lab_helpers.dart';
+
 void main() {
   final effects = <String, Map<String, dynamic>>{
     'chorus': {'rate_hz': .8, 'depth': .5, 'mix': .35},
@@ -66,12 +68,8 @@ void main() {
     final doc = PatchDocument();
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: PatchEditor(document: doc))));
-    await tester.tap(find.text('+ ADD NODE'));
-    await tester.pumpAndSettle();
     expect(find.text('Modulation'), findsOneWidget);
-    await tester.ensureVisible(find.text('OCTAVER'));
-    await tester.tap(find.text('OCTAVER'));
-    await tester.pumpAndSettle();
+    await addPatchNode(tester, 'octaver');
     expect(doc.processors['3'], {'type': 'octaver', ...effects['octaver']!});
     doc.nodes[2]['inputs'] = [1];
     doc.nodes[1]['inputs'] = [3];
@@ -80,7 +78,7 @@ void main() {
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     expect(doc.processors['3']['clean_mode'], isTrue);
-    await tester.tap(find.text('Export JSON'));
+    await tester.tap(find.byTooltip('Export JSON'));
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byType(TextField).last);
     expect(jsonDecode(field.controller!.text)['processors']['3']['clean_mode'],

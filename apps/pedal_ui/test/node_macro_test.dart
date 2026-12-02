@@ -63,7 +63,7 @@ void main() {
     };
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: PatchEditor(document: doc, library: library))));
-    await tester.tap(find.text('Save as Custom Node'));
+    await tester.tap(find.byTooltip('Save as Custom Node'));
     await tester.pumpAndSettle();
     final dialog = find.byType(AlertDialog);
     await tester.enterText(
@@ -83,7 +83,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
     expect(library.latest().single.macros.single.label, 'Breakup');
-    await tester.tap(find.text('My Nodes'));
+    await tester.tap(find.byKey(const Key('library-tab-mine')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('My edge amp'));
     await tester.pumpAndSettle();
