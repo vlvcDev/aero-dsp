@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
+import 'patch_lab_helpers.dart';
+
 void main() {
   final defaults = <String, Map<String, Object>>{
     'dehiss': {'threshold_db': -58.0, 'frequency_hz': 4000.0, 'range_db': 18.0},
     'demud': {'threshold_db': -3.0, 'frequency_hz': 250.0, 'range_db': 6.0},
     'harmony': {'key': 0, 'scale': 0, 'steps': 2, 'mix': .5},
   };
-  final labels = {'dehiss': 'DEHISS', 'demud': 'DE-MUD', 'harmony': 'HARMONY'};
 
   for (final type in defaults.keys) {
     testWidgets('menu adds $type with defaults', (tester) async {
@@ -19,10 +20,7 @@ void main() {
       final document = PatchDocument();
       await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: PatchEditor(document: document))));
-      await tester.tap(find.text('+ ADD NODE'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(labels[type]!));
-      await tester.pumpAndSettle();
+      await addPatchNode(tester, type);
       expect(document.validate(), isNull);
       expect(document.processors['3'], {'type': type, ...defaults[type]!});
       expect(tester.takeException(), isNull);
@@ -100,14 +98,13 @@ void main() {
     final document = PatchDocument();
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: PatchEditor(document: document))));
-    await tester.tap(find.text('+ ADD NODE'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('NAM'));
-    await tester.pumpAndSettle();
+    await addPatchNode(tester, 'nam');
     document.processors['3']['path'] = 'a.nam';
     await tester.tap(find.byTooltip('Show connection cards'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('AMP'));
+    await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('nam-role-3')),
+        matching: find.text('AMP')));
     await tester.pumpAndSettle();
     expect(document.processors['3']['amp'], {
       'bass_db': 0.0,
@@ -117,13 +114,17 @@ void main() {
       'tight_hz': 0.0
     });
     expect(document.validate(), isNull);
-    await tester.tap(find.text('DRIVE'));
+    await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('nam-role-3')),
+        matching: find.text('DRIVE')));
     await tester.pumpAndSettle();
     expect(document.processors['3'].containsKey('amp'), isFalse);
     expect(document.processors['3']['drive'],
         {'drive_db': 0.0, 'mix': 1.0, 'level_db': 0.0, 'align': true});
     expect(document.validate(), isNull);
-    await tester.tap(find.text('RAW'));
+    await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('nam-role-3')),
+        matching: find.text('RAW')));
     await tester.pumpAndSettle();
     expect(document.processors['3'].containsKey('drive'), isFalse);
   });
@@ -187,14 +188,8 @@ void main() {
       final doc = PatchDocument();
       await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: PatchEditor(document: doc))));
-      await tester.tap(find.text('+ ADD NODE'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('GATE'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('+ ADD NODE'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('EQ'));
-      await tester.pumpAndSettle();
+      await addPatchNode(tester, 'gate');
+      await addPatchNode(tester, 'eq');
       final gate = doc.nodes.firstWhere((n) => n['id'] == 3);
       final eqId = doc.nodes.firstWhere(
           (n) => doc.processors['${n['id']}']?['type'] == 'eq')['id'];

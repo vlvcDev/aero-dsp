@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pedal_ui/main.dart';
 
+import 'patch_lab_helpers.dart';
+
 void main() {
   final defaults = <String, Map<String, Object>>{
     'compressor': {
@@ -40,12 +42,11 @@ void main() {
       final document = PatchDocument();
       await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: PatchEditor(document: document))));
-      await tester.tap(find.text('+ ADD NODE'));
-      await tester.pumpAndSettle();
+      // The library shows every kind, by category.
       expect(find.text('DELAY LINE'), findsOneWidget);
       expect(find.text('Dynamics & EQ'), findsOneWidget);
-      await tester.tap(find.text(labels[type]!));
-      await tester.pumpAndSettle();
+      expect(find.text(labels[type]!), findsOneWidget);
+      await addPatchNode(tester, type);
       expect(document.validate(), isNull);
       expect(document.processors['3'], {'type': type, ...defaults[type]!});
       expect(tester.takeException(), isNull);

@@ -46,7 +46,7 @@ void main() {
     final doc = PatchDocument();
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: PatchEditor(document: doc, library: library))));
-    await tester.tap(find.text('My Nodes'));
+    await tester.tap(find.byKey(const Key('library-tab-mine')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Soft voice'));
     await tester.pumpAndSettle();

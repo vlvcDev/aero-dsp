@@ -416,7 +416,7 @@ void main() {
     testWidgets('a custom patch can go back to the pedalboard', (tester) async {
       final (doc, client) = await pumpLab(tester, custom: true);
       expect(find.text('CUSTOM PATCH'), findsOneWidget);
-      await tester.tap(find.text('DISCARD CUSTOM PATCH'));
+      await tester.tap(find.byKey(const Key('back-to-board')));
       await tester.pumpAndSettle();
       expect(find.textContaining("can't be shown as simple pedals"),
           findsOneWidget);
